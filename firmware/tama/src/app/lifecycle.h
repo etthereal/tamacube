@@ -1,0 +1,39 @@
+// Things that end or interrupt a play session: switching to another ROM or to the Smart app, restarting, powering off,
+// and coming back from a menu. Each one first saves the game (state snapshot and the ROM's changed flash pages).
+#pragma once
+#include <Arduino.h>
+
+enum SwitchKind : uint8_t {
+  SWITCH_NONE,
+  SWITCH_ROM,     // another ROM on the card
+  SWITCH_RELOAD,  // the running ROM again, from its reset (the saved game is dropped)
+  SWITCH_SMART,   // the Tamagotchi Smart app, the second program on the chip (app1)
+  SWITCH_PIX      // the Tamagotchi Pix app, the third (app2)
+};
+struct SwitchRequest {
+  SwitchKind kind;
+  char path[48];
+};
+
+// Is the Smart app installed in the chip's second app slot (app1)?
+bool smartAppInstalled();
+// Is the Pix app installed in the third app slot (app2)?
+bool pixAppInstalled();
+
+// Saves, then restarts into the requested game or app. Does not return.
+[[noreturn]] void lifecycleSwitch(const SwitchRequest &request);
+
+// A pick from the game list shown at start-up, before any game is loaded: the Smart or Pix app (also C, back to where the list
+// was opened from) restarts into it (does not return);
+// another ROM becomes the one loaded next; the last game played (SWITCH_RELOAD there) just resumes, its saved game kept.
+void lifecycleBootPick(const SwitchRequest &request);
+
+// Back to the game exactly where it was, after a menu.
+void lifecycleResume();
+
+// Saves and restarts into the same game. Does not return.
+[[noreturn]] void lifecycleRestart();
+
+// Saves, then the power chip cuts all power; a short press of B wakes the board and the game resumes. With USB plugged in
+// the chip may stay powered; it then deep-sleeps and A or C wake it. Does not return.
+[[noreturn]] void lifecyclePowerOff();

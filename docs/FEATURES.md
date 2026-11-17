@@ -1,0 +1,53 @@
+# Features
+
+## Plus Color petting
+
+The Plus Color ROM has no touch support; this is an overlay (`src/app/petting.cpp`) that borrows the game's own renderer. Plus Color only; the touch
+chip is asleep for every other game and while the handheld's screen is off.
+
+* **Rub** the Tamagotchi in the room (three direction changes within 1.4 s): hearts float up from the finger.
+* **Tap** (under 0.45 s, barely moving) or **hold** (0.6 s) a finger on the room: the game is paused and the scene starts.
+  1. The Tamagotchi snaps to the middle in its "!" pose with the game's red "!" mark, and the three-note chirp the game plays when it notices you.
+  2. The game's 48x48 approach frame, then its 80x64 close-up, which plays its two faces once and rests.
+  3. Stroking left and right (22 px per direction change) toggles the faces (never faster than every 0.52 s) and bobs the picture one game pixel;
+     hearts spawn at the finger and a two-note trill plays every 0.84 s while the finger moves.
+  4. After 20 strokes the win fanfare from the "+300 G" screen plays with a burst of hearts, and the Tamagotchi returns to the room. 7 seconds without
+     touch, or any key, also ends it.
+
+How it is drawn: the pet is an entry in the game's picture list (a table of 16-byte records in RAM). The scene overwrites the image pointer, position and size of
+that record step by step (frames come from the game's pose table at ROM 0xF6A000: poses, then the 48x48 and the two 80x64 frames of each character), loads
+each image's own palette into the game's colour tables, and calls the game's renderer for the room band (`hlepc_repaint`). Everything is restored afterwards.
+The sounds are pitches and lengths measured from video recordings of the real games.
+
+## Bezel, brightness, screen mode
+
+Per game (settings are keyed by the ROM's path): 15 bezel themes drawn procedurally in the 48 px frame (dimmed to 60/80/100%), panel brightness 1-5, and the
+screen mode — "Timer" lets the handheld's own screen sleep (then the whole panel goes dark and the battery meter hides) and wakes it for an attention call by
+pressing C for you; "Always on" keeps it lit.
+
+## Switching games
+
+*Menu -> Game selection* lists every ROM on the card. Choosing one saves the running game (snapshot + changed pages), restarts, restores the other game's
+snapshot and presses the handheld's reset button, so the firmware shows its own Load / Reset menu. Choosing the running game again reloads it from reset.
+
+## Power
+
+* Menu -> Power off: saves, then the power chip cuts power; B wakes it and the game resumes.
+* Idle saving: the CPU drops to 80 MHz at low load; on battery with the handheld's screen off the chip light-sleeps in 50 ms slices (about 2% battery per hour
+  measured; 90% of the time asleep). Never while a link is active.
+
+## Board-to-board link
+
+Two boards exchange the games' infrared traffic (time-stamped pulse records) over ESP-NOW. Each board's emulated clock is held within a few tens of
+milliseconds of the other's ("elastic clock"), and the radio is only on from the first IR activity until 45 s after the last exchange. See
+`src/app/link.h` for the protocol.
+
+## First-run setup, screen direction and touch
+
+**Touch is switched off for now** (`TOUCH_FEATURE = false` in `src/app/app.h`): no petting, no taps in the menus, no calibration step, and the chip is put to sleep at boot. The description below is what comes back when the flag is set to true. The Smart app still uses the screen as its input.
+
+On a board with no stored touch calibration (and no "setup done" flag) the app starts a two-step wizard before it loads any ROM
+(`src/app/setup_wizard.cpp`): 1. *Screen direction* — an arrow that must point at the edge with the three keys; B turns the picture 180 degrees
+(CO5300 MADCTL 0x60 or 0xA0, stored as NVS `rotflip`; A and C swap places with it), A or C accepts. 2. *Touch calibration* — four crosses, a
+least-squares fit stored as `touchaff`, then a "draw to check" screen. Cancelling with C keeps the old values; either way the wizard is marked done.
+*Menu -> Screen & touch setup* runs it again. Menus work by touch as well as keys; both apps read the stored direction and calibration.

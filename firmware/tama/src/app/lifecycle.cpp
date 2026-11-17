@@ -1,0 +1,161 @@
+#include "lifecycle.h"
+
+#include <esp_ota_ops.h>
+#include <esp_partition.h>
+#include <esp_sleep.h>
+
+#include "app.h"
+#include "audio.h"
+#include "battery_meter.h"
+#include "bezel.h"
+#include "buttons.h"
+#include "display.h"
+#include "emulation.h"
+#include "game.h"
+#include "romcard.h"
+#include "snapshot.h"
+
+constexpr uint32_t SAVE_TIMEOUT_MS = 6000;
+constexpr uint8_t ESP_IMAGE_MAGIC = 0xE9;  // first byte of an app image
+
+// The Smart app's slot, only if an app image is really in it.
+static const esp_partition_t *smartPartition() {
+  const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, NULL);
+  uint8_t first = 0;
+  return p && esp_partition_read(p, 0, &first, 1) == ESP_OK && first == ESP_IMAGE_MAGIC ? p : NULL;
+}
+
+// The Pix app's slot (app2), only if an app image is really in it. app2 is the old end of app0 (the table changed on 2026-11-11), so
+// it may still hold the tail of an older, larger Tamagotchi app: the image's description block must be there too, not only its first byte.
+static const esp_partition_t *pixPartition() {
+  const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_2, NULL);
+  uint8_t first = 0;
+  esp_app_desc_t description;
+  return p && esp_partition_read(p, 0, &first, 1) == ESP_OK && first == ESP_IMAGE_MAGIC &&
+                 esp_ota_get_partition_description(p, &description) == ESP_OK
+             ? p
+             : NULL;
+}
+
+bool smartAppInstalled() {
+  return smartPartition() != NULL;
+}
+
+bool pixAppInstalled() {
+  return pixPartition() != NULL;
+}
+
+static const esp_partition_t *otherApp(SwitchKind kind) {
+  return kind == SWITCH_SMART ? smartPartition() : kind == SWITCH_PIX ? pixPartition() : NULL;
+}
+
+static const char *otherAppName(SwitchKind kind) {
+  return kind == SWITCH_PIX ? "Pix" : "Smart";
+}
+
+static bool isOtherApp(SwitchKind kind) {
+  return kind == SWITCH_SMART || kind == SWITCH_PIX;
+}
+
+// Saves the running game: the state snapshot (not for the Meets, which has none) and every changed ROM page.
+static void saveGame(bool withSnapshot) {
+  if (withSnapshot && !game.isMeets)
+    snapshotSaveBlocking(SAVE_TIMEOUT_MS);
+  while (emulationPersistStep()) {}
+}
+
+static void showText(const char *text, int x, int y) {
+  gfx->setTextColor(RGB565_WHITE);
+  gfx->setTextSize(3);
+  gfx->setCursor(x, y);
+  gfx->print(text);
+}
+
+void lifecycleSwitch(const SwitchRequest &request) {
+  const bool app = isOtherApp(request.kind);  // the Smart or the Pix: another program on the chip
+  const bool reload = request.kind == SWITCH_RELOAD;
+  Serial.printf("[swap] saving %s, switching to %s%s\n", gameName(), app ? "Tamagotchi " : "",
+                app ? otherAppName(request.kind) : request.path);
+  if (!app)
+    prefs.putString("sdpath", request.path);
+  // The other game starts with a reset-button press (see setup()); coming back from the Smart or Pix app the game just resumes.
+  prefs.putBool("rst", !app);
+  gfx->fillScreen(RGB565_BLACK);
+  saveGame(!reload);  // a reload drops the snapshot: the game starts from its reset
+  if (reload)
+    snapshotWipe();
+  romClose();  // the card file is complete before the restart
+  if (app) {
+    const esp_partition_t *partition = otherApp(request.kind);
+    if (!partition || esp_ota_set_boot_partition(partition) != ESP_OK) {
+      Serial.printf("[swap] could not select the %s app\n", otherAppName(request.kind));
+      showText(request.kind == SWITCH_PIX ? "Pix app not installed" : "Smart app not installed", 60, 220);
+      delay(2500);
+    }
+  }
+  boardAudioOff();  // the speaker amplifier off before the restart: no pop
+  delay(100);
+  ESP.restart();
+  for (;;)
+    delay(1000);
+}
+
+void lifecycleBootPick(const SwitchRequest &request) {
+  if (isOtherApp(request.kind)) {
+    Serial.printf("[swap] back to the %s app\n", otherAppName(request.kind));
+    const esp_partition_t *app = otherApp(request.kind);
+    if (app && esp_ota_set_boot_partition(app) == ESP_OK) {
+      boardAudioOff();
+      delay(100);
+      ESP.restart();
+    }
+    Serial.printf("[swap] could not select the %s app\n", otherAppName(request.kind));
+    showText(request.kind == SWITCH_PIX ? "Pix app not installed" : "Smart app not installed", 60, 220);
+    delay(2500);
+  } else if (request.kind == SWITCH_ROM) {
+    prefs.putString("sdpath", request.path);
+    prefs.putBool("rst", true);  // like any switch: the game starts with a reset-button press
+  }
+}
+
+void lifecycleResume() {
+  while (buttonsNow() & KEY_C)
+    delay(10);  // wait for C to be let go, or holding it would reopen the menu
+  buttonsClear();
+  gfx->fillScreen(RGB565_BLACK);
+  bezelDirty = true;
+  emuReanchorClock();
+  renderLcd(true);
+  batteryMeterInvalidate();
+}
+
+void lifecycleRestart() {
+  Serial.println("[launcher] saving and restarting");
+  gfx->fillScreen(RGB565_BLACK);
+  saveGame(true);
+  boardAudioOff();
+  delay(100);
+  ESP.restart();
+  for (;;)
+    delay(1000);
+}
+
+void lifecyclePowerOff() {
+  Serial.println("[power] switching off");
+  audioSilence();
+  boardAudioOff();
+  gfx->fillScreen(RGB565_BLACK);
+  showText("Saving...", 150, 220);
+  saveGame(true);
+  romClose();
+  prefs.putBool("rst", false);
+  delay(300);
+  gfx->fillScreen(RGB565_BLACK);
+  gfx->setBrightness(0);
+  delay(100);
+  pmuSoftOff();  // on battery everything goes dark; B wakes it
+  delay(2000);
+  Serial.println("[power] still powered (USB): deep sleep, A or C wakes it");
+  esp_sleep_enable_ext1_wakeup((1ULL << PIN_BTN_A) | (1ULL << PIN_BTN_C), ESP_EXT1_WAKEUP_ANY_LOW);
+  esp_deep_sleep_start();
+}

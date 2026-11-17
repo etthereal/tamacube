@@ -1,0 +1,367 @@
+#include "menu.h"
+
+#include <Preferences.h>
+#include <SD.h>
+#include <TamaBoard.h>
+#include <esp_ota_ops.h>
+#include <esp_partition.h>
+#include <esp_sleep.h>
+
+#include "camera.h"
+#include "core.h"
+#include "game.h"
+#include "input.h"
+#include "pixflash.h"
+#include "resume.h"
+#include "screen.h"
+#include "sound.h"
+#include "ui.h"
+
+extern Preferences prefs;  // pix.ino
+void clocksSave();         // pix.ino
+
+// The same layout, colours and keys as the Smart app's menu (firmware/smart/src/app/menu.cpp), which follows the Tamagotchi app's. Its
+// drawing and key loop are copied rather than shared: they are tied to each app's own rows and screen module, and moving them into
+// TamaBoard would have meant changing the two working apps.
+constexpr int MENU_X = 30, MENU_Y = 62, MENU_W = 420, MENU_H = 372, MENU_RADIUS = 30;
+constexpr int CACHE_Y0 = 120, CACHE_Y1 = 436;  // the rows below the title: redrawn on every key press
+constexpr int TITLE_Y = 108, FOOTER_Y = 430, HINT_Y = 388, HINT2_Y = 404;
+constexpr int ROW_TOP = 138, ROW_H = 34;
+constexpr int BRIGHTNESS_MIN = 1, BRIGHTNESS_MAX = 5, BRIGHTNESS_DEFAULT = 3, BRIGHTNESS_STEP = 51;
+constexpr const char *BRIGHTNESS_KEY = "pxbrt";
+constexpr uint16_t COLOUR_PANEL = uiRgb(18, 14, 38);
+constexpr uint16_t COLOUR_PANEL_EDGE = uiRgb(120, 100, 200);
+constexpr uint16_t COLOUR_SELECTION = uiRgb(110, 84, 214);
+constexpr uint16_t COLOUR_VALUE = uiRgb(150, 230, 160);
+constexpr uint16_t COLOUR_WARNING = uiRgb(255, 150, 150);
+constexpr uint16_t COLOUR_TAG = uiRgb(140, 190, 230);
+constexpr uint16_t COLOUR_NOTE = uiRgb(255, 140, 150);
+constexpr int SWITCH_ROW_TOP = 166, SWITCH_ROW_H = 54, SWITCH_VISIBLE_ROWS = 4;  // the game list's rows, as the Tamagotchi app's
+constexpr uint32_t NOTE_SHOWN_MS = 1800;
+
+enum Row { ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_BRIGHTNESS, ROW_VOLUME, ROW_POWER_OFF, ROW_COUNT };
+static const char *const LABELS[ROW_COUNT] = {"Game selection", "Pix version", "Camera picture", "Brightness", "Volume", "Power off"};
+static bool versionMissing = false;    // "Pix version" was pressed and the other game's file is not on the card
+
+static int brightness = BRIGHTNESS_DEFAULT;
+int menuBrightness() {
+  return brightness;
+}
+static bool powerOffArmed = false;      // "Power off" was pressed once: B again does it
+static uint16_t *panelCache = nullptr;  // the dimmed picture and the panel are slow to draw: kept, so a key press only redraws the rows
+
+void menuBegin() {
+  brightness = prefs.getUChar(BRIGHTNESS_KEY, BRIGHTNESS_DEFAULT);
+  if (brightness < BRIGHTNESS_MIN || brightness > BRIGHTNESS_MAX)
+    brightness = BRIGHTNESS_DEFAULT;
+  gfx->setBrightness((uint8_t)(brightness * BRIGHTNESS_STEP));
+}
+
+static void drawPanel(uint16_t *canvas, const char *title) {
+  memset(canvas, 0, (size_t)UI_W * UI_H * 2);
+  const uint16_t *picture = screenPicture();
+  for (int y = 0; y < PIX_PICTURE_H; y++) {
+    for (int x = 0; x < PIX_PICTURE_W; x++) {
+      const uint16_t c = uiBlend(picture[y * PIX_PICTURE_W + x], 0, 10);
+      uint16_t *d = canvas + (size_t)(SCREEN_PICTURE_Y0 + y * SCREEN_SCALE) * UI_W + SCREEN_PICTURE_X0 + x * SCREEN_SCALE;
+      for (int dy = 0; dy < SCREEN_SCALE; dy++) {
+        for (int dx = 0; dx < SCREEN_SCALE; dx++)
+          d[dy * UI_W + dx] = c;
+      }
+    }
+  }
+  uiFillRound(MENU_X, MENU_Y, MENU_W, MENU_H, MENU_RADIUS, COLOUR_PANEL, 14);
+  uiStrokeRound(MENU_X, MENU_Y, MENU_W, MENU_H, MENU_RADIUS, 2, COLOUR_PANEL_EDGE, 12);
+  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, title, UI_WHITE);
+  memcpy(panelCache, canvas + (size_t)CACHE_Y0 * UI_W, (size_t)(CACHE_Y1 - CACHE_Y0) * UI_W * 2);
+}
+
+static void drawRows(uint16_t *canvas, int selected) {
+  memcpy(canvas + (size_t)CACHE_Y0 * UI_W, panelCache, (size_t)(CACHE_Y1 - CACHE_Y0) * UI_W * 2);
+  uiTextCentered(UI_FONT_SMALL, 240, 134, "Tamagotchi Pix", UI_DIM);
+  for (int i = 0; i < ROW_COUNT; i++) {
+    const int top = ROW_TOP + i * ROW_H, baseline = top + 22;
+    if (i == selected)
+      uiFillRound(48, top, 384, 30, 12, COLOUR_SELECTION, 16);
+    char value[32] = "";
+    if (i == ROW_GAME)
+      snprintf(value, sizeof value, "Pix");
+    else if (i == ROW_VERSION)
+      snprintf(value, sizeof value, "%s", game().name);
+    else if (i == ROW_CAMERA)
+      snprintf(value, sizeof value, "%.14s", cameraRandom() ? "random" : *cameraName() ? cameraName() : "none");
+    else if (i == ROW_BRIGHTNESS)
+      snprintf(value, sizeof value, "%d / 5", brightness);
+    else if (i == ROW_VOLUME)
+      snprintf(value, sizeof value, "%s", soundVolumeName());
+    else if (powerOffArmed)
+      snprintf(value, sizeof value, "B to confirm");
+    uiText(UI_FONT_BODY, 76, baseline, LABELS[i], UI_WHITE);
+    uiTextRight(UI_FONT_BODY, 412, baseline, value, i == ROW_POWER_OFF ? COLOUR_WARNING : COLOUR_VALUE);
+  }
+  switch (selected) {
+    case ROW_GAME:
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Switch to another Tamagotchi.", UI_DIM);  // the Tamagotchi app's words
+      break;
+    case ROW_VERSION: {
+      const PixGame &other = gameAt((gameIndex() + 1) % gameCount());
+      char hint[64];
+      if (versionMissing) {
+        snprintf(hint, sizeof hint, "%s is not on the card.", other.romPath);
+        uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, hint, COLOUR_WARNING);
+      } else {
+        snprintf(hint, sizeof hint, "B: saves this game and starts %s,", other.name);
+        uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, hint, UI_DIM);
+        uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "a game of its own with its own save.", UI_DIM);
+      }
+      break;
+    }
+    case ROW_CAMERA:
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "What the toy's camera sees: a picture from", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, cameraCount() ? "the card, a random one, or a flat colour. B: next." : "/pix_camera (empty), or a flat colour. B: next.", UI_DIM);
+      break;
+    case ROW_BRIGHTNESS:
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Panel brightness for this game.", UI_DIM);
+      break;
+    case ROW_VOLUME:
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "How loud this game is.", UI_DIM);
+      break;
+    default:
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Saves the game and switches everything off.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "Press B (the power key) to wake it.", UI_DIM);
+  }
+  uiTextCentered(UI_FONT_SMALL, 240, FOOTER_Y, "A  next        B  change        C  back", UI_DIM);
+}
+
+// Before the board leaves the toy: every page it changed goes into /pix_party.bin, then its state into /pix.sav (it goes on from there
+// next time), and the clocks into NVS. Without the state (a card error) the toy starts again from its flash next time: what it had
+// not saved to its own flash yet is lost, as when the real toy's batteries come out.
+static void saveEverything() {
+  if (!resumeSave())
+    pixFlashWriteBack(-1);
+  clocksSave();
+  pixFlashRemember();
+}
+
+[[noreturn]] static void powerOff() {
+  Serial.println("[pix] power off");
+  boardAudioOff();  // the amplifier off before anything else stops: no pop
+  gfx->fillScreen(RGB565_BLACK);
+  saveEverything();
+  gfx->setBrightness(0);
+  delay(100);
+  pmuSoftOff();  // on battery everything goes dark; B wakes it, into this app
+  delay(2000);
+  // Still powered (USB): deep sleep, as the Tamagotchi app does. A or C wakes it.
+  Serial.println("[pix] still powered (USB): deep sleep, A or C wakes it");
+  esp_sleep_enable_ext1_wakeup((1ULL << PIN_BTN_A) | (1ULL << PIN_BTN_C), ESP_EXT1_WAKEUP_ANY_LOW);
+  esp_deep_sleep_start();
+}
+
+// The other Pix (game.h): this game saved as before any leaving, the choice kept, and a restart into this app, which opens the other
+// game's file. False (nothing changed): that file is not on the card.
+static bool switchVersion() {
+  const int next = (gameIndex() + 1) % gameCount();
+  pixFlashLock();
+  const bool there = SD.exists(gameAt(next).romPath);
+  pixFlashUnlock();
+  if (!there)
+    return false;
+  Serial.printf("[pix] switching to %s\n", gameAt(next).name);
+  gfx->fillScreen(RGB565_BLACK);
+  saveEverything();
+  gameChoose(next);
+  boardAudioOff();  // the speaker amplifier off before the restart: no pop
+  delay(100);
+  ESP.restart();
+  return true;
+}
+
+// ---- game selection ----------------------------------------------------------------------------------------------------------------
+// The Tamagotchi app's "Switch Tamagotchi" list, shown here over this game the moment "Game selection" is pressed (until 15 November
+// this app saved and restarted into the Tamagotchi app to show it: three seconds of black panel, which the owner's videos set
+// beside the Tamagotchi app's own instant list). The games come from TamaBoard's boardGamesList, the layout, colours and keys from
+// the Tamagotchi app's menus.cpp. Nothing is saved or restarted until another game is chosen; then it is as in that app: a black
+// panel while this game is saved, a restart, and the chosen game's own start.
+static BoardGame listed[BOARD_GAMES_MAX];
+static int listedCount = 0;
+
+static void drawGameList(uint16_t *canvas, int selected, int scroll, const char *note) {
+  memcpy(canvas + (size_t)CACHE_Y0 * UI_W, panelCache, (size_t)(CACHE_Y1 - CACHE_Y0) * UI_W * 2);
+  if (listedCount > SWITCH_VISIBLE_ROWS) {
+    char position[16];
+    snprintf(position, sizeof position, "%d / %d", selected + 1, listedCount);
+    uiTextCentered(UI_FONT_SMALL, 240, 140, position, UI_DIM);
+  }
+  for (int r = 0; r < SWITCH_VISIBLE_ROWS && scroll + r < listedCount; r++) {
+    const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H;
+    const BoardGame &g = listed[i];
+    const bool playing = g.app == BOARD_APP_PIX;
+    if (i == selected)
+      uiFillRound(48, top, 384, 40, 14, COLOUR_SELECTION, 16);
+    uiText(UI_FONT_BODY, 76, top + 28, g.name, UI_WHITE);
+    uiTextRight(UI_FONT_SMALL, 412, top + 27, playing ? "playing" : g.tag, playing ? COLOUR_VALUE : COLOUR_TAG);
+  }
+  if (note)
+    uiTextCentered(UI_FONT_BODY, 240, 412, note, COLOUR_NOTE);
+  else
+    uiTextCentered(UI_FONT_SMALL, 240, 414, "A  next        B  choose        C  back", UI_DIM);
+}
+
+void menuPrintGames() {  // serial G: the list as "Game selection" would show it
+  pixFlashLock();
+  const uint32_t t0 = millis();
+  listedCount = boardGamesList(listed, BOARD_GAMES_MAX);
+  const uint32_t took = millis() - t0;
+  pixFlashUnlock();
+  Serial.setTxTimeoutMs(50);  // asked for: every line, where the USB buffer would drop the second half of the list
+  Serial.printf("[pix] game list: %d games, read in %u ms\n", listedCount, (unsigned)took);
+  for (int i = 0; i < listedCount; i++)
+    Serial.printf("[pix]   %2d %-16s %-11s %s\n", i + 1, listed[i].name, listed[i].app == BOARD_APP_PIX ? "playing" : listed[i].tag,
+                  listed[i].path);
+  Serial.setTxTimeoutMs(0);
+}
+
+// Saves this game and starts the chosen one. Returns only when that could not be done (its app is not on the chip).
+static void startGame(const BoardGame &g) {
+  if (!boardGamesInstalled(g))
+    return;
+  Serial.printf("[pix] switching to %s (%s)\n", g.name, g.tag);
+  gfx->fillScreen(RGB565_BLACK);
+  saveEverything();
+  if (!boardGamesStart(g, prefs)) {
+    resumeDrop();  // the toy goes on here
+    return;
+  }
+  boardAudioOff();  // the speaker amplifier off before the restart: no pop
+  delay(100);
+  ESP.restart();
+}
+
+// The list, on the menu's canvas. True: the Pix itself was chosen, the menu closes and the game goes on. False: back to the menu.
+// Choosing any other game does not return.
+static bool runGameList(uint16_t *canvas) {
+  pixFlashLock();
+  listedCount = boardGamesList(listed, BOARD_GAMES_MAX);
+  pixFlashUnlock();
+  Serial.printf("[pix] game list: %d games\n", listedCount);
+  int selected = 0;
+  for (int i = 0; i < listedCount; i++) {
+    if (listed[i].app == BOARD_APP_PIX)
+      selected = i;
+  }
+  int scroll = selected >= SWITCH_VISIBLE_ROWS ? selected - SWITCH_VISIBLE_ROWS + 1 : 0;
+  uiSetTarget(canvas);
+  drawPanel(canvas, "Switch Tamagotchi");
+  drawGameList(canvas, selected, scroll, nullptr);
+  uiPush(canvas, 0, UI_H);
+  RawKeys previous = inputKeys();  // B is still held from the menu: no edge until it is released and pressed again
+  for (;;) {
+    const RawKeys keys = inputKeys();
+    const bool next = keys.a && !previous.a, choose = keys.b && !previous.b, back = keys.c && !previous.c;
+    previous = keys;
+    if (back || !listedCount)
+      return false;
+    if (next) {
+      selected = (selected + 1) % listedCount;
+      if (selected < scroll)
+        scroll = selected;
+      if (selected >= scroll + SWITCH_VISIBLE_ROWS)
+        scroll = selected - SWITCH_VISIBLE_ROWS + 1;
+      drawGameList(canvas, selected, scroll, nullptr);
+      uiPush(canvas, CACHE_Y0, CACHE_Y1 - CACHE_Y0);
+    }
+    if (choose) {
+      const BoardGame &g = listed[selected];
+      if (g.app == BOARD_APP_PIX)
+        return true;
+      startGame(g);  // returns only when its app is missing
+      uiSetTarget(canvas);
+      drawPanel(canvas, "Switch Tamagotchi");
+      drawGameList(canvas, selected, scroll, g.app == BOARD_APP_SMART ? "Smart app not installed" : "Tamagotchi app not installed");
+      uiPush(canvas, 0, UI_H);
+      delay(NOTE_SHOWN_MS);
+      drawGameList(canvas, selected, scroll, nullptr);
+      uiPush(canvas, CACHE_Y0, CACHE_Y1 - CACHE_Y0);
+      previous = inputKeys();
+    }
+    delay(15);
+  }
+}
+
+void menuRun() {
+  screenSetMenuOpen(true);
+  delay(60);
+  uint16_t *canvas = uiCanvasAlloc();
+  panelCache = (uint16_t *)heap_caps_malloc((size_t)(CACHE_Y1 - CACHE_Y0) * UI_W * 2, MALLOC_CAP_SPIRAM);
+  if (!canvas || !panelCache) {
+    Serial.println("[pix] no memory for the menu");
+    uiCanvasFree(canvas);
+    free(panelCache);
+    panelCache = nullptr;
+    screenSetMenuOpen(false);
+    return;
+  }
+  Serial.println("[pix] menu open");
+  uiSetTarget(canvas);
+  int selected = 0;
+  powerOffArmed = false;
+  drawPanel(canvas, "Menu");
+  drawRows(canvas, selected);
+  uiPush(canvas, 0, UI_H);
+  RawKeys previous = inputKeys();  // the opening key may still be held: no edge until it is released and pressed again
+  for (bool done = false; !done;) {
+    const RawKeys keys = inputKeys();
+    bool redraw = false;
+    if (keys.a && !previous.a) {
+      selected = (selected + 1) % ROW_COUNT;
+      powerOffArmed = false;
+      versionMissing = false;
+      redraw = true;
+    }
+    if (keys.b && !previous.b) {
+      redraw = true;
+      if (selected == ROW_GAME) {
+        if (runGameList(canvas))  // the Pix itself was chosen: on with the game
+          break;
+        uiSetTarget(canvas);  // C: back to this menu
+        drawPanel(canvas, "Menu");
+        drawRows(canvas, selected);
+        uiPush(canvas, 0, UI_H);
+        previous = inputKeys();  // C is still held from the list: not this menu's "back"
+        delay(15);
+        continue;
+      } else if (selected == ROW_VERSION) {
+        versionMissing = !switchVersion();  // returns only when the other file is missing
+      } else if (selected == ROW_CAMERA) {
+        cameraNext();
+      } else if (selected == ROW_BRIGHTNESS) {
+        brightness = brightness >= BRIGHTNESS_MAX ? BRIGHTNESS_MIN : brightness + 1;
+        gfx->setBrightness((uint8_t)(brightness * BRIGHTNESS_STEP));
+        prefs.putUChar(BRIGHTNESS_KEY, (uint8_t)brightness);
+      } else if (selected == ROW_VOLUME) {
+        soundNextVolume();
+      } else if (!powerOffArmed) {
+        powerOffArmed = true;  // the first press asks, the second switches off
+      } else {
+        powerOff();
+      }
+    }
+    if (keys.c && !previous.c)
+      done = true;
+    previous = keys;
+    if (redraw) {
+      drawRows(canvas, selected);
+      uiPush(canvas, CACHE_Y0, CACHE_Y1 - CACHE_Y0);
+    }
+    delay(15);
+  }
+  while (inputKeys().c)
+    delay(10);
+  uiCanvasFree(canvas);
+  free(panelCache);
+  panelCache = nullptr;
+  gfx->fillScreen(RGB565_BLACK);
+  screenSetMenuOpen(false);  // the renderer draws the picture and both strips anew
+  Serial.println("[pix] menu closed");
+}

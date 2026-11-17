@@ -1,0 +1,268 @@
+#include "audio.h"
+
+#include <ESP_I2S.h>
+#include <TamaBoard.h>
+
+#include "app.h"
+#include "display.h"
+
+constexpr uint32_t AUDIO_RATE = 48000;
+constexpr float PIEZO_HIGH_PASS_HZ =
+    1500.0f;  // a piezo disc barely moves air below ~1 kHz: this low-cut makes low notes thin
+constexpr float PIEZO_GAIN = 2.25f;
+constexpr float AMPLITUDE = 4200;  // a plain 50% square wave, like tamaemu (which uses 4500 of 32767 at full volume)
+constexpr uint8_t CODEC_VOLUME = 60;
+constexpr int BLOCK_SAMPLES = 256;  // samples per I2S write: 5.3 ms
+constexpr float MIN_AUDIBLE_HZ = 20.0f, MAX_AUDIBLE_HZ = 20000.0f;
+constexpr float PI_F = 3.14159265f;
+
+// Tone events closer together than this are the game reprogramming its timer register by register: a piezo smooths
+// them out, so a state that is replaced within 1 ms is skipped.
+constexpr double GLITCH_SECONDS = 0.001;
+
+static I2SClass i2s;
+static bool codecOk = false;
+
+AudioStats audioStats;
+volatile bool audioToneLogging = false;
+
+// ---- what the game is playing right now ---------------------------------------------------------------------------------
+static double clockSeconds = 0;  // emulated time the output has reached (follows the emulator a little behind)
+static unsigned nextEvent = 0;   // next tone event to apply
+static bool toneOn = false;
+static float toneHz = 0, toneDuty = 0.5f, tonePhase = 0;
+static volatile bool keyBeepExpected = false;
+static double (*externalClock)() = nullptr;
+
+// ---- the app's own jingle (replaces the game's sound while it plays) ------------------------------------------------------
+static const JingleNote *jingleNotes = nullptr;
+static int jingleLength = 0;
+static int jingleStep = -1;  // -1 = not playing
+static int jingleSample = 0;
+static float jinglePhase = 0;
+static volatile bool jingleRequested = false;
+
+void audioPlayJingle(const JingleNote *notes, int count, bool force) {
+  if (jingleStep >= 0 && !force)
+    return;  // one at a time: a trill is not cut off by the next one
+  jingleStep = -1;
+  jingleNotes = notes;
+  jingleLength = count;
+  jingleRequested = true;
+}
+
+void audioSetClock(double (*clock)()) {
+  externalClock = clock;
+}
+
+void audioSilence() {
+  toneOn = false;
+}
+void audioKeyPressed() {
+  keyBeepExpected = true;
+}
+bool audioBusy() {
+  return toneOn || nextEvent != E->tone_ev_w || jingleStep >= 0 || keyBeepExpected;
+}
+
+// ---- event log for diagnostics ------------------------------------------------------------------------------------------------
+
+struct LogEntry {
+  uint32_t ms;
+  uint8_t kind;  // 0 tone, 1 keys
+  uint8_t on, skipped;
+  float hz, duty;
+  uint8_t keys;
+};
+constexpr int LOG_SIZE = 160;
+static LogEntry eventLog[LOG_SIZE];
+static volatile uint32_t eventCount = 0;
+
+static void logAdd(uint8_t kind, uint8_t on, uint8_t skipped, float hz, float duty, uint8_t keys) {
+  LogEntry &l = eventLog[eventCount % LOG_SIZE];
+  l = {millis(), kind, on, skipped, hz, duty, keys};
+  eventCount = eventCount + 1;
+}
+
+void eventLogTone(bool on, bool skipped, float hz, float duty) {
+  logAdd(0, on, skipped, hz, duty, 0);
+}
+void eventLogKeys(uint8_t mask) {
+  logAdd(1, 0, 0, 0, 0, mask);
+}
+
+void eventLogPrint() {
+  const uint32_t n = eventCount, start = n > LOG_SIZE ? n - LOG_SIZE : 0;
+  Serial.println("--- event log (oldest first) ---");
+  for (uint32_t i = start; i < n; i++) {
+    const LogEntry &l = eventLog[i % LOG_SIZE];
+    delay(6);
+    if (l.kind == 1) {
+      Serial.printf("%u BUTTON mask=%u\n", (unsigned)l.ms, l.keys);
+    } else {
+      Serial.printf("%u %s%s%.1f Hz duty=%.2f\n", (unsigned)l.ms, l.skipped ? "tone(skipped) " : "tone ",
+                    l.on ? "ON  " : "off ", l.hz, l.duty);
+    }
+  }
+  Serial.println("--- end ---");
+}
+
+// ---- the audio task -------------------------------------------------------------------------------------------------------------
+
+// Moves the output clock towards (emulated time - margin). With the handheld's screen on the sound follows 40 ms
+// behind the emulator (key clicks must feel instant). With the screen off nobody watches for sync and the emulated clock
+// runs lumpy, so it follows 400 ms behind and alarms play evenly instead of stuttering.
+static double syncClock(double *target) {
+  const double now = externalClock ? externalClock() : E->emu_secs;
+  const bool screenOn = panelOn();
+  const double margin = screenOn ? 0.04 : 0.40, slack = screenOn ? 0.25 : 0.60;
+  *target = now > margin ? now - margin : 0;
+  if (clockSeconds != 0 && *target > clockSeconds + slack)
+    audioStats.resyncBehind++;
+  if (clockSeconds != 0 && clockSeconds > now)
+    audioStats.resyncAhead++;
+  if (clockSeconds == 0 || clockSeconds > now) {
+    clockSeconds = *target;  // (re)sync
+  } else if (*target > clockSeconds + slack) {
+    // The emulated clock leapt ahead (the iD L's sleep skips about a second at a time): catch up, but never past a
+    // sound that has not played yet.
+    clockSeconds = *target;
+    if (nextEvent != E->tone_ev_w) {
+      const double eventTime = E->tone_ev[nextEvent % TONE_EV_N].t;
+      if (eventTime < clockSeconds)
+        clockSeconds = eventTime > 0.001 ? eventTime - 0.001 : eventTime;
+    }
+  }
+  return now;
+}
+
+// Applies every tone event whose time has come.
+static void applyToneEvents(uint32_t written) {
+  while (nextEvent != written) {
+    auto *ev = &E->tone_ev[nextEvent % TONE_EV_N];
+    if (ev->t > clockSeconds)
+      break;
+    if (nextEvent + 1 != written) {
+      auto *following = &E->tone_ev[(nextEvent + 1) % TONE_EV_N];
+      if (following->t >= ev->t && following->t - ev->t < GLITCH_SECONDS) {
+        eventLogTone(ev->on, true, ev->freq, ev->duty);
+        nextEvent++;
+        continue;
+      }
+    }
+    toneOn = ev->on;
+    toneHz = ev->freq;
+    toneDuty = ev->duty;
+    nextEvent++;
+    if (ev->on)
+      keyBeepExpected = false;
+    eventLogTone(ev->on, false, ev->freq, ev->duty);
+    if (audioToneLogging) {
+      Serial.printf("[tone] t=%.3f %s %.1f Hz duty=%.2f wall=%u emuNow=%.3f\n", ev->t, ev->on ? "ON " : "off", ev->freq,
+                    ev->duty, (unsigned)millis(), E->emu_secs);
+    }
+  }
+}
+
+// One sample of the game's square wave. The game sets loudness with the pulse width: the strength of a rectangular
+// wave's fundamental is proportional to sin(pi * duty), so 50% is full volume and very narrow or wide pulses are quiet.
+static float gameSample() {
+  const bool audible = toneOn && toneHz >= MIN_AUDIBLE_HZ && toneHz <= MAX_AUDIBLE_HZ;
+  if (!audible)
+    return 0;
+  audioStats.onSamples++;
+  const float duty = constrain(toneDuty, 0.0f, 1.0f);
+  const float gain = sinf(PI_F * duty);
+  tonePhase += toneHz / AUDIO_RATE;
+  if (tonePhase >= 1.0f)
+    tonePhase -= 1.0f;
+  return (tonePhase < 0.5f ? 1.0f : -1.0f) * gain;
+}
+
+// One sample of the app's jingle, replacing the game's sound while it plays.
+static float jingleSampleValue(float x) {
+  const JingleNote &note = jingleNotes[jingleStep];
+  if (note.hz > 0) {
+    jinglePhase += note.hz / AUDIO_RATE;
+    if (jinglePhase >= 1.0f)
+      jinglePhase -= 1.0f;
+    x = jinglePhase < 0.5f ? 1.0f : -1.0f;
+  } else {
+    x = 0;
+  }
+  if (++jingleSample >= note.ms * (int)AUDIO_RATE / 1000) {
+    jingleSample = 0;
+    if (++jingleStep >= jingleLength)
+      jingleStep = -1;
+  }
+  return x;
+}
+
+static void audioTask(void *) {
+  static int16_t stereo[BLOCK_SAMPLES * 2];
+  const float highPassCoef = 1.0f / (1.0f + 2.0f * PI_F * PIEZO_HIGH_PASS_HZ / AUDIO_RATE);
+  float hpOut = 0, hpIn = 0;
+  uint64_t lastWriteUs = 0;
+  for (;;) {
+    double target;
+    const double now = syncClock(&target);
+    (void)now;
+    const uint32_t written = E->tone_ev_w;
+    if (written - nextEvent > TONE_EV_N)
+      nextEvent = written - TONE_EV_N / 2;
+
+    for (int i = 0; i < BLOCK_SAMPLES; i++) {
+      applyToneEvents(written);
+      if (jingleRequested) {
+        jingleRequested = false;
+        jingleStep = 0;
+        jingleSample = 0;
+        jinglePhase = 0;
+      }
+      float x = gameSample();
+      if (jingleStep >= 0)
+        x = jingleSampleValue(x);
+
+      hpOut = highPassCoef * (hpOut + x - hpIn);  // the piezo-like high-pass
+      hpIn = x;
+      const float o = constrain(hpOut * AMPLITUDE * PIEZO_GAIN, -30000.0f, 30000.0f);
+      stereo[2 * i] = stereo[2 * i + 1] = (int16_t)o;
+
+      if (clockSeconds + 1.0 / AUDIO_RATE <= target) {
+        clockSeconds += 1.0 / AUDIO_RATE;
+        audioStats.holdRun = 0;
+      } else {  // hold when the emulator is behind (a held tone = a stretched note)
+        audioStats.holdSamples++;
+        if (toneOn)
+          audioStats.heldOn++;
+        if (++audioStats.holdRun > audioStats.holdMax)
+          audioStats.holdMax = audioStats.holdRun;
+        if (toneOn && audioStats.holdRun == 800)
+          audioStats.noteStretch++;
+      }
+    }
+    i2s.write((uint8_t *)stereo, sizeof stereo);
+
+    const uint64_t nowUs =
+        esp_timer_get_time();  // block-to-block time: 5.3 ms of audio per block; longer = the task was starved
+    if (lastWriteUs) {
+      const uint32_t gap = (uint32_t)(nowUs - lastWriteUs);
+      if (gap > audioStats.gapMax)
+        audioStats.gapMax = gap;
+      if (gap > 24000)
+        audioStats.gapLate++;
+      if (gap > 40000)
+        audioStats.gapBad++;
+      audioStats.blocks++;
+    }
+    lastWriteUs = nowUs;
+  }
+}
+
+bool audioBegin() {
+  codecOk = boardAudioBegin(i2s, AUDIO_RATE, CODEC_VOLUME, "audio");
+  if (!codecOk)
+    return false;
+  xTaskCreatePinnedToCore(audioTask, "audio", 4096, NULL, 2, NULL, 0);
+  return true;
+}

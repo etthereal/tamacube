@@ -1,0 +1,34 @@
+# Firmware dumps of the toys are Bandai's and the games played in them are the owner's: none of it is published (NOTICE.md).
+/roms/*
+!/roms/README.md
+/card_copy/
+/tools/pix/pix_state/
+*.sav
+
+# Generated from the Smart's firmware by tools/smart/tr_gen.py: made from your own dump, never published.
+smart_tr_[0-9]*.c
+smart_tr_gen.h
+smart_tr_head.h
+smart_tr_chunks.txt
+# ... and so is the Smart app built with them.
+/prebuilt/smart.bin
+
+# Pictures of Bandai's that the Pix tools were tried with.
+/tools/pix/camera_pictures/
+
+# Build output, local copies and logs of play sessions.
+/build/
+/backups/
+/logs/
+__pycache__/
+*.pyc
+*.dll
+*.pdb
+*.lib
+*.exp
+*.obj
+*.exe
+
+# Local run state of the tools.
+/tools/.dlc_card*_done.json
+*.npz

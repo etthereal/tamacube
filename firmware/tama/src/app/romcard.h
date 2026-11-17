@@ -1,0 +1,56 @@
+// ROMs on the microSD card.
+//
+// Any Tamagotchi .bin in the card's top folder (or /roms) is a game: the reset vector in the file says which handheld it
+// is (ROM_PROFILES). A ROM is read into PSRAM as 64 KB granules through the same overlay table the flash games used for
+// writes; erased granules all share one 0xFF page. The game's saves go back into the file.
+//
+// One ROM can also live in the chip's own "rom" partition (install.py --flash-rom), so a board without a card has a game. It
+// is listed with the card's ROMs under FLASH_ROM_PATH and its saves go back into the partition.
+#pragma once
+#include <Arduino.h>
+
+struct RomProfile {
+  const char *device;  // name of the core's device profile (core/device.c)
+  const char *title;   // shown in the menus
+  uint32_t resetVector;
+  uint32_t vectorOffset;  // where the vector table sits in the file
+  uint8_t configRow;      // row of GAME_CONFIGS (game.h)
+};
+extern const RomProfile ROM_PROFILES[];
+extern const int ROM_PROFILE_COUNT;
+
+struct CardRom {
+  char path[48];
+  int8_t profile;  // index into ROM_PROFILES
+};
+constexpr int CARD_ROM_MAX = 14;
+constexpr const char *FLASH_ROM_PATH = "/flash/Built-in.bin";  // not a file: the name of the "rom" partition's game
+extern CardRom cardRoms[CARD_ROM_MAX];
+extern int cardRomCount;
+
+// Mounting. The card is only kept mounted while a game runs from it (the FAT buffers cost internal RAM otherwise).
+bool cardMount();
+void cardUnmount();
+
+// Fills cardRoms with the flash ROM (if any) and every recognised .bin in "/" and "/roms". False when the card could not be read.
+bool cardScan();
+
+// Prints every file in "/" and "/roms" as "[card]   path size" (serial J), recognised ROM or not.
+void cardPrintFiles();
+
+uint32_t romPathHash(const char *path);
+void romLabelOf(const char *path, char *out, size_t size);  // "/roms/My Tama.bin" -> "My Tama"
+
+// Reads the ROM (a card path or FLASH_ROM_PATH) into memory (E->ovl) and keeps its file open so the game's saves can be written back. Shows progress on
+// the panel. On failure the reason is on the panel and false is returned.
+bool romLoad(const char *path, int *profileOut);
+bool romIsOpen();
+void romClose();  // flushes and closes the file
+
+// Writes one 4 KB page of the ROM image back to where it came from (the file on the card, or the "rom" partition).
+bool romWritePage(size_t offset, const uint8_t *data);
+// Writes back one changed NOR page of the running Epson-core game. True if there was one.
+bool romPersistStep();
+
+// Serial "F/path,bytes" + raw bytes: stores a file on the card. One '.' is sent back per 4 KB chunk (tool: tools/sdput.py).
+void cardReceiveFile();

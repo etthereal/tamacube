@@ -1,0 +1,15 @@
+# Name,   Type, SubType, Offset,   Size,     Flags
+# Three apps share the chip and switch by rebooting into each other (esp_ota_set_boot_partition): app0 = the Tamagotchi shell + emulators, app1 = the Tamagotchi Smart emulator, app2 = the Tamagotchi Pix (a skeleton for now).
+# app0 was 0x2F0000 until 2026-11-11; its last 0xF0000 became app2. Everything from otadata on is where it always was: it holds the saves.
+nvs,      data, nvs,     0x9000,   0x5000,
+phy_init, data, phy,     0xe000,   0x1000,
+app0,     app,  ota_0,   0x10000,  0x200000,
+app2,     app,  ota_2,   0x210000, 0xF0000,
+otadata,  data, ota,     0x300000, 0x2000,
+app1,     app,  ota_1,   0x310000, 0x100000,
+# rom: one ROM (and its saves) for a board without a card, up to 4 MB (install.py --flash-rom); the others live on the microSD card
+rom,      data, 0x42,    0x410000, 0x400000,
+# smartrom: the Smart's ROM, packed page by page (tools/smartpack.py, install.py --flash-smart), and its saves
+smartrom, data, 0x43,    0x810000, 0x5F0000,
+# state: 3 games x 512 KB of snapshots (the old 1 MB "rec" partition is folded in: same offsets, nothing moves)
+state,    data, 0x41,    0xE00000, 0x200000,

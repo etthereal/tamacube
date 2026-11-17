@@ -1,0 +1,46 @@
+// The panel: the handheld's picture, drawn scaled 3x into the middle of the AMOLED in 4-row bands.
+#pragma once
+#include <Arduino_GFX_Library.h>
+
+#include "app.h"
+
+extern Arduino_CO5300 *gfx;
+extern uint16_t *displayBand;  // internal DMA-capable band buffer; the menus borrow it as their push buffer
+
+void displayApplyRotation();   // sends the stored screen direction to the panel
+bool displayBegin();           // panel init, rotated 180 degrees, black
+bool displayAllocBand();       // the internal DMA band buffer (allocated early: DMA RAM fragments)
+bool displayAllocFrameCopy();  // the "previous frame" copy in PSRAM (allocated after the ROM, which needs most of PSRAM)
+
+// Is the handheld's own screen showing? (Stay-awake draws it even when the game turned its display off.)
+// In "Timer" screen mode a screen the game lights by itself (no key press, no sound) is kept dark, see below.
+bool panelOn();
+
+// Call once per main-loop pass. The Plus Color game lights its screen on its own about once an hour, silently and for a few seconds; a
+// real handheld's owner never sees that in a pocket, and on battery it costs power. So when the game's screen goes on without a key press
+// or a sound in the 3 s before, it is not shown until the owner presses a key or the game calls (a sound). "Always on" shows everything.
+void displayUpdateWakePolicy();
+
+// The handheld's colour word -> the panel's, honouring the LCD controller's inversion and BGR flags.
+inline uint16_t lcdToPanelColour(uint16_t p, bool inverted, bool bgr) {
+  if (inverted)
+    p = ~p;
+  if (bgr)
+    p = ((p & 0x1F) << 11) | (p & 0x07E0) | (p >> 11);
+  return p;
+}
+
+// Draws the picture (only the bands that changed, unless `force`), then lets the overlay paint on each band.
+void renderLcd(bool force);
+
+// One screen-sized message in white on black: for card and ROM problems.
+void displayMessage(const char *line1, const char *line2);
+
+// An overlay gets every band right before it is pushed: `bandTop` is the panel row of the band's first row.
+typedef void (*BandOverlay)(uint16_t *band, int bandTop);
+void displaySetOverlay(BandOverlay overlay, bool *active);  // painted only while *active is true
+
+// Screenshot of the picture area (384x384 RGB565): arm, call renderLcd until done, read the buffer.
+void displayCaptureStart(uint16_t *dst);
+bool displayCaptureDone();
+void displayCaptureStop();
