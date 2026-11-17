@@ -20,8 +20,8 @@ struct GameConfig {
   // and the transfer crawls).
   uint32_t linkSlackDataUs, linkLeadDataUs;
 };
-enum ConfigRow : uint8_t { CONFIG_PLUS_COLOR = 0, CONFIG_IDL = 1, CONFIG_PS = 2, CONFIG_MEETS = 3, CONFIG_ID_4U = 4 };
-extern const GameConfig GAME_CONFIGS[5];
+enum ConfigRow : uint8_t { CONFIG_PLUS_COLOR = 0, CONFIG_IDL = 1, CONFIG_PS = 2, CONFIG_MEETS = 3, CONFIG_ID_4U = 4, CONFIG_TAMAGO = 5, CONFIG_E0C6 = 6 };
+extern const GameConfig GAME_CONFIGS[7];
 
 struct CurrentGame {
   char path[64];   // ROM file on the card
@@ -31,6 +31,8 @@ struct CurrentGame {
   uint8_t configRow;
   bool isIdlFamily;  // iD L, iD, P's, 4U share one engine (idle skipper, UART infrared); Plus Color is the other
   bool isMeets;      // the ARM-based Meets has its own core and main loop
+  bool isTamago;     // the 6502-based Tama-Go: own core, main loop and Load figure menu
+  bool isE0c6;       // the first-generation handhelds (E0C6S46/48 core, e0c6.cpp): own core and main loop
 };
 extern CurrentGame game;
 
@@ -50,6 +52,7 @@ constexpr uint8_t BRIGHTNESS_MIN = 1, BRIGHTNESS_MAX = 5;  // x51 = 51..255
 struct GameSettings {
   uint8_t screenMode;  // SCREEN_TIMER: the handheld's own screen sleep, woken by an attention call; or always on
   uint8_t brightness;
+  uint8_t followTime;  // 1: the game's clock follows the board's RTC (default), 0: "Manually select time" is ticked, the game keeps its own
 };
 extern GameSettings gameSettings;
 void gameSaveSetting(const char *name, uint8_t value);

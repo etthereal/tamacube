@@ -20,6 +20,10 @@ constexpr float PI_F = 3.14159265f;
 // them out, so a state that is replaced within 1 ms is skipped.
 constexpr double GLITCH_SECONDS = 0.001;
 
+// When the emulator falls behind the output (a long redraw, a card write), the audio holds the current note. Held for longer than
+// this it is a drone, not a note: it goes quiet until the emulator catches up and the next event arrives.
+constexpr uint32_t HOLD_MUTE_SAMPLES = AUDIO_RATE / 16;  // 62 ms
+
 static I2SClass i2s;
 static bool codecOk = false;
 
@@ -114,7 +118,14 @@ void eventLogPrint() {
 // runs lumpy, so it follows 400 ms behind and alarms play evenly instead of stuttering.
 static double syncClock(double *target) {
   const double now = externalClock ? externalClock() : E->emu_secs;
-  const bool screenOn = panelOn();
+  // The short follow-distance (screen on) is taken up only while no sound is pending: the screen lighting for an attention call
+  // would otherwise jump the output clock forward over the first notes of the call (each jump cuts the note it lands on short).
+  static bool quickFollow = false;
+  if (!panelOn())
+    quickFollow = false;
+  else if (!toneOn && nextEvent == E->tone_ev_w)
+    quickFollow = true;
+  const bool screenOn = quickFollow;
   const double margin = screenOn ? 0.04 : 0.40, slack = screenOn ? 0.25 : 0.60;
   *target = now > margin ? now - margin : 0;
   if (clockSeconds != 0 && *target > clockSeconds + slack)
@@ -167,7 +178,7 @@ static void applyToneEvents(uint32_t written) {
 // One sample of the game's square wave. The game sets loudness with the pulse width: the strength of a rectangular
 // wave's fundamental is proportional to sin(pi * duty), so 50% is full volume and very narrow or wide pulses are quiet.
 static float gameSample() {
-  const bool audible = toneOn && toneHz >= MIN_AUDIBLE_HZ && toneHz <= MAX_AUDIBLE_HZ;
+  const bool audible = toneOn && toneHz >= MIN_AUDIBLE_HZ && toneHz <= MAX_AUDIBLE_HZ && audioStats.holdRun < HOLD_MUTE_SAMPLES;
   if (!audible)
     return 0;
   audioStats.onSamples++;
@@ -241,7 +252,35 @@ static void audioTask(void *) {
           audioStats.noteStretch++;
       }
     }
+#ifdef TAMA_BOARD_DEVKIT
+    // The test unit's buzzer hangs on a GPIO: a square wave at the pitch that is sounding at the end of this block, and the pin held
+    // low in silence (a magnetic buzzer is a ~16 ohm coil: any other idle state is a short through it). The block takes the place of
+    // the I2S write as the task's clock.
+    static uint64_t nextBlockUs = 0;
+    static float playingHz = -1;
+    float hz = 0;
+    if (jingleStep >= 0)
+      hz = jingleNotes[jingleStep].hz;
+    else if (toneOn && toneHz >= MIN_AUDIBLE_HZ && toneHz <= MAX_AUDIBLE_HZ)
+      hz = toneHz;
+    if (hz != playingHz) {
+      playingHz = hz;
+      if (hz > 0)
+        ledcWriteTone(PIN_PIEZO, (uint32_t)(hz + 0.5f));
+      else
+        ledcWrite(PIN_PIEZO, 0);
+    }
+    const uint64_t blockUs = (uint64_t)BLOCK_SAMPLES * 1000000u / AUDIO_RATE;
+    const uint64_t nowBlock = esp_timer_get_time();
+    if (!nextBlockUs || nowBlock > nextBlockUs + 50000)
+      nextBlockUs = nowBlock;
+    nextBlockUs += blockUs;
+    if (nextBlockUs > nowBlock)
+      vTaskDelay(pdMS_TO_TICKS((nextBlockUs - nowBlock) / 1000) ? pdMS_TO_TICKS((nextBlockUs - nowBlock) / 1000) : 1);
+    (void)stereo;
+#else
     i2s.write((uint8_t *)stereo, sizeof stereo);
+#endif
 
     const uint64_t nowUs =
         esp_timer_get_time();  // block-to-block time: 5.3 ms of audio per block; longer = the task was starved

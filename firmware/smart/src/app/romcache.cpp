@@ -33,8 +33,18 @@ volatile uint8_t fl_any_dirty;
 static SPIClass cardSpi(HSPI);
 static File romFile;
 static uint32_t romSize = 0;
+static uint32_t romBase = 0;  // the "SmacardVer" dump has 0x400 bytes in front of the flash image
 static SemaphoreHandle_t cardMutex;
 static volatile TaskHandle_t rendererTask = NULL;
+
+// Where the flash image starts in the card file: the "SmacardVer" dump has 0x400 bytes in front of it.
+static uint32_t imageBase(File &f) {
+  static const char HEADER[] = "GP-SPIF-HEADER--";
+  char head[16];
+  if (f.seek(0) && f.read((uint8_t *)head, 16) == 16 && !memcmp(head, HEADER, 16))
+    return 0;
+  return f.seek(0x400) && f.read((uint8_t *)head, 16) == 16 && !memcmp(head, HEADER, 16) ? 0x400 : 0;
+}
 
 static uint16_t **pool;     // PSRAM, like the unpacker's buffers: rarely used, and the translated code needs the internal RAM
 static uint16_t *poolPage;
@@ -240,10 +250,11 @@ static void carryFlashSavesToCard() {
     return;
   }
   File out = SD.open(ROM_PATH, "r+");
-  bool ok = out && out.size() >= (size_t)PAGE_COUNT * PAGE_BYTES;
+  const uint32_t base = out ? imageBase(out) : 0;
+  bool ok = out && out.size() >= base + (size_t)PAGE_COUNT * PAGE_BYTES;
   for (int i = 0; ok && i < used; i++) {
     ok = esp_partition_read(p, slotsOffset + (uint32_t)i * PAGE_BYTES, page, PAGE_BYTES) == ESP_OK &&
-         out.seek((uint32_t)map[i] * PAGE_BYTES) && out.write(page, PAGE_BYTES) == PAGE_BYTES;
+         out.seek(base + (uint32_t)map[i] * PAGE_BYTES) && out.write(page, PAGE_BYTES) == PAGE_BYTES;
   }
   if (out)
     out.close();
@@ -344,12 +355,12 @@ extern "C" uint16_t *fl_load(uint32_t page) {
           memset(b, 0xff, PAGE_BYTES);
           known = false;
         }
-      } else if (offset < romSize) {
-        const size_t want = min<uint32_t>(PAGE_BYTES, romSize - offset);
-        size_t got = romFile.seek(offset) ? romFile.read((uint8_t *)b, want) : 0;
+      } else if (romBase + offset < romSize) {
+        const size_t want = min<uint32_t>(PAGE_BYTES, romSize - romBase - offset);
+        size_t got = romFile.seek(romBase + offset) ? romFile.read((uint8_t *)b, want) : 0;
         for (int tries = 0; got < want && tries < 3 && !cardFailed; tries++) {  // a page read as 0xff would run as code: never
           Serial.printf("[smart] card read failed at page %u: restarting the card\n", (unsigned)page);
-          got = cardRemount("page read failed") && romFile.seek(offset) ? romFile.read((uint8_t *)b, want) : 0;
+          got = cardRemount("page read failed") && romFile.seek(romBase + offset) ? romFile.read((uint8_t *)b, want) : 0;
         }
         if (got < want) {
           known = false;
@@ -428,7 +439,7 @@ bool romCacheSaveStep() {
         if (tries)
           cardRemount("save failed");  // the card stopped answering: start it again once
         if (romFile) {
-          ok = romFile.seek((uint32_t)p * PAGE_BYTES) && romFile.write((const uint8_t *)data, PAGE_BYTES) == PAGE_BYTES;
+          ok = romFile.seek(romBase + (uint32_t)p * PAGE_BYTES) && romFile.write((const uint8_t *)data, PAGE_BYTES) == PAGE_BYTES;
           if (ok)
             romFile.flush();  // on the card now, not only in the file system's buffer
         }
@@ -481,7 +492,7 @@ void romCacheStress(int rounds, int perRound) {
       const uint32_t q = nextUncached++ % PAGE_COUNT, offset = q * (uint32_t)PAGE_BYTES;
       romCacheLock();
       const uint32_t t1 = millis();
-      const bool got = romFile.seek(offset) && romFile.read((uint8_t *)scratch, PAGE_BYTES) == PAGE_BYTES;
+      const bool got = romFile.seek(romBase + offset) && romFile.read((uint8_t *)scratch, PAGE_BYTES) == PAGE_BYTES;
       const uint32_t ms = millis() - t1;
       romCacheUnlock();
       reads++;
@@ -544,6 +555,7 @@ RomStatus romCacheBegin() {
     return RomStatus::FileMissing;
   }
   romSize = romFile.size();
+  romBase = imageBase(romFile);
   Serial.printf("[smart] %s: %u bytes\n", ROM_PATH, (unsigned)romSize);
   if (!prefs.getBool(ON_CARD_KEY, false))
     prefs.putBool(ON_CARD_KEY, true);

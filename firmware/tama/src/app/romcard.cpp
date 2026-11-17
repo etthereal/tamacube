@@ -5,10 +5,16 @@
 #include <esp_heap_caps.h>
 #include <esp_partition.h>
 #include <esp_rom_crc.h>
+#ifdef TAMA_BOARD_DEVKIT
+#include <esp_flash.h>
+#endif
 
 #include "app.h"
 #include "core_exports.h"
 #include "display.h"
+#include "e0c6.h"
+#include "game.h"
+#include "tamago.h"
 
 // Which handheld a ROM file is: its reset vector, read from the file's vector table.
 const RomProfile ROM_PROFILES[] = {
@@ -24,7 +30,14 @@ const RomProfile ROM_PROFILES[] = {
     {"plus-color", "Plus Color", 0x00C2F0ECu, 0, 0},
     {"plus-color-hexa", "Hexagontchi", 0x00C4215Eu, 0, 0},
     // "SPII": the GeneralPlus firmware image header. The Meets has an ARM chip and its own core (meets_glue.cpp).
-    {"meets", "Meets", 0x49495053u, 0, 3},
+    {"meets", "Meets", 0x49495053u, 0, CONFIG_MEETS},
+    // The Tama-Go's ROM is recognised by its size and vectors instead (identify()): resetVector 0 never matches.
+    {"tamago", "Tama-Go", 0, 0, CONFIG_TAMAGO},
+    {"friends", "Friends", 0, 0, CONFIG_TAMAGO},   // also recognised by size and vectors (tamago.cpp), as the Tama-Go
+    // The first-generation handhelds (P1, P2, Digimon, Yasashii ...): 12 / 16 KB of 12-bit words, recognised by size and content (e0c6.cpp).
+    {"e0c6", "Classic", 0, 0, CONFIG_E0C6},
+    // One more 8 MB dump with the iD L's memory map (booted on the PC with the "idl" device; sleep/link addresses of that profile are unchecked for them).
+    {"idl", "iD", 0x024CA942u, 0x400000, 1},          // iD v43, 2010-02-25
 };
 const int ROM_PROFILE_COUNT = sizeof ROM_PROFILES / sizeof ROM_PROFILES[0];
 
@@ -87,10 +100,12 @@ void romLabelOf(const char *path, char *out, size_t size) {
   out[length] = 0;
 }
 
-// Which ROM_PROFILES row an image of this size with these vectors is, or -1.
+// Which ROM_PROFILES row an Epson or Meets image of `size` bytes is, from its two possible reset vectors; -1 if none.
 static int identifyVectors(size_t size, uint32_t vectorAtStart, uint32_t vectorAt4M) {
   for (int i = 0; i < ROM_PROFILE_COUNT; i++) {
     const RomProfile &p = ROM_PROFILES[i];
+    if (!p.resetVector)
+      continue;
     const bool offset = p.vectorOffset != 0;
     if (p.resetVector == (offset ? vectorAt4M : vectorAtStart) &&
         size >= (offset ? MIN_OFFSET_ROM_SIZE : MIN_FLAT_ROM_SIZE)) {
@@ -112,9 +127,23 @@ static int identify(File &f) {
     f.seek(0x400000);
     f.read((uint8_t *)&vectorAt4M, 4);
   }
+  if (tamagoLooksLikeRom(f, size)) {
+    const char *device = tamagoIsFriendsRom(f, size) ? "friends" : "tamago";
+    for (int i = 0; i < ROM_PROFILE_COUNT; i++) {
+      if (!strcmp(ROM_PROFILES[i].device, device))
+        return i;
+    }
+  }
+  if (e0c6LooksLikeRom(f, size)) {
+    for (int i = 0; i < ROM_PROFILE_COUNT; i++) {
+      if (!strcmp(ROM_PROFILES[i].device, "e0c6"))
+        return i;
+    }
+  }
   return identifyVectors(size, vectorAtStart, vectorAt4M);
 }
 
+#ifndef TAMA_BOARD_DEVKIT
 // Which ROM_PROFILES row the "rom" partition holds, or -1. It has no file size: what follows the ROM is erased, as in a
 // file's unused granules.
 static int identifyFlashRom(const esp_partition_t *p) {
@@ -125,6 +154,27 @@ static int identifyFlashRom(const esp_partition_t *p) {
     esp_partition_read(p, 0x400000, &vectorAt4M, 4);
   return identifyVectors(p->size, vectorAtStart, vectorAt4M);
 }
+#endif
+
+#ifdef TAMA_BOARD_DEVKIT
+// The breadboard test unit can play one ROM straight from the chip's own flash, written there with esptool at FLASH_ROM_ADDRESS (the
+// Smart app's slot and the free space after it: this board has no Smart app). It is listed as FLASH_ROM_PATH, before anything on a card,
+// and its saves are written back into the flash the same way they go into a file. Epson and Meets images only (not the Tama-Go). Up to 8 MB
+// (the Meets / On), where the Waveshare board's "rom" partition holds 4 MB.
+constexpr uint32_t FLASH_ROM_ADDRESS = 0x310000;
+constexpr uint32_t FLASH_ROM_SIZE = 0x800000;  // ends at 0xB10000, below the "state" partition at 0xE00000
+
+static bool flashRomRead(size_t offset, void *buf, size_t n) {
+  return esp_flash_read(NULL, buf, FLASH_ROM_ADDRESS + offset, n) == ESP_OK;
+}
+
+static int identifyFlashRom() {
+  uint32_t vectorAtStart = 0, vectorAt4M = 0;
+  if (!flashRomRead(0, &vectorAtStart, 4) || !flashRomRead(0x400000, &vectorAt4M, 4))
+    return -1;
+  return identifyVectors(FLASH_ROM_SIZE, vectorAtStart, vectorAt4M);
+}
+#endif
 
 static void scanDirectory(const char *dir) {
   File d = SD.open(dir);
@@ -153,15 +203,23 @@ static void scanDirectory(const char *dir) {
 
 bool cardScan() {
   cardRomCount = 0;
+#ifdef TAMA_BOARD_DEVKIT
+  const int flashProfile = identifyFlashRom();
+#else
   const int flashProfile = identifyFlashRom(flashRomPartition());
+#endif
   if (flashProfile >= 0) {
     CardRom &r = cardRoms[cardRomCount++];
     strcpy(r.path, FLASH_ROM_PATH);
     r.profile = (int8_t)flashProfile;
   }
+#ifdef TAMA_BOARD_DEVKIT
+  if (romInFlash && romOpened)  // playing from flash: the card is not mounted
+    return true;
+#endif
   const bool alreadyMounted = cardHeldByRom();
   if (!alreadyMounted && !cardMount())
-    return false;
+    return cardRomCount > 0;
   scanDirectory("/");
   scanDirectory("/roms");
   if (!alreadyMounted)
@@ -204,26 +262,39 @@ static void closeRomSource() {
   cardUnmount();
 }
 
+static bool romLoadGranules(const char *path, int profile, size_t size, int *profileOut);
+static bool romLoadFromCard(const char *path, int *profileOut);
+
 bool romLoad(const char *path, int *profileOut) {
-  const esp_partition_t *partition = NULL;
   romInFlash = !strcmp(path, FLASH_ROM_PATH);
-  size_t size;
-  int profile;
-  if (romInFlash) {
-    partition = flashRomPartition();
-    size = partition ? partition->size : 0;
-    profile = identifyFlashRom(partition);
-  } else {
-    if (!cardMount())
-      return failWith("No microSD card found.", NULL);
-    romFile = SD.open(path, "r+");  // read and write: the game's saves go back into this file
-    if (!romFile) {
-      cardUnmount();
-      return failWith("Can't open the ROM file.", path);
-    }
-    size = romFile.size();
-    profile = identify(romFile);
+  if (!romInFlash)
+    return romLoadFromCard(path, profileOut);
+#ifdef TAMA_BOARD_DEVKIT
+  const size_t size = FLASH_ROM_SIZE;
+  const int profile = identifyFlashRom();
+#else
+  const esp_partition_t *partition = flashRomPartition();
+  const size_t size = partition ? partition->size : 0;
+  const int profile = identifyFlashRom(partition);
+#endif
+  if (profile < 0 || ROM_PROFILES[profile].configRow == CONFIG_TAMAGO || ROM_PROFILES[profile].configRow == CONFIG_E0C6)
+    return failWith("No ROM in flash I can play", NULL);
+  char message[40];
+  snprintf(message, sizeof message, "Loading %s...", ROM_PROFILES[profile].title);
+  displayMessage(message, NULL);
+  return romLoadGranules(path, profile, size, profileOut);
+}
+
+static bool romLoadFromCard(const char *path, int *profileOut) {
+  if (!cardMount())
+    return failWith("No microSD card found.", NULL);
+  romFile = SD.open(path, "r+");  // read and write: the game's saves go back into this file
+  if (!romFile) {
+    cardUnmount();
+    return failWith("Can't open the ROM file.", path);
   }
+  const size_t size = romFile.size();
+  const int profile = identify(romFile);
   if (profile < 0) {
     closeRomSource();
     return failWith("Not a ROM I know:", path);
@@ -232,6 +303,35 @@ bool romLoad(const char *path, int *profileOut) {
   snprintf(message, sizeof message, "Loading %s...", ROM_PROFILES[profile].title);
   displayMessage(message, NULL);
 
+  if (ROM_PROFILES[profile].configRow == CONFIG_TAMAGO) {  // 640 KB in one piece, no flash overlay; the file stays open like the others
+    if (!tamagoRomLoad(romFile, size)) {
+      romFile.close();
+      cardUnmount();
+      return failWith("Can't read the ROM.", path);
+    }
+    romOpened = true;
+    strlcpy(romOpenPath, path, sizeof romOpenPath);
+    Serial.printf("[sd] %s (%s) loaded: %u bytes\n", path, ROM_PROFILES[profile].title, (unsigned)size);
+    *profileOut = profile;
+    return true;
+  }
+  if (ROM_PROFILES[profile].configRow == CONFIG_E0C6) {  // 12 or 16 KB in one piece, no flash overlay; the file stays open like the others
+    if (!e0c6RomLoad(romFile, size)) {
+      romFile.close();
+      cardUnmount();
+      return failWith("Can't read the ROM.", path);
+    }
+    romOpened = true;
+    strlcpy(romOpenPath, path, sizeof romOpenPath);
+    Serial.printf("[sd] %s (%s) loaded: %u bytes\n", path, ROM_PROFILES[profile].title, (unsigned)size);
+    *profileOut = profile;
+    return true;
+  }
+  return romLoadGranules(path, profile, size, profileOut);
+}
+
+// Reads `size` bytes of ROM image from the open file (or the flash) into 64 KB PSRAM granules.
+static bool romLoadGranules(const char *path, int profile, size_t size, int *profileOut) {
   rom_ff_page = (uint8_t *)heap_caps_malloc(ROM_GRAN_SIZE, MALLOC_CAP_SPIRAM);
   if (!rom_ff_page) {
     closeRomSource();
@@ -251,7 +351,11 @@ bool romLoad(const char *path, int *profileOut) {
     const size_t offset = (size_t)g * ROM_GRAN_SIZE;
     const size_t n = offset < size ? min<size_t>(size - offset, ROM_GRAN_SIZE) : 0;
     if (n && romInFlash) {
-      esp_partition_read(partition, offset, granule, n);
+#ifdef TAMA_BOARD_DEVKIT
+      flashRomRead(offset, granule, n);
+#else
+      esp_partition_read(flashRomPartition(), offset, granule, n);
+#endif
     } else if (n) {
       romFile.seek(offset);
       romFile.read(granule, n);
@@ -276,6 +380,12 @@ bool romLoad(const char *path, int *profileOut) {
   }
   romOpened = true;  // the file stays open: saves are written back into it
   strlcpy(romOpenPath, path, sizeof romOpenPath);
+#ifdef TAMA_BOARD_DEVKIT
+  uint32_t crc = 0;  // of the image as it sits in memory: compare with the file's CRC-32 when a flash ROM misbehaves
+  for (int g = 0; g < GRANULES; g++)
+    crc = esp_rom_crc32_le(crc, E->ovl[g], ROM_GRAN_SIZE);
+  Serial.printf("[rom] CRC-32 of the loaded image: %08x\n", (unsigned)crc);
+#endif
   Serial.printf("[sd] %s (%s) loaded: %d of %d granules in use (%.1f MB) in %u ms, PSRAM free %u\n", path,
                 ROM_PROFILES[profile].title, used, GRANULES, used * 64.0 / 1024.0, (unsigned)(millis() - t0),
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
@@ -290,19 +400,45 @@ bool romIsOpen() {
 void romClose() {
   if (!romOpened)
     return;
-  if (!romInFlash) {
+  if (!romInFlash) {  // in flash every page was written as it changed
     romFile.flush();
     romFile.close();
   }
   romOpened = false;
 }
 
-// A page past the partition's end (a game larger than the partition) fails and is reported, not written.
+// Reads one 4 KB page of the flash-held ROM.
+static bool flashReadPage(size_t offset, uint8_t *out) {
+#ifdef TAMA_BOARD_DEVKIT
+  return offset + NOR_PAGE <= FLASH_ROM_SIZE && flashRomRead(offset, out, NOR_PAGE);
+#else
+  const esp_partition_t *partition = flashRomPartition();
+  return partition && offset + NOR_PAGE <= partition->size && esp_partition_read(partition, offset, out, NOR_PAGE) == ESP_OK;
+#endif
+}
+
+bool romPageMatches(size_t offset, const uint8_t *data) {
+  static uint8_t stored[NOR_PAGE];
+  if (!romOpened)
+    return false;
+  if (romInFlash)
+    return flashReadPage(offset, stored) && !memcmp(stored, data, NOR_PAGE);
+  romFile.seek(offset);
+  return romFile.read(stored, NOR_PAGE) == NOR_PAGE && !memcmp(stored, data, NOR_PAGE);
+}
+
+// A page past the end of the flash space (a game larger than it) fails and is reported, not written.
 static bool flashWritePage(size_t offset, const uint8_t *data) {
+#ifdef TAMA_BOARD_DEVKIT
+  const uint32_t address = FLASH_ROM_ADDRESS + offset;
+  return offset + NOR_PAGE <= FLASH_ROM_SIZE && esp_flash_erase_region(NULL, address, NOR_PAGE) == ESP_OK &&
+         esp_flash_write(NULL, data, address, NOR_PAGE) == ESP_OK;
+#else
   const esp_partition_t *partition = flashRomPartition();
   return partition && offset + NOR_PAGE <= partition->size &&
          esp_partition_erase_range(partition, offset, NOR_PAGE) == ESP_OK &&
          esp_partition_write(partition, offset, data, NOR_PAGE) == ESP_OK;
+#endif
 }
 
 bool romWritePage(size_t offset, const uint8_t *data) {
@@ -391,6 +527,101 @@ void cardReceiveFile() {
     Serial.printf("[sdput] %s %s: %u of %u bytes, crc %08x, %u ms\n", ok ? "done" : "FAILED", path.c_str(),
                   (unsigned)(size - left), (unsigned)size, (unsigned)crc, (unsigned)(millis() - t0));
   }
+  if (!alreadyMounted)
+    cardUnmount();
+}
+
+// Sends the bytes in pieces the USB buffer can take.
+static void sendBytes(const uint8_t *data, size_t size) {
+  for (size_t o = 0; o < size; o += 64) {
+    const size_t piece = min<size_t>(64, size - o);
+    while ((size_t)Serial.availableForWrite() < piece)
+      delay(1);
+    Serial.write(data + o, piece);
+  }
+}
+
+// "f/path": the host asks for a file. After "[sdget] ready <bytes>" the board sends one 4 KB piece for every 'n' it receives (the host
+// keeps a few of them in flight), then "[sdget] done crc <crc32>".
+void cardSendFile() {
+  String path = Serial.readStringUntil('\n');
+  path.trim();
+  if (path.length() < 2 || path[0] != '/') {
+    Serial.printf("[sdget] usage: f/path (got '%s')\n", path.c_str());
+    return;
+  }
+  const bool alreadyMounted = romOpened;
+  if (!alreadyMounted && !cardMount()) {
+    Serial.println("[sdget] no card");
+    return;
+  }
+  if (romOpened && path == romOpenPath) {  // the running game: its changed pages go into the file first
+    while (romPersistStep()) {
+    }
+    romFile.flush();
+  }
+  File f = SD.open(path.c_str(), FILE_READ);
+  if (!f || f.isDirectory()) {
+    Serial.printf("[sdget] can't open %s\n", path.c_str());
+  } else {
+    static uint8_t buffer[4096];
+    const uint32_t size = f.size();
+    uint32_t left = size, crc = 0;
+    bool ok = true;
+    Serial.printf("[sdget] ready %u\n", (unsigned)size);
+    while (left) {
+      uint32_t waited = millis();
+      int credit = -1;
+      while (credit < 0 && millis() - waited < 5000) {
+        credit = Serial.read();
+        if (credit < 0)
+          delay(1);
+      }
+      if (credit < 0) {
+        ok = false;
+        Serial.println("[sdget] the host stopped asking");
+        break;
+      }
+      if (credit != 'n')
+        continue;
+      const size_t chunk = min<size_t>(left, sizeof buffer);
+      if (f.read(buffer, chunk) != chunk) {
+        ok = false;
+        Serial.println("[sdget] SD read failed");
+        break;
+      }
+      crc = esp_rom_crc32_le(crc, buffer, chunk);
+      sendBytes(buffer, chunk);
+      left -= (uint32_t)chunk;
+    }
+    Serial.printf("\n[sdget] %s %s: %u of %u bytes, crc %08x\n", ok ? "done" : "FAILED", path.c_str(),
+                  (unsigned)(size - left), (unsigned)size, (unsigned)crc);
+  }
+  f.close();
+  if (!alreadyMounted)
+    cardUnmount();
+}
+
+// "E/path": deletes a file from the top folder or /roms (never the running ROM).
+void cardDeleteFile() {
+  String path = Serial.readStringUntil('\n');
+  path.trim();
+  const int slash = path.lastIndexOf('/');
+  const bool inAllowedFolder = slash == 0 || (slash > 0 && path.substring(0, slash) == "/roms");
+  if (path.length() < 2 || path[0] != '/' || !inAllowedFolder) {
+    Serial.printf("[sdrm] usage: E/file or E/roms/file (got '%s')\n", path.c_str());
+    return;
+  }
+  if (romOpened && path == romOpenPath) {
+    Serial.println("[sdrm] that ROM is the one running");
+    return;
+  }
+  const bool alreadyMounted = romOpened;
+  if (!alreadyMounted && !cardMount()) {
+    Serial.println("[sdrm] no card");
+    return;
+  }
+  Serial.printf("[sdrm] %s %s\n", SD.remove(path.c_str()) ? "deleted" : "FAILED to delete", path.c_str());
   if (!alreadyMounted)
     cardUnmount();
 }

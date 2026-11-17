@@ -6,6 +6,13 @@
 
 #include "board_pins.h"
 
+#ifdef TAMA_BOARD_DEVKIT  // no touch chip: placeholders so the driver still compiles (touchBegin never starts it)
+#define TP_RST -1
+#define TP_INT -1
+#define IIC_SDA -1
+#define IIC_SCL -1
+#endif
+
 static TouchDrvCST92xx chip;
 static bool online = false;
 static float affine[6];
@@ -20,6 +27,10 @@ constexpr const char *NVS_KEY = "touchaff";
 static void IRAM_ATTR onTouchInterrupt() {}  // the chip is polled; the pin only has to be a configured input
 
 bool touchBegin() {
+#ifdef TAMA_BOARD_DEVKIT
+  Serial.println("[touch] this board has no touch screen");
+  return false;  // stays offline: every other function here then does nothing
+#endif
   chip.setPins(TP_RST, TP_INT);
   if (!chip.begin(Wire, CST92XX_SLAVE_ADDRESS, IIC_SDA, IIC_SCL)) {
     Serial.println("[touch] not online");

@@ -10,7 +10,7 @@
 // (core/inc/cpu.h tm_set) and a real unit on 2026-10-17.
 constexpr uint16_t PLUS_COLOR_REDRAW_PERCENT = 175;
 
-const GameConfig GAME_CONFIGS[5] = {
+const GameConfig GAME_CONFIGS[7] = {
     // Plus Color: real instruction and memory timing (C33 PE manual cycle counts, waits measured against a real unit),
     // redraws at 175%, link 25 / 35 ms (pulse protocol).
     {"Plus Color", 2, PLUS_COLOR_REDRAW_PERCENT, {1, 3, 7, 1, 7, 1, 10, 2, 0}, 25000, 35000, 25000, 35000},
@@ -24,10 +24,14 @@ const GameConfig GAME_CONFIGS[5] = {
     {"Meets", 0, 100, {0, 0, 0, 0, 0, 0, 0, 0, 0}, 4000, 8000, 25000, 35000},
     // iD L 15th, Princess Spacey, iD, iD Melody, 4U, 4U+: IDLE's values, with the native renderer of their own layout (HLE_LAYOUTS in core/inc/hle.h).
     {"iD / 4U", 1, 100, {0, 0, 0, 0, 0, 0, 0, 0, 0}, 4000, 8000, 25000, 35000},
+    // Tama-Go: its own 6502 core (tamago.cpp); only the brightness / bezel settings of this row matter.
+    {"Tama-Go", 0, 100, {0, 0, 0, 0, 0, 0, 0, 0, 0}, 4000, 8000, 25000, 35000},
+    // First-generation handhelds: their own E0C6 core (e0c6.cpp); only the brightness / bezel settings of this row matter.
+    {"Classic", 0, 100, {0, 0, 0, 0, 0, 0, 0, 0, 0}, 4000, 8000, 25000, 35000},
 };
 
 CurrentGame game;
-GameSettings gameSettings = {SCREEN_TIMER, 3};
+GameSettings gameSettings = {SCREEN_TIMER, 3, 1};
 
 void gameSelect(const char *path) {
   strlcpy(game.path, path, sizeof game.path);
@@ -41,6 +45,8 @@ void gameSetProfile(int profile) {
   game.configRow = p.configRow;
   game.isIdlFamily = strncmp(p.device, "plus-color", 10) != 0;
   game.isMeets = !strcmp(p.device, "meets");
+  game.isTamago = !strcmp(p.device, "tamago") || !strcmp(p.device, "friends");
+  game.isE0c6 = !strcmp(p.device, "e0c6");
 }
 
 const char *gameName() {
@@ -103,6 +109,9 @@ void gameApplyConfig() {
   if (gameSettings.brightness < BRIGHTNESS_MIN || gameSettings.brightness > BRIGHTNESS_MAX)
     gameSettings.brightness = 3;
   gfx->setBrightness((uint8_t)(gameSettings.brightness * 51));
+  // "mts" = Manually select time (1: the firmware never touches the game's clock). Games that had the older "tft" (follow) switched off stay manual.
+  const uint8_t legacyFollow = prefs.getUChar(settingKey("tft"), 1);
+  gameSettings.followTime = prefs.getUChar(settingKey("mts"), legacyFollow ? 0 : 1) ? 0 : 1;
 
   Serial.printf("[game] %s: hle %u, redraw %u%%, timing model %s, link slack %u / lead %u us, screen %s\n", c.name,
                 c.hle, c.hlePercent, c.timing[0] ? "on" : "off", (unsigned)c.linkSlackUs, (unsigned)c.linkLeadUs,

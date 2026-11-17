@@ -1,35 +1,204 @@
-/* The firmware builds the emulator knows: where each keeps what the core hooks into (see MeetsFw in meets_core.h).
- * Rows come from tools/findhooks.py, which finds the same code again in another build by matching it against the English v058. */
+/* Where the loaded firmware build keeps what the core hooks into (see MeetsFw in meets_core.h), found by looking for the code itself:
+ * no table of builds. Every Meets / On / SOME build is compiled from the same sources, so the code at each hook is the same in all of them,
+ * only at another address. Each pattern below is that code in the English v058, masked where builds legitimately differ (the offset of a
+ * pc-relative literal load, the target of a BL, the field offset of an ldrb into the object table) and kept as its first four masked units
+ * plus a hash of the whole window: a place matches when both agree, and a pattern counts only when it matches exactly once.
+ * The flash patterns are searched when the build is loaded (meets_reset), the SRAM ones once its start-up code has copied its routines
+ * to SRAM (the CPU's first jump there). A pattern that is not found just leaves that shortcut off: the firmware then runs its own code.
+ * gen_patterns.py makes the table from the v058 dump. */
 #include "meets_core.h"
+#include <stdlib.h>
+#include <string.h>
 
-static const MeetsFw TABLE[] = {
-    /*  id          name                         fill_g      fill_pal    companion   comp_var    gate_main   gate_wait   gate_tick   fbptr       objt        pal_r       pal_g       pal_b       pal_lo      layout */
-    {0xd1f95943u, "en v058 (magic)",      0xf8006132u, 0xf80061d8u, 0x2012e332u, 0xf800bdc8u, 0x201420c8u, 0x20157472u, 0x2018973cu, 0xf800be78u, 0xf800e3b8u, 0xf800ddb8u, 0xf800dfb8u, 0xf800e1b8u, 0xf800f784u, 0},
-    {0x41c02d97u, "en v057 (fairy)",      0xf8006132u, 0xf80061d8u, 0x2012c922u, 0xf800bdc8u, 0x201406b8u, 0x20155a3eu, 0x20187cfcu, 0xf800be78u, 0xf800e3b8u, 0xf800ddb8u, 0xf800dfb8u, 0xf800e1b8u, 0xf800f784u, 0},
-    {0x6fd0bf1au, "jp v030 (fairy)",      0xf800623eu, 0xf80062e4u, 0x2012ac92u, 0xf800bdc0u, 0x2013e9d8u, 0x2015370eu, 0x201893d8u, 0xf800be70u, 0xf800e3ecu, 0xf800ddecu, 0xf800dfecu, 0xf800e1ecu, 0xf800f7b8u, 0},
-    {0xc317a6a2u, "jp v031 (magic)",      0xf800623eu, 0xf80062e4u, 0x2012c6a2u, 0xf800bdc0u, 0x201403e8u, 0x20155152u, 0x2018ae28u, 0xf800be70u, 0xf800e3ecu, 0xf800ddecu, 0xf800dfecu, 0xf800e1ecu, 0xf800f7b8u, 0},
-    {0x11379985u, "jp v056 (sanrio)",     0xf80061cau, 0xf8006270u, 0x2012bfd6u, 0xf800bdc0u, 0x2013fad4u, 0x20154af6u, 0x20191560u, 0xf800be70u, 0xf800e3f0u, 0xf800ddf0u, 0xf800dff0u, 0xf800e1f0u, 0xf800f7bcu, 0},
-    /* newer builds: the object table's fields sit 4 bytes lower, and the compositor is compiled differently */
-    {0x75489f91u, "en v063 (wondergarden)", 0xf8006032u, 0xf80060d8u, 0x2012dfd6u, 0xf800bdc8u, 0x20141458u, 0x20156a06u, 0x2018ce38u, 0xf800be78u, 0xf800e3c0u, 0xf800ddc0u, 0xf800dfc0u, 0xf800e1c0u, 0xf800f78cu, 1},
-    {0xc2f5b269u, "jp v047 (fantasy)",      0xf8006032u, 0xf80060d8u, 0x20132abeu, 0xf800bdc0u, 0x20146074u, 0x2015b5c6u, 0x201911bcu, 0xf800be70u, 0xf800e374u, 0xf800dd74u, 0xf800df74u, 0xf800e174u, 0xf800f740u, 1},
-    {0xd50b7753u, "jp v055 (pastel)",       0xf8006032u, 0xf80060d8u, 0x20139e76u, 0xf800bdc0u, 0x2014d22cu, 0x20162342u, 0x20193a24u, 0xf800be70u, 0xf800e374u, 0xf800dd74u, 0xf800df74u, 0xf800e174u, 0xf800f740u, 1},
-    {0xfd684092u, "jp v062 (sweets)",       0xf8006032u, 0xf80060d8u, 0x201306fau, 0xf800bdc0u, 0x20143ca0u, 0x20158ddeu, 0x201908f8u, 0xf800be70u, 0xf800e374u, 0xf800dd74u, 0xf800df74u, 0xf800e174u, 0xf800f740u, 1},
+typedef struct {
+    const char *name;
+    uint8_t sram, arm;          /* searched in SRAM (else flash); ARM words (else Thumb halfwords) */
+    uint16_t n;                 /* window length in units */
+    uint16_t before;            /* bytes from the window start to the hook */
+    uint32_t hash;              /* FNV-1a over the masked units */
+    uint32_t head[4];           /* the first four masked units */
+} Pattern;
+
+enum { P_GATE_MAIN, P_GATE_WAIT, P_GATE_TICK, P_TIME0, P_TIME1, P_TIME2, P_FILL_G, P_FILL_PAL, P_FLASH_WRITE, P_N };
+static const Pattern PATTERNS[P_N] = {
+    /* name           sram arm  n   before  hash         head */
+    {"gate_main",   0, 0,  16, 0x00, 0xa7ae010eu, {0xb570u, 0x4b00u, 0x68dbu, 0x71bu}},          /* the main loop's pass */
+    {"gate_wait",   0, 0,  16, 0x10, 0x46e0b37bu, {0x2200u, 0x4b00u, 0x701au, 0x2c04u}},         /* the key-combo wait */
+    {"gate_tick",   0, 1,   8, 0x00, 0xaccb00c7u, {0xe92d4010u, 0xeb000000u, 0xe59f3000u, 0xe5934000u}},   /* get_tick */
+    {"time_ret0",   0, 0,  12, 0x00, 0x19da6d28u, {0xb570u, 0xb088u, 0x15u, 0x1cu}},             /* the return addresses above the time-setting screen's frame */
+    {"time_ret1",   0, 0,  10, 0x00, 0xccb0817fu, {0x4b00u, 0x6818u, 0x4b00u, 0x6058u}},
+    {"time_ret2",   0, 0,  16, 0x00, 0x11c2a3fbu, {0xb510u, 0x4b00u, 0x781au, 0x4b00u}},
+    {"fill_g",      1, 0,  75, 0x00, 0x48202c84u, {0xb5f0u, 0x465fu, 0x4656u, 0x464du}},        /* the compositor's two entry points */
+    {"fill_pal",    1, 0, 243, 0x00, 0x3ae31a44u, {0xb5f0u, 0x465fu, 0x4656u, 0x464du}},
+    {"flash_write", 1, 1,   4, 0x00, 0xa9db2f51u, {0xe92d47f0u, 0xe1a07000u, 0xe1a08001u, 0xe20040ffu}},   /* the flash driver's write */
 };
+/* inside fill_g / fill_pal (offsets from their entry): the literal loads that name the RAM they use, the BL to the per-pixel compositor,
+ * and the ldrb that reads the object count (its offset field is 8 in the 2018-early 2019 builds, 4 in the later ones) */
+#define FG_FBPTR   0x30u
+#define FP_PAL_R   0x46u
+#define FP_PAL_G   0x4Au
+#define FP_PAL_B   0xCAu
+#define FP_PAL_LO  0xD6u
+#define FP_PAL_HI  0xE2u
+#define FP_G_CALL  0xB0u
+#define FP_COUNT   0xBCu
+#define FLASH_SCAN_SIZE 0x300000u                    /* the code is in the first 2 MB of every build; pictures and the save follow */
 
-/* FNV-1a over the first megabyte of the flash image: code only (the Tamagotchi's save lives at the end), so it does not change while you play. */
-static uint32_t fingerprint(const MeetsCore *c)
+static inline uint32_t mask_t(uint32_t h) { return (h >= 0x4800u && h <= 0x4FFFu) ? 0xFF00u : h >= 0xF000u ? 0xF800u : (h & 0xF800u) == 0x7800u ? 0xF83Fu : 0xFFFFu; }
+static inline uint32_t mask_a(uint32_t w) { return (w & 0x0F7F0000u) == 0x051F0000u ? 0xFFFFF000u : ((w >> 24) & 0xFu) >= 0xAu ? 0xFF000000u : 0xFFFFFFFFu; }
+
+static uint32_t unit(MeetsCore *c, const Pattern *p, uint32_t a)
 {
+    if (p->arm) { const uint32_t w = meets_rd32(c, a); return w & mask_a(w); }
+    const uint32_t h = (uint32_t)meets_rd8(c, a) | (uint32_t)meets_rd8(c, a + 1) << 8;
+    return h & mask_t(h);
+}
+static int matches(MeetsCore *c, const Pattern *p, uint32_t a)
+{
+    const uint32_t step = p->arm ? 4u : 2u;
+    for (int i = 1; i < 4; i++) if (unit(c, p, a + step * i) != p->head[i]) return 0;
     uint32_t h = 2166136261u;
-    for (int g = 0; g < 16; g++) {
-        const uint8_t *p = c->rom[g];
-        for (uint32_t i = 0; i < MEETS_GRAN_SIZE; i++) h = (h ^ (p ? p[i] : 0xFFu)) * 16777619u;
-    }
-    return h;
+    for (uint32_t i = 0; i < p->n; i++) h = (h ^ unit(c, p, a + step * i)) * 16777619u;
+    return h == p->hash;
 }
 
-const MeetsFw *meets_fw_find(MeetsCore *c)
+/* One pass over a memory block for every pattern of one kind: res[i] = the hook address, 0 if not found or found more than once. */
+static void scan(MeetsCore *c, int sram, uint32_t *res)
 {
-    const uint32_t id = fingerprint(c);
-    for (unsigned i = 0; i < sizeof TABLE / sizeof TABLE[0]; i++) if (TABLE[i].id == id) return &TABLE[i];
-    return NULL;
+    uint32_t hits[P_N] = {0};
+    for (int i = 0; i < P_N; i++) res[i] = 0;
+    const uint32_t base = sram ? MEETS_SRAM_BASE : MEETS_ROM_BASE, size = sram ? MEETS_SRAM_SIZE : FLASH_SCAN_SIZE;
+    /* which halfwords can start a pattern (a bit per value): almost every place is passed over after one lookup (the ESP32 took 1.8 s without it) */
+    uint8_t *first = (uint8_t *)calloc(1, 0x2000);
+    if (first) {
+        for (int i = 0; i < P_N; i++) {
+            const Pattern *p = &PATTERNS[i];
+            if (p->sram != sram) continue;
+            if (p->arm && mask_a(p->head[0]) != 0xFFFFFFFFu) { free(first); first = NULL; break; }        /* its low half may vary: no filter */
+            if (p->arm) { first[(p->head[0] & 0xFFFFu) >> 3] |= (uint8_t)(1u << (p->head[0] & 7)); continue; }
+            for (uint32_t h = 0; h < 0x10000u; h++) if ((h & mask_t(h)) == p->head[0]) first[h >> 3] |= (uint8_t)(1u << (h & 7));
+        }
+    }
+    for (uint32_t blk = 0; blk < size; blk += MEETS_GRAN_SIZE) {
+        const uint8_t *m = sram ? c->sram + blk : c->rom[blk >> MEETS_GRAN_SHIFT];
+        if (!m || (!sram && m == c->rom_ff)) continue;                             /* erased */
+        for (uint32_t o = 0; o + 4 <= MEETS_GRAN_SIZE; o += 2) {
+            const uint32_t h = (uint32_t)m[o] | (uint32_t)m[o + 1] << 8;
+            if (first && !(first[h >> 3] & (1u << (h & 7)))) continue;
+            const uint32_t ht = h & mask_t(h);
+            const uint32_t w = (o & 2) ? 0 : (h | (uint32_t)m[o + 2] << 16 | (uint32_t)m[o + 3] << 24), wa = w & mask_a(w);
+            for (int i = 0; i < P_N; i++) {
+                const Pattern *p = &PATTERNS[i];
+                if (p->sram != sram || (p->arm ? ((o & 2) || wa != p->head[0]) : ht != p->head[0])) continue;
+                const uint32_t a = base + blk + o;
+                if (matches(c, p, a) && hits[i]++ == 0) res[i] = a + p->before;
+            }
+        }
+    }
+    free(first);
+    for (int i = 0; i < P_N; i++) if (hits[i] != 1) res[i] = 0;
+}
+
+static uint32_t literal(MeetsCore *c, uint32_t a)        /* the value a Thumb ldr rX,[pc,#imm] at a loads (0: not such a load) */
+{
+    const uint32_t h = (uint32_t)meets_rd8(c, a) | (uint32_t)meets_rd8(c, a + 1) << 8;
+    if (h < 0x4800u || h > 0x4FFFu) return 0;
+    return meets_rd32(c, ((a + 4) & ~3u) + (h & 0xFFu) * 4);
+}
+static int in_sram(uint32_t a) { return a - MEETS_SRAM_BASE < MEETS_SRAM_SIZE; }
+
+void meets_fw_scan_flash(MeetsCore *c)
+{
+    MeetsFw *f = &c->fw_found; uint32_t r[P_N];
+    scan(c, 0, r);
+    f->gate_main = r[P_GATE_MAIN]; f->gate_wait = r[P_GATE_WAIT]; f->gate_tick = r[P_GATE_TICK];
+    if (r[P_TIME0] && r[P_TIME1] && r[P_TIME2]) for (int i = 0; i < 3; i++) f->time_sig[i] = r[P_TIME0 + i] | 1u;   /* Thumb return addresses */
+    f->flash_scanned = 1;
+}
+
+void meets_fw_scan_sram(MeetsCore *c)
+{
+    MeetsFw *f = &c->fw_found; uint32_t r[P_N];
+    scan(c, 1, r);
+    f->flash_write = r[P_FLASH_WRITE];
+    f->sram_scanned = 1;
+    const uint32_t g = r[P_FILL_G], p = r[P_FILL_PAL];
+    if (!g || !p) return;
+    /* the compositor fill_pal calls: the first RAM address it loads is the object table */
+    const uint32_t h1 = (uint32_t)meets_rd8(c, p + FP_G_CALL) | (uint32_t)meets_rd8(c, p + FP_G_CALL + 1) << 8;
+    const uint32_t h2 = (uint32_t)meets_rd8(c, p + FP_G_CALL + 2) | (uint32_t)meets_rd8(c, p + FP_G_CALL + 3) << 8;
+    uint32_t objt = 0;
+    if ((h1 >> 11) == 30 && (h2 >> 11) == 31) {
+        int32_t off = (int32_t)(((h1 & 0x7FFu) << 12) | ((h2 & 0x7FFu) << 1));
+        if (off & 0x400000) off -= 0x800000;
+        const uint32_t comp = p + FP_G_CALL + 4 + (uint32_t)off;
+        for (uint32_t a = comp; a < comp + 0x30 && !objt; a += 2) { const uint32_t v = literal(c, a); if (in_sram(v)) objt = v; }
+    }
+    const uint32_t count = (((uint32_t)meets_rd8(c, p + FP_COUNT) | (uint32_t)meets_rd8(c, p + FP_COUNT + 1) << 8) >> 6) & 31;
+    const uint32_t fb = literal(c, g + FG_FBPTR), pr = literal(c, p + FP_PAL_R), pg = literal(c, p + FP_PAL_G), pb = literal(c, p + FP_PAL_B);
+    const uint32_t lo = literal(c, p + FP_PAL_LO), hi = literal(c, p + FP_PAL_HI);
+    if (fb != literal(c, p + 0x6Eu) || !in_sram(fb) || !in_sram(objt) || !in_sram(pr) || !in_sram(pg) || !in_sram(pb) || !in_sram(lo) || hi != lo + 1 || (count != 8 && count != 4))
+        return;                                                                     /* not the code the native renderer was written for: leave it off */
+    f->fill_g = g; f->fill_pal = p; f->fbptr = fb; f->objt = objt;
+    f->pal_r = pr; f->pal_g = pg; f->pal_b = pb; f->pal_lo = lo; f->layout = count == 4;
+}
+
+/* The time-setting screen of a fresh save (see meets_time_prefill in meets_core.h). Its month, day, hour and minute are four words in the stack frame of the
+ * screen's function, so a frame is only touched when the build's own three return addresses sit in the frames above it and the fields hold the fresh defaults. The screen
+ * draws a field when the cursor reaches or leaves it: after the real time is written, three virtual B presses walk the cursor month > day > hour > minute,
+ * the player ends on the minute and presses B once to confirm. While the screen stays untouched the hour and minute follow the clock.
+ * Where the frame sits is found on the stack the first time the screen is open (the same place every time in a build). */
+enum { TP_WATCH = 0, TP_WALK, TP_DONE, TP_PLAYER };
+#define TP_B_PIN 0x40u
+static int time_frame_ok(MeetsCore *c, uint32_t m)
+{
+    const MeetsFw *fw = c->fw;
+    return in_sram(m) && in_sram(m + 144) && meets_rd32(c, m + 44) == fw->time_sig[0] && meets_rd32(c, m + 52) == fw->time_sig[1] && meets_rd32(c, m + 144) == fw->time_sig[2];
+}
+static uint32_t time_frame(MeetsCore *c)
+{
+    MeetsFw *f = &c->fw_found;
+    if (!f->time_sig[0]) return 0;
+    if (f->time_edit) return time_frame_ok(c, f->time_edit) ? f->time_edit : 0;
+    const uint32_t sps[3] = {c->r[13], c->r13b[0], c->r13b[3]};                    /* the stacks the screen can be running on: the live one, user/system, supervisor */
+    for (int s = 0; s < 3; s++) {
+        const uint32_t sp = sps[s] & ~3u;
+        if (!in_sram(sp)) continue;
+        for (uint32_t a = sp; a < sp + 0x800 && in_sram(a + 100); a += 4)
+            if (meets_rd32(c, a) == f->time_sig[0] && time_frame_ok(c, a - 44)) return f->time_edit = a - 44;
+    }
+    return 0;
+}
+void meets_time_prefill(MeetsCore *c, int month, int day, int hour, int minute)
+{
+    c->time_keys = 0;
+    if (!c->fw || month < 1 || month > 12 || day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 || minute > 59) { c->time_st = TP_WATCH; return; }
+    const uint32_t m = time_frame(c);
+    if (!m) { c->time_st = TP_WATCH; return; }
+    const uint32_t v[4] = {meets_rd32(c, m), meets_rd32(c, m + 4), meets_rd32(c, m + 8), meets_rd32(c, m + 12)};
+    const uint32_t now[4] = {(uint32_t)month, (uint32_t)day, (uint32_t)hour, (uint32_t)minute};
+    switch (c->time_st) {
+    case TP_WATCH:
+        if (v[0] == 1 && v[1] == 1 && v[2] == 0 && v[3] == 0) {
+            for (int i = 0; i < 4; i++) { meets_wr32(c, m + 4 * i, now[i]); c->time_w[i] = now[i]; }
+            c->time_st = TP_WALK; c->time_step = 0; c->time_next = (uint32_t)c->tick_n + 400;
+        }
+        break;
+    case TP_WALK:                                /* three presses, each held 120 ms and followed by 500 ms */
+        if ((uint32_t)c->tick_n >= c->time_next) {
+            if (c->time_step & 1) { c->time_step++; c->time_next = (uint32_t)c->tick_n + 500; }          /* release */
+            else if (c->time_step >= 6) c->time_st = TP_DONE;
+            else { c->time_step++; c->time_next = (uint32_t)c->tick_n + 120; }                           /* press */
+        }
+        if (c->time_st == TP_WALK && (c->time_step & 1)) c->time_keys = TP_B_PIN;
+        break;
+    case TP_DONE:
+        for (int i = 0; i < 4; i++) if (v[i] != c->time_w[i]) { c->time_st = TP_PLAYER; return; }       /* the player changed a field: leave it alone */
+        if (now[2] != c->time_w[2] || now[3] != c->time_w[3]) {
+            for (int i = 2; i < 4; i++) { meets_wr32(c, m + 4 * i, now[i]); c->time_w[i] = now[i]; }
+        }
+        break;
+    default:
+        break;
+    }
 }

@@ -396,6 +396,7 @@ EXPORT int sm_init(const char *rom, const char *save_path, double hz)
     FILE *f = fopen(rom, "rb"); if (!f) return 1;
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
     flash = (uint16_t *)malloc(sz); if (fread(flash, 1, sz, f) != (size_t)sz) return 2; fclose(f); flash_words = sz / 2;
+    { static const char hdr[16] = "GP-SPIF-HEADER--"; if (sz > 0x410 && memcmp(flash, hdr, 16) && !memcmp((char *)flash + 0x400, hdr, 16)) { memmove(flash, (char *)flash + 0x400, sz - 0x400); memset((char *)flash + sz - 0x400, 0xff, 0x400); } } /* SmacardVer dump: 0x400 bytes in front of the image */
     if (save_path) { FILE *s = fopen(save_path, "rb"); if (s) { fseek(s, 0, SEEK_END); long ss = ftell(s); fseek(s, 0, SEEK_SET); if (ss == sz) { if (fread(flash, 1, sz, s) != (size_t)sz) return 3; } fclose(s); } }
     return sm_boot(hz);
 }

@@ -15,7 +15,8 @@ the Pix app each look for their own file by name, in the card's top folder.
 | `pix_v3.bin` | Tamagotchi **Pix**, the earlier game on the same Sonix hardware (firmware of March 2022) | 8 MB | Pix app | optional, as `/pix_v3.bin`: *Pix version* in the Pix app's menu switches between the two. A Pix on its other, GeneralPlus chip is a different machine and does not run |
 
 Also recognised by the Tamagotchi app if you have them: iD, iD Melody, iD L 15th Anniversary, Princess Spacey, 4U, 4U+, Hexagontchi (Plus
-Color v042). The list of reset vectors is `ROM_PROFILES` in `firmware/tama/src/app/romcard.cpp`.
+Color v042), the TamaTown Tama-Go (640 KB) and the Tamagotchi Friends (768 KB, European; both are 6502 games), and the first-generation
+handhelds (P1, P2, Digimon and others: 12 or 16 KB dumps). The list of reset vectors is `ROM_PROFILES` in `firmware/tama/src/app/romcard.cpp`.
 
 ## Saved games live in the ROM file
 

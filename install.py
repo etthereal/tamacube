@@ -56,6 +56,8 @@ KNOWN_ROMS = {
     "idl.bin": "Tamagotchi iD L",
     "ps_en.bin": "Tamagotchi P's",
     "meets.bin": "Tamagotchi Meets",
+    "tamago.bin": "Tamagotchi Tama-Go",
+    "friends.bin": "Tamagotchi Friends",
 }
 SMART_ROM = ("smart.bin", "Tamagotchi Smart")
 

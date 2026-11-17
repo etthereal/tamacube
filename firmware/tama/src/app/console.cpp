@@ -22,6 +22,10 @@
 #include "power.h"
 #include "romcard.h"
 #include "snapshot.h"
+#include "e0c6.h"
+#include "tamago.h"
+#include "boardtime.h"
+#include "../e0c6/e0c6_glue.h"
 #include "spinwait.h"
 #include <TamaBoard.h>
 #include "version.h"
@@ -30,6 +34,8 @@ constexpr uint8_t BRIDGE_FRAME_START = 0xA5;  // a link record from the PC bridg
 constexpr uint32_t BRIDGE_QUIET_MS = 3000;    // while bridge frames flow, only harmless commands are accepted
 
 static uint32_t lastInputMs = 0;
+constexpr uint32_t WEB_SESSION_MS = 8000;  // the web page repeats "@1" every 2 s; without it the notice goes away
+static uint32_t webSessionUntilMs = 0;
 static uint32_t lastBridgeFrameMs = 0;
 static bool wipeArmed = false;
 static char bootLog[600];
@@ -84,8 +90,53 @@ static void cmdToneLog(int) {
   audioToneLogging = !audioToneLogging;
   Serial.println(audioToneLogging ? "[tone] logging on" : "[tone] logging off");
 }
+// "@1": the web page is connected (the board wakes its screen and shows a notice); "@0": it let go. The page repeats "@1" while idle.
+static void cmdWebSession(int) {
+  Serial.setTimeout(100);
+  uint8_t state = 0;
+  const bool got = Serial.readBytes(&state, 1) == 1;
+  Serial.setTimeout(1000);
+  if (!got || (state != '0' && state != '1'))
+    return;
+  if (state == '1') {
+    webSessionUntilMs = millis() + WEB_SESSION_MS;
+    if (!displayWebSession()) {
+      powerWakePanel();
+      displayShowWebSession(true);
+      Serial.println("[web] connected: notice on screen");
+    }
+  } else if (displayWebSession()) {
+    webSessionUntilMs = 0;
+    displayShowWebSession(false);
+    Serial.println("[web] disconnected");
+  }
+}
+static void keepWebSession() {  // a long transfer keeps the board from reading the page's "@1"
+  if (displayWebSession())
+    webSessionUntilMs = millis() + WEB_SESSION_MS;
+}
 static void cmdUpload(int) {
   cardReceiveFile();
+  keepWebSession();
+}
+static void cmdDownload(int) {
+  cardSendFile();
+  keepWebSession();
+}
+static void cmdSwitchRom(int) {  // r/path: save the running game and start another ROM from the card
+  String path = Serial.readStringUntil('\n');
+  path.trim();
+  if (!path.startsWith("/") || path.length() >= sizeof(SwitchRequest::path) || !SD.exists(path.c_str())) {
+    Serial.printf("[swap] not on the card: %s\n", path.c_str());
+    return;
+  }
+  SwitchRequest request = {SWITCH_ROM, {0}};
+  strlcpy(request.path, path.c_str(), sizeof request.path);
+  lifecycleSwitch(request);
+}
+static void cmdDelete(int) {
+  cardDeleteFile();
+  keepWebSession();
 }
 static void cmdRomList(int) {
   Serial.printf("[roms] now playing %s\n", gameName());
@@ -124,6 +175,16 @@ static void cmdScreenshot(int) {
   }
   if (game.isMeets) {
     meetsCopyPicture(image);
+    sendImage("lcd", image, 128, 128);
+    return;
+  }
+  if (game.isTamago) {
+    tamagoCopyPicture(image);
+    sendImage("lcd", image, 128, 128);
+    return;
+  }
+  if (game.isE0c6) {
+    e0c6CopyPicture(image);
     sendImage("lcd", image, 128, 128);
     return;
   }
@@ -176,8 +237,31 @@ static void cmdLinkTolerance(int) {  // y<slack us> <lead us>
   }
   Serial.printf("[link] slack %u us, lead %u us\n", (unsigned)link_slack_us, (unsigned)link_lead_us);
 }
+static void cmdBoardTime(int) {  // t: show the board clock; t<year> <month> <day> <hour> <minute> <second>: set it
+  Serial.setTimeout(150);
+  const int year = Serial.parseInt();
+  if (year >= 2000) {
+    BoardTime t;
+    t.year = (uint16_t)year;
+    t.month = (uint8_t)Serial.parseInt();
+    t.day = (uint8_t)Serial.parseInt();
+    t.hour = (uint8_t)Serial.parseInt();
+    t.minute = (uint8_t)Serial.parseInt();
+    t.second = (uint8_t)Serial.parseInt();
+    const bool ok = boardRtcWrite(t);
+    boardTimeResyncRequest();
+    Serial.printf("[time] set %04d-%02d-%02d %02d:%02d:%02d: %s\n", t.year, t.month, t.day, t.hour, t.minute, t.second, ok ? "ok" : "refused");
+  }
+  Serial.setTimeout(1000);
+  boardRtcDump();
+  BoardTime now;
+  if (boardRtcRead(&now))
+    Serial.printf("[time] %04d-%02d-%02d %02d:%02d:%02d  valid %d  epoch %u  follow %d\n", now.year, now.month, now.day, now.hour, now.minute, now.second,
+                  (int)boardRtcValid(), (unsigned)boardTimeEpoch(), (int)gameSettings.followTime);
+}
 static void cmdSpinToggle(int) {
   spinwaitToggle();
+  emulationPsSpinToggle();
 }
 static void cmdHleToggle(int) {
   E->hle = E->hle ? 0 : (game.isIdlFamily ? 1 : 2);
@@ -224,6 +308,16 @@ static void cmdPokeOrCall(int key) {
 }
 
 static void cmdRtc(int) {
+  if (game.isE0c6 || game.isTamago) {
+    BoardTime now;
+    const bool have = boardRtcRead(&now);
+    int h = 0, m = 0, sec = 0, window = 0;
+    const int exact = game.isE0c6 ? e0c6g_clock_get(&h, &m, &sec) : 0;
+    Serial.printf("[rtc] game clock: %s %02d:%02d:%02d  (pulse nibble %d)  board %02d:%02d:%02d  follow %d\n",
+                  !game.isE0c6 || !e0c6g_clock_known() ? "not followed" : exact == 1 ? "exact" : exact == 2 ? "tens" : "unreadable", h, m, sec,
+                  game.isE0c6 ? e0c6g_clock_pulse(&window) : -1, have ? now.hour : 0, have ? now.minute : 0, have ? now.second : 0, (int)gameSettings.followTime);
+    return;
+  }
   auto reg = [&](uint32_t a) { return (unsigned)E->ioram[a - E->dev.io_base]; };
   Serial.printf("[rtc] %02x:%02x:%02x  20%02x-%02x-%02x   emu=%.3f wall=%.3f  lcd_on=%d halted=%d\n", reg(0x301918),
                 reg(0x301914), reg(0x301910), reg(0x301924), reg(0x301920), reg(0x30191C), E->emu_secs,
@@ -398,15 +492,21 @@ static const struct Command {
     {'c', ANY, cmdInjectKey, ""},
     {'Z', ANY, cmdInjectHoldC, "hold C for 3.5 s: opens the menu"},
     {'L', ANY, cmdScreenshot, "screenshot of the handheld's picture (128x128 RGB565 after a '[lcd] w h#' line)"},
-    {'$', EPSON, [](int) { pettingCapturePanel(); }, "screenshot of the panel's picture area (Plus Color petting)"},
+    {'$', ANY, [](int) { pettingCapturePanel(); }, "screenshot of the panel's picture area, 384x384 (shows the pixel grid)"},
     {'J', ANY, cmdRomList, "list the ROMs on the card"},
     {'F', ANY, cmdUpload, "F/path,bytes + raw bytes: store a file on the card (tools/sdput.py)"},
+    {'@', EPSON, cmdWebSession, "@1 / @0: the web manager is connected / gone (a notice on the screen)"},
+    {'f', ANY, cmdDownload, "f/path: send a file from the card (web page: web/)"},
+    {'r', ANY, cmdSwitchRom, "r/path: switch to another ROM on the card"},
+    {'E', ANY, cmdDelete, "E/path: delete a file from the card (not the running ROM)"},
     {'T', ANY, cmdToneLog, "log every tone event"},
     {'K', ANY, cmdTouchCalibration, "print the touch calibration"},
     {'V', EPSON, [](int) { batteryMeterPrintStatus(); }, "battery and power chip status"},
     {'U', EPSON, cmdBatteryPretend, "U<n>: pretend battery for 10 min (0-100 discharging, 101-201 charging)"},
     {'u', EPSON, [](int) { powerPrintLog(); }, "totals kept while on battery"},
     {'j', EPSON, [](int) { powerAllowSleepOnUsb(); }, "allow light sleep for 40 s even on USB"},
+    {'=', ANY, [](int) { powerTestArm(Serial.readStringUntil('\n').startsWith("1")); }, "=1 / =0: arm / cancel the automatic power test (unplug to start)"},
+    {'t', ANY, cmdBoardTime, "t: the board clock (RTC); t<Y> <M> <D> <h> <m> <s> sets it"},
     {'S', EPSON, cmdSnapshot, "save a snapshot now"},
     {'W', EPSON, cmdWipeArm, "W! wipes the saved game and restarts"},
     {'^', EPSON, [](int) { lifecycleRestart(); }, "save and restart"},
@@ -447,6 +547,7 @@ static const struct Command {
     {'N', MEETS, [](int) { meetsConsole('N'); }, "Meets: native functions on / verify / off"},
     {'E', MEETS, [](int) { meetsConsole('E'); }, "Meets: native saving on / verify / off"},
     {'G', MEETS, [](int) { meetsConsole('G'); }, "Meets: dump the save area"},
+    {'D', MEETS, [](int) { meetsConsole('D'); }, "Meets: registers and SRAM F8001000-F8003000 in hex"},
 };
 
 static void cmdHelp(int) {
@@ -460,6 +561,19 @@ static void cmdHelp(int) {
 }
 
 static void dispatch(int key) {
+  if (game.isTamago && key == 'M') {
+    tamagoBenchmark();
+    return;
+  }
+  if (game.isTamago && (key == 'Y' || key == 'Z')) {  // the packet link for the link page: Y1 / Y0, and Z<64 hex>
+    String line = Serial.readStringUntil('\n');
+    line.trim();
+    if (key == 'Y')
+      tamagoLinkSet(line == "1");
+    else
+      tamagoLinkGive(line.c_str());
+    return;
+  }
   const uint8_t mine = game.isMeets ? MEETS : EPSON;
   for (const Command &c : COMMANDS) {
     if (c.key == key && (c.games & mine)) {
@@ -483,6 +597,11 @@ static void readBridgeFrame() {
 }
 
 void consolePoll() {
+  if (webSessionUntilMs && (int32_t)(millis() - webSessionUntilMs) > 0) {  // the page went away without saying so
+    webSessionUntilMs = 0;
+    displayShowWebSession(false);
+    Serial.println("[web] page gone: notice removed");
+  }
   while (Serial.available()) {
     const int key = Serial.read();
     lastInputMs = millis();
@@ -512,6 +631,12 @@ void consolePollWhileWaitingForRom() {
     lastInputMs = millis();
     if (key == 'F')
       cardReceiveFile();
+    else if (key == 'f')
+      cardSendFile();
+    else if (key == 'E')
+      cardDeleteFile();
+    else if (key == 'v')
+      Serial.printf("[tama] Tama-emu32 %s, built %s %s, waiting for a ROM\n", TAMA_EMU32_VERSION, __DATE__, __TIME__);
     else if (key == 'J')
       cmdRomList(0);
     else if (key == 'h')

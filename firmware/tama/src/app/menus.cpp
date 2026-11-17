@@ -3,6 +3,7 @@
 #include "audio.h"
 #include "battery_meter.h"
 #include "bezel.h"
+#include "boardtime.h"
 #include "setup_wizard.h"
 #include "buttons.h"
 #include "display.h"
@@ -10,6 +11,8 @@
 #include "dlc_menu.h"
 #include "game.h"
 #include "romcard.h"
+#include "e0c6.h"
+#include "tamago.h"
 #include <TamaBoard.h>
 #include "ui.h"
 
@@ -46,7 +49,11 @@ static void drawDimmedGame(uint16_t *canvas) {
   memset(canvas, 0, (size_t)UI_W * UI_H * 2);
   const Lcd *lcd = &E->lcd;
   const bool lit = panelOn(), inverted = lcd->inverted, bgr = (lcd->madctl & 0x08) != 0;
-  if (lit) {
+  if (game.isTamago) {
+    tamagoDrawDimmed(canvas);
+  } else if (game.isE0c6) {
+    e0c6DrawDimmed(canvas);
+  } else if (lit) {
     for (int y = 0; y < PANEL_H; y++) {
       for (int x = 0; x < PANEL_W; x++) {
         const uint16_t c = uiBlend(lcdToPanelColour(lcd->gram[y][x], inverted, bgr), 0, 10);
@@ -118,17 +125,6 @@ void menuPushPanel(uint16_t *canvas, bool full) {
   pushPanel(canvas, full);
 }
 
-// Debugging: serial 'U' inside a menu sends "[ui]#" + the 480 x 480 RGB565 canvas.
-static void dumpCanvas(const uint16_t *canvas) {
-  Serial.print("[ui]#");
-  const uint8_t *q = (const uint8_t *)canvas;
-  for (size_t o = 0; o < (size_t)UI_W * UI_H * 2; o += 64) {
-    while (Serial.availableForWrite() < 64)
-      delay(1);
-    Serial.write(q + o, 64);
-  }
-}
-
 // Serial test input inside a menu: a / b / c press that key, U dumps the canvas.
 static void serviceSerial(const uint16_t *canvas) {
   while (Serial.available()) {
@@ -136,7 +132,7 @@ static void serviceSerial(const uint16_t *canvas) {
     if (ch == 'a' || ch == 'b' || ch == 'c')
       buttonsInject(ch == 'a' ? KEY_A : ch == 'b' ? KEY_B : KEY_C, SERIAL_KEY_MS);
     if (ch == 'U')
-      dumpCanvas(canvas);
+      uiDumpCanvas(canvas);
   }
 }
 
@@ -305,24 +301,177 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request) {
 
 // ---- settings --------------------------------------------------------------------------------------------------------------
 
+// ---- Tama-Go: load a figure ----------------------------------------------------------------------------------------------------
+
+static FigureEntry figures[FIGURE_LIST_MAX];
+static int figureCount = 0;
+
+static bool figureOnStage(int row) {  // row 0 is "No figure"
+  const char *path = tamagoFigurePath();
+  return row == 0 ? !path[0] : !strcmp(figures[row - 1].path, path);
+}
+
+static void drawFigureList(uint16_t *canvas, int selected, int scroll, const char *note, bool full) {
+  const int total = figureCount + 1;
+  uiSetTarget(canvas);
+  drawPanel(canvas, full);
+  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, "Load figure", UI_WHITE);
+  if (total > SWITCH_VISIBLE_ROWS) {
+    char position[16];
+    snprintf(position, sizeof position, "%d / %d", selected + 1, total);
+    uiTextCentered(UI_FONT_SMALL, 240, 140, position, UI_DIM);
+  }
+  for (int r = 0; r < SWITCH_VISIBLE_ROWS && scroll + r < total; r++) {
+    const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H;
+    if (i == selected)
+      uiFillRound(48, top, 384, 40, 14, COLOUR_SELECTION, 16);
+    char name[20];
+    snprintf(name, sizeof name, "%.17s", i == 0 ? "No figure" : figures[i - 1].name);
+    uiText(UI_FONT_BODY, 76, top + 28, name, UI_WHITE);
+    const bool on = figureOnStage(i);
+    uiTextRight(UI_FONT_SMALL, 412, top + 27, on ? "on stage" : (i == 0 ? "" : figures[i - 1].tag), on ? COLOUR_VALUE : COLOUR_TAG);
+  }
+  if (note)
+    uiTextCentered(UI_FONT_BODY, 240, 412, note, COLOUR_NOTE);
+  else
+    uiTextCentered(UI_FONT_SMALL, 240, 414, "A  next        B  choose        C  back", UI_DIM);
+}
+
+// Returns true when the stage changed (the menu then closes so the game can react).
+static bool runFigureList() {
+  uint16_t *canvas = uiCanvasAlloc();
+  if (!canvas)
+    return false;
+  const bool ownCache = !panelCache;
+  if (ownCache)
+    panelCache = (uint16_t *)heap_caps_malloc((size_t)(CACHE_Y1 - CACHE_Y0) * UI_W * 2, MALLOC_CAP_SPIRAM);
+  figureCount = tamagoListFigures(figures, FIGURE_LIST_MAX);
+  Serial.printf("[figure] menu open, %d figures on the card\n", figureCount);
+
+  int selected = 0;
+  for (int i = 0; i <= figureCount; i++) {
+    if (figureOnStage(i))
+      selected = i;
+  }
+  const int total = figureCount + 1;
+  int scroll = selected >= SWITCH_VISIBLE_ROWS ? selected - SWITCH_VISIBLE_ROWS + 1 : 0;
+  uint8_t previous = buttonsNow();
+  drawFigureList(canvas, selected, scroll, figureCount ? nullptr : "No figures in /figures on the card", true);
+  uiPush(canvas, 0, UI_H);
+  bool changed = false, done = false;
+  while (!done) {
+    serviceSerial(canvas);
+    const uint8_t keys = buttonsNow(), pressed = keys & (uint8_t)~previous;
+    previous = keys;
+    int tx = 0, ty = 0;
+    const bool tapped = pollTap(&tx, &ty);
+
+    int next = selected;
+    bool choose = false, back = false;
+    if (pressed & KEY_A)
+      next = (next + 1) % total;
+    if (pressed & KEY_C)
+      back = true;
+    if (pressed & KEY_B)
+      choose = true;
+    if (tapped) {
+      const int row = ty >= SWITCH_ROW_TOP ? (ty - SWITCH_ROW_TOP) / SWITCH_ROW_H : -1;
+      if (row >= 0 && row < SWITCH_VISIBLE_ROWS && scroll + row < total && tx >= 48 && tx < 432) {
+        next = scroll + row;
+        choose = true;
+      } else if (tapOutsidePanel(ty)) {
+        back = true;
+      }
+    }
+    if (next != selected) {
+      selected = next;
+      if (selected < scroll)
+        scroll = selected;
+      if (selected >= scroll + SWITCH_VISIBLE_ROWS)
+        scroll = selected - SWITCH_VISIBLE_ROWS + 1;
+      drawFigureList(canvas, selected, scroll, nullptr, false);
+      pushPanel(canvas, false);
+    }
+    if (back) {
+      done = true;
+    } else if (choose) {
+      if (selected == 0) {
+        if (tamagoFigurePath()[0]) {
+          tamagoRemoveFigure();
+          changed = true;
+        }
+        done = true;
+      } else if (tamagoInsertFigure(figures[selected - 1].path)) {
+        changed = done = true;
+      } else {
+        drawFigureList(canvas, selected, scroll, "That is not a figure", false);
+        pushPanel(canvas, false);
+        delay(NOTE_SHOWN_MS);
+        drawFigureList(canvas, selected, scroll, nullptr, false);
+        pushPanel(canvas, false);
+      }
+    }
+    delay(6);
+  }
+  uiCanvasFree(canvas);
+  if (ownCache) {
+    free(panelCache);
+    panelCache = nullptr;
+  }
+  Serial.printf("[figure] menu closed, %s\n", changed ? "stage changed" : "no change");
+  return changed;
+}
+
 enum SettingsRow {
   ROW_GAME,
   ROW_SCREEN,
+  ROW_FIGURE,  // Tama-Go only: replaces ROW_SCREEN
+  ROW_TEST,    // Tama-Go and Friends: the toy's factory test mode
   ROW_BRIGHTNESS,
   ROW_BEZEL,
   ROW_BEZEL_LEVEL,
+  ROW_TIME,       // every game: the board's clock (the RTC), set here
   ROW_SETUP,
+  ROW_EMULATION,  // every game: its own page of emulation settings (today: Manually select time)
   ROW_DOWNLOADS,  // P's from the card only
   ROW_POWER_OFF,
   ROW_COUNT
 };
+static int scrollTop = 0;  // the first row shown when there are more than MAX_SHOWN_ROWS
 static bool powerOffArmed = false;  // "Power off" was pressed once: B again does it
-constexpr int SETTINGS_ROW_H_WITH_DOWNLOADS = 30;
-
 static bool downloadsAvailable = false;  // looked up once each time the menu opens: it asks the card
 
-static bool rowShown(int row) {
-  return row != ROW_DOWNLOADS || downloadsAvailable;
+// The rows shown: the Tama-Go has no screen sleep to set, it has the figure stage and the test mode instead.
+static int visibleRows[ROW_COUNT];
+static int visibleCount = 0;
+static void buildVisibleRows() {
+  visibleCount = 0;
+  for (int r = 0; r < ROW_COUNT; r++) {
+    if (r == ROW_SCREEN && (game.isTamago || game.isE0c6))
+      continue;
+    if (r == ROW_FIGURE && !(game.isTamago && tamagoHasFigures()))
+      continue;
+    if (r == ROW_TEST && !game.isTamago)
+      continue;
+    if (r == ROW_DOWNLOADS && !downloadsAvailable)
+      continue;
+    visibleRows[visibleCount++] = r;
+  }
+}
+
+// Eight rows have to fit above the help text at y 388; with more, the list scrolls.
+constexpr int MAX_SHOWN_ROWS = 8;
+static int settingsRowH() {
+  return visibleCount > 7 ? 30 : SETTINGS_ROW_H;
+}
+static int shownRows() {
+  return min(visibleCount, MAX_SHOWN_ROWS);
+}
+static void keepSelectionShown(int selected) {
+  if (selected < scrollTop)
+    scrollTop = selected;
+  if (selected >= scrollTop + shownRows())
+    scrollTop = selected - shownRows() + 1;
 }
 
 static void drawSettings(uint16_t *canvas, int selected, bool full) {
@@ -332,20 +481,31 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
   uiTextCentered(UI_FONT_SMALL, 240, 134, gameName(), UI_DIM);
 
   static const char *const LABELS[ROW_COUNT] = {
-      "Game selection", "Screen", "Brightness", "Bezel", "Bezel brightness", TOUCH_FEATURE ? "Screen & touch setup" : "Screen direction", "Downloads", "Power off"};
-  const bool downloads = rowShown(ROW_DOWNLOADS);
-  const int rowH = downloads ? SETTINGS_ROW_H_WITH_DOWNLOADS : SETTINGS_ROW_H;
-  int shown = 0;
-  for (int i = 0; i < ROW_COUNT; i++) {
-    if (!rowShown(i))
-      continue;
-    const int top = SETTINGS_ROW_TOP + shown++ * rowH, baseline = top + 22;
+      "Game selection", "Screen", "Load figure", "Test mode", "Brightness", "Bezel", "Bezel brightness", "Time", TOUCH_FEATURE ? "Screen & touch setup" : "Screen direction", "Emulation settings", "Downloads", "Power off"};
+  keepSelectionShown(selected);
+  for (int i = scrollTop; i < scrollTop + shownRows(); i++) {
+    const int row = visibleRows[i];
+    const int top = SETTINGS_ROW_TOP + (i - scrollTop) * settingsRowH(), baseline = top + 22;
     if (i == selected)
-      uiFillRound(48, top, 384, rowH - 2 > 30 ? 30 : rowH - 2, 12, COLOUR_SELECTION, 16);
+      uiFillRound(48, top, 384, 30, 12, COLOUR_SELECTION, 16);
     char value[24] = "";
-    switch (i) {
+    switch (row) {
+      case ROW_FIGURE: {
+        const char *path = tamagoFigurePath();
+        if (!path[0]) {
+          snprintf(value, sizeof value, "None");
+        } else {
+          char label[FIGURE_NAME_MAX];
+          romLabelOf(path, label, sizeof label);
+          snprintf(value, sizeof value, "%.20s", label);
+        }
+        break;
+      }
       case ROW_GAME:
         snprintf(value, sizeof value, "%s", gameName());
+        break;
+      case ROW_TEST:
+        snprintf(value, sizeof value, "%s", tamagoInTestMode() ? "On" : "Off");
         break;
       case ROW_SCREEN:
         snprintf(value, sizeof value, "%s", gameSettings.screenMode == SCREEN_ALWAYS_ON ? "Always on" : "Timer");
@@ -359,18 +519,29 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
       case ROW_BEZEL_LEVEL:
         snprintf(value, sizeof value, "%d%%", BEZEL_LEVELS[bezelLevel]);
         break;
+      case ROW_TIME:
+        boardTimeText(value, sizeof value);
+        break;
       case ROW_POWER_OFF:
         if (powerOffArmed)
           snprintf(value, sizeof value, "B to confirm");
         break;
     }
-    uiText(UI_FONT_BODY, 76, baseline, LABELS[i], UI_WHITE);
-    uiTextRight(UI_FONT_BODY, 412, baseline, value, i == ROW_POWER_OFF ? COLOUR_WARNING : COLOUR_VALUE);
+    uiText(UI_FONT_BODY, 76, baseline, LABELS[row], UI_WHITE);
+    uiTextRight(UI_FONT_BODY, 412, baseline, value, row == ROW_POWER_OFF ? COLOUR_WARNING : COLOUR_VALUE);
   }
 
-  switch (selected) {
+  switch (visibleRows[selected]) {
+    case ROW_FIGURE:
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "Put a figure on the stage. Figures are .bin", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 404, "files in a /figures folder on the card.", UI_DIM);
+      break;
     case ROW_GAME:
       uiTextCentered(UI_FONT_SMALL, 240, 388, "Switch to another Tamagotchi.", UI_DIM);
+      break;
+    case ROW_TEST:
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "The toy's factory test (A+B+C at power-on).", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 404, "Your game is saved and comes back when you leave.", UI_DIM);
       break;
     case ROW_SCREEN:
       if (gameSettings.screenMode == SCREEN_ALWAYS_ON) {
@@ -388,6 +559,12 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
       break;
     case ROW_BEZEL_LEVEL:
       uiTextCentered(UI_FONT_SMALL, 240, 388, "How bright the bezel is: 60, 80 or 100%.", UI_DIM);
+      break;
+    case ROW_TIME:
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "The board's clock. Games that follow it show this time.", UI_DIM);
+      break;
+    case ROW_EMULATION:
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "How the game runs: the clock for now.", UI_DIM);
       break;
     case ROW_SETUP:
       uiTextCentered(UI_FONT_SMALL, 240, 388,
@@ -436,6 +613,101 @@ static bool changeSetting(int row) {
   }
 }
 
+// ---- emulation settings: a page of tick boxes, one row per setting -----------------------------------------------------------------
+
+struct EmulationRow {
+  const char *label;
+  bool (*isOn)();
+  void (*toggle)();
+  const char *help1, *help2;  // shown under the list for the selected row
+};
+
+static bool manualTimeOn() {
+  return !gameSettings.followTime;
+}
+static void manualTimeToggle() {
+  gameSettings.followTime = gameSettings.followTime ? 0 : 1;
+  gameSaveSetting("mts", gameSettings.followTime ? 0 : 1);
+  boardTimeResyncRequest();
+  Serial.printf("[settings] manually select time: %s\n", gameSettings.followTime ? "off (the board's clock sets the game)" : "on");
+}
+
+static const EmulationRow EMULATION_ROWS[] = {
+    {"Manually select time", manualTimeOn, manualTimeToggle, "Off: the game's clock is set from the board's clock.",
+     "On: you set it in the game and the board leaves it."},
+};
+constexpr int EMULATION_ROW_COUNT = sizeof EMULATION_ROWS / sizeof EMULATION_ROWS[0];  // the Back row follows them
+
+static void drawEmulationSettings(uint16_t *canvas, int selected, bool full) {
+  uiSetTarget(canvas);
+  drawPanel(canvas, full);
+  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, "Emulation settings", UI_WHITE);
+  uiTextCentered(UI_FONT_SMALL, 240, 134, gameName(), UI_DIM);
+  for (int i = 0; i <= EMULATION_ROW_COUNT; i++) {
+    const int top = SETTINGS_ROW_TOP + i * SETTINGS_ROW_H, baseline = top + 22;
+    if (i == selected)
+      uiFillRound(48, top, 384, 30, 12, COLOUR_SELECTION, 16);
+    if (i == EMULATION_ROW_COUNT) {
+      uiText(UI_FONT_BODY, 76, baseline, "Back", UI_WHITE);
+      continue;
+    }
+    uiText(UI_FONT_BODY, 76, baseline, EMULATION_ROWS[i].label, UI_WHITE);
+    uiStrokeRound(390, top + 4, 22, 22, 5, 2, UI_WHITE, 16);  // the tick box
+    if (EMULATION_ROWS[i].isOn())
+      uiFillRound(395, top + 9, 12, 12, 3, COLOUR_VALUE, 16);
+  }
+  if (selected < EMULATION_ROW_COUNT) {
+    uiTextCentered(UI_FONT_SMALL, 240, 388, EMULATION_ROWS[selected].help1, UI_DIM);
+    uiTextCentered(UI_FONT_SMALL, 240, 404, EMULATION_ROWS[selected].help2, UI_DIM);
+  }
+  uiTextCentered(UI_FONT_SMALL, 240, FOOTER_Y, "A  next        B  change        C  back", UI_DIM);
+}
+
+// Shares the menu's canvas and panel cache; the caller redraws everything afterwards.
+static void runEmulationSettings(uint16_t *canvas) {
+  int selected = 0;
+  uint8_t previous = buttonsNow();
+  drawEmulationSettings(canvas, selected, true);
+  uiPush(canvas, 0, UI_H);
+  bool done = false;
+  while (!done) {
+    serviceSerial(canvas);
+    const uint8_t keys = buttonsNow(), pressed = keys & (uint8_t)~previous;
+    previous = keys;
+    int tx = 0, ty = 0;
+    const bool tapped = pollTap(&tx, &ty);
+
+    bool change = (pressed & KEY_B) != 0, back = (pressed & KEY_C) != 0, redraw = false;
+    if (pressed & KEY_A) {
+      selected = (selected + 1) % (EMULATION_ROW_COUNT + 1);
+      redraw = true;
+    }
+    if (tapped) {
+      const int row = ty >= SETTINGS_ROW_TOP ? (ty - SETTINGS_ROW_TOP) / SETTINGS_ROW_H : -1;
+      if (row >= 0 && row <= EMULATION_ROW_COUNT && tx >= 48 && tx < 432) {
+        selected = row;
+        change = redraw = true;
+      } else if (tapOutsidePanel(ty)) {
+        back = true;
+      }
+    }
+    if (change) {
+      if (selected < EMULATION_ROW_COUNT)
+        EMULATION_ROWS[selected].toggle();
+      else
+        back = true;
+      redraw = true;
+    }
+    if (back) {
+      done = true;
+    } else if (redraw) {
+      drawEmulationSettings(canvas, selected, false);
+      pushPanel(canvas, false);
+    }
+    delay(6);
+  }
+}
+
 bool menuRunGameList(SwitchRequest *request, bool openedFromSmart, bool openedFromPix) {
   uint16_t *canvas = uiCanvasAlloc();
   if (!canvas)
@@ -458,7 +730,9 @@ bool menuRun(SwitchRequest *request) {
   panelCache = (uint16_t *)heap_caps_malloc((size_t)(CACHE_Y1 - CACHE_Y0) * UI_W * 2, MALLOC_CAP_SPIRAM);
   audioSilence();
   powerOffArmed = false;
-  downloadsAvailable = dlcAvailable();
+  downloadsAvailable = dlcAvailable();  // before the rows are chosen: the Downloads row needs it
+  buildVisibleRows();
+  scrollTop = 0;
   Serial.printf("[settings] menu open, PSRAM free %u, largest block %u\n",
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
@@ -478,43 +752,62 @@ bool menuRun(SwitchRequest *request) {
 
     bool change = (pressed & KEY_B) != 0, back = (pressed & KEY_C) != 0, redraw = false;
     if (pressed & KEY_A) {
-      do
-        selected = (selected + 1) % ROW_COUNT;
-      while (!rowShown(selected));
+      selected = (selected + 1) % visibleCount;
       redraw = true;
       powerOffArmed = false;
     }
     if (tapped) {
-      if (ty >= SETTINGS_ROW_TOP && ty < SETTINGS_ROW_TOP + SETTINGS_ROW_H * ROW_COUNT && tx >= 48 && tx < 432) {
-        selected = (ty - SETTINGS_ROW_TOP) / SETTINGS_ROW_H;
+      if (ty >= SETTINGS_ROW_TOP && ty < SETTINGS_ROW_TOP + settingsRowH() * shownRows() && tx >= 48 && tx < 432) {
+        selected = scrollTop + (ty - SETTINGS_ROW_TOP) / settingsRowH();
         change = redraw = true;
       } else if (tapOutsidePanel(ty)) {
         back = true;
       }
     }
     if (change) {
-      if (selected == ROW_GAME) {
+      const int row = visibleRows[selected];
+      if (row == ROW_FIGURE) {
+        if (runFigureList())
+          done = true;  // the game goes on with the figure on the stage
+        previous = buttonsNow();
+        redrawAll = true;
+      } else if (row == ROW_TEST) {
+        if (tamagoInTestMode())
+          tamagoLeaveTestMode();
+        else
+          tamagoEnterTestMode();
+        done = true;  // close the menu: the test starts (or the game comes back) at once
+      } else if (row == ROW_GAME) {
         picked = runGameList(canvas, request);  // backing out of the list returns here
         if (picked)
           done = true;
         previous = buttonsNow();
         redrawAll = true;
-      } else if (selected == ROW_POWER_OFF) {
+      } else if (row == ROW_POWER_OFF) {
         if (!powerOffArmed)
           powerOffArmed = true;  // the first press asks, the second switches off
         else
           lifecyclePowerOff();
-      } else if (selected == ROW_DOWNLOADS) {
+      } else if (row == ROW_TIME) {
+        if (timeSetRun(canvas, false))
+          boardTimeResyncRequest();
+        previous = buttonsNow();
+        redrawAll = true;
+      } else if (row == ROW_EMULATION) {
+        runEmulationSettings(canvas);
+        previous = buttonsNow();
+        redrawAll = true;
+      } else if (row == ROW_DOWNLOADS) {
         dlcMenuRun(canvas);  // backing out returns here
         previous = buttonsNow();
         redrawAll = true;
-      } else if (selected == ROW_SETUP) {
+      } else if (row == ROW_SETUP) {
         setupWizardRun(canvas);  // takes over the panel
         buttonsReloadRotation();
         bezelDirty = true;
         previous = buttonsNow();
         redrawAll = true;
-      } else if (changeSetting(selected)) {
+      } else if (changeSetting(row)) {
         redrawAll = true;  // the bezel preview behind the panel changed
       }
       redraw = true;

@@ -15,11 +15,15 @@ to get the list for the running game (this file is the same list). Some commands
 | `$` | * | screenshot of the panel's 384x384 picture area including the petting hearts (`console.py :pshot`) |
 | `J` | | list the ROMs the board recognises on the card, then every file in `/` and `/roms` |
 | `F` | | `F/path,bytes` + the raw bytes: store a file on the card; one `.` is sent back per 4 KB (`tools/sdput.py`) |
+| `f` | | `f/path`: the card file comes back in 4 KB pieces, one for each `n` sent (a few in flight), then `[sdget] done ... crc` (web page: backing a game up with its save) |
+| `E` | | `E/path`: delete a file in `/` or `/roms` (not the running ROM) |
+| `@` | * | `@1` / `@0`: the web manager is connected / gone. While connected the screen shows "Connected to the website" and the board does not light-sleep; the page repeats `@1` every 2 s, without it the notice goes after 8 s. The web page no longer sends it (the notice got in the way of linking); the command stays in the firmware |
 | `T` | | log every tone event |
 | `K` | | print the touch calibration |
 | `V` | * | battery and power-chip status |
 | `U` | * | `U<n>`: pretend battery for 10 minutes (0-100 discharging, 101-201 charging at n-101) |
 | `u` | * | the totals kept while on battery |
+| `t` | | the board clock (RTC): registers and time; `t2026 11 14 13 52 0` sets it |
 | `j` | * | allow light sleep for 40 s even on USB (can wedge the USB port — avoid) |
 | `S` | * | save a snapshot now |
 | `W` | * | `W!` wipes the running game's saved snapshot and restarts (the save inside the ROM file stays) |
@@ -37,10 +41,11 @@ to get the list for the running game (this file is the same list). Some commands
 | `E` | * | 4U and 4U+: record search native / verify (the real code runs and is compared) / off, until the next restart |
 | `@` | * | iD, iD L, P's, 4U: the firmware's flash writes native / verify / off, until the next restart |
 | `M` `S` `G` | # | Meets: speed test, mark a save page changed, dump the save area |
+| `M` | | Tama-Go / Friends: core speed test on a copy of the game (3 s of toy time from power-on and from the running game) |
 | `N` | # | Meets: native functions on / verify (the real code runs and is compared) / off, until the next restart |
 | `E` | # | Meets: native saving on / verify (the real code writes and the flash is compared) / off, until the next restart |
 
-While the board is waiting for a ROM only `F`, `J` and `h` work.
+While the board is waiting for a ROM only `F`, `f`, `E`, `J`, `v` and `h` work.
 
 ## The Smart app
 

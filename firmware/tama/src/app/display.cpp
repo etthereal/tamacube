@@ -1,10 +1,19 @@
 #include "display.h"
 
+#include "battery_meter.h"
 #include "bezel.h"
 #include "buttons.h"
+#include "game.h"
+#include "e0c6.h"
+#include "tamago.h"
+#include "ui.h"
 
+#ifdef TAMA_BOARD_DEVKIT
+PanelGfx *gfx = new DevkitPanel();
+#else
 static Arduino_DataBus *bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
-Arduino_CO5300 *gfx = new Arduino_CO5300(bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEIGHT, 0, 0, 0, 0);
+PanelGfx *gfx = new Arduino_CO5300(bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEIGHT, 0, 0, 0, 0);
+#endif
 
 uint16_t *displayBand;
 static uint16_t (*prevFrame)[GRAM_W];  // the picture as last pushed to the panel
@@ -56,7 +65,9 @@ constexpr uint8_t MADCTL_REG = 0x36;
 constexpr uint8_t BOOT_BRIGHTNESS = 160;
 
 void displayApplyRotation() {
+#ifndef TAMA_BOARD_DEVKIT  // the test unit's TFT direction is fixed in DevkitPanel
   bus->writeC8D8(MADCTL_REG, boardMadctl());
+#endif
 }
 
 bool displayBegin() {
@@ -123,7 +134,253 @@ static void scaleRow(uint16_t *dst, const uint16_t *src, bool lit, bool inverted
   memcpy(dst + 2 * LCD_PX, dst, LCD_PX * 2);
 }
 
+static bool webSession = false;
+
+bool displayWebSession() {
+  return webSession;
+}
+
+static void centredText(const char *text, int size, int y, uint16_t colour) {
+  gfx->setTextSize(size);
+  gfx->setTextColor(colour);
+  gfx->setCursor((LCD_WIDTH - (int)strlen(text) * 6 * size) / 2, y);
+  gfx->print(text);
+}
+
+void displayShowWebSession(bool on) {
+  if (on == webSession)
+    return;
+  webSession = on;
+  if (on) {
+    gfx->setBrightness(BOOT_BRIGHTNESS);
+    gfx->fillScreen(RGB565_BLACK);
+    centredText("Connected", 4, 150, 0xFB19);
+    centredText("to the website", 3, 200, 0xFFFF);
+    centredText("Games and firmware are being", 2, 290, 0xBDF7);
+    centredText("managed. Close the page or", 2, 316, 0xBDF7);
+    centredText("unplug to go back.", 2, 342, 0xBDF7);
+  } else {
+    gfx->fillScreen(RGB565_BLACK);
+    prevFlags = 0xFFFFFFFF;  // the next renderLcd draws everything again
+    bezelDirty = true;
+    batteryMeterInvalidate();
+  }
+}
+
+// The thin lines between the dots of the real dot-matrix glass, laid over the rows just built into displayBand (rows firstY.. of the square).
+// Every dot is a cell x cell block with the gap split between its first and last pixels; originY is where the first row of dots starts and
+// heightY how many panel rows the dot matrix covers (the icons above and below it are printed on the glass, with no grid).
+static void applyPixelGrid(int firstY, int cell, int gap, int originY, int heightY, uint16_t colour) {
+  const int before = gap / 2, after = gap - before;
+  for (int r = 0; r < BAND_DST; r++) {
+    uint16_t *row = displayBand + (size_t)r * LCD_PX;
+    if (firstY + r < originY || firstY + r >= originY + heightY)
+      continue;
+    const int fy = (firstY + r - originY) % cell;
+    if (fy < before || fy >= cell - after) {
+      for (int x = 0; x < LCD_PX; x++)
+        row[x] = colour;
+      continue;
+    }
+    for (int x0 = 0; x0 < LCD_PX; x0 += cell) {
+      for (int k = 0; k < before; k++)
+        row[x0 + k] = colour;
+      for (int k = cell - after; k < cell && x0 + k < LCD_PX; k++)
+        row[x0 + k] = colour;
+    }
+  }
+}
+
+// The Tama-Go's 48 x 31 picture (shades 0..3), drawn 8x in the middle of the square with its ten icons in a row above and a row below it,
+// through the same bands, overlay and capture.
+static void renderTamago(bool force) {
+  static uint8_t previous[TAMAGO_W * TAMAGO_H], previousIcons[TAMAGO_ICONS];
+  static bool havePrevious = false;
+  constexpr int PICTURE_H = TAMAGO_H * 8, PICTURE_TOP = (LCD_PX - PICTURE_H) / 2, BANDS = LCD_PX / BAND_DST;
+  bezelUpdate(true);
+  uint8_t picture[TAMAGO_W * TAMAGO_H], icons[TAMAGO_ICONS];
+  tamagoPicture(picture);
+  tamagoIcons(icons);
+  if (!havePrevious)
+    force = true;
+  const bool iconsChanged = memcmp(icons, previousIcons, sizeof icons) != 0;
+  uint16_t palette[4], iconColour[4];
+  for (int s = 0; s < 4; s++)
+    palette[s] = tamagoColour(s);
+  iconColour[0] = uiBlend(palette[0], palette[1], 4);  // an icon that is off: a faint print, so its place can be seen
+  for (int s = 1; s < 4; s++)
+    iconColour[s] = palette[s];
+  const uint16_t gridColour = uiBlend(palette[0], palette[1], 3);
+
+  // what a panel row shows: a picture row, a row of icon art (1000 + art row: top icons, 2000 + art row: bottom icons) or nothing
+  // (the same key twice = copy the row above)
+  constexpr int iconArt = TAMAGO_ICON_ART, iconScale = TAMAGO_ICON_SCALE;
+  auto rowKey = [&](int y) {
+    const int py = y - PICTURE_TOP, top = y - TAMAGO_ICON_TOP, bottom = y - TAMAGO_ICON_BOTTOM;
+    if (py >= 0 && py < PICTURE_H)
+      return py / 8;
+    if (top >= 0 && top < TAMAGO_ICON_PX)
+      return 1000 + top / iconScale;
+    if (bottom >= 0 && bottom < TAMAGO_ICON_PX)
+      return 2000 + bottom / iconScale;
+    return -1;
+  };
+  for (int g = 0; g < BANDS; g++) {
+    const int top = g * BAND_DST;
+    bool dirty = force || captureDst;
+    for (int r = 0; r < BAND_DST && !dirty; r++) {
+      const int key = rowKey(top + r);
+      if (key >= 1000 ? iconsChanged : key >= 0 && memcmp(&picture[key * TAMAGO_W], &previous[key * TAMAGO_W], TAMAGO_W))
+        dirty = true;
+    }
+    if (!dirty)
+      continue;
+    for (int r = 0; r < BAND_DST; r++) {
+      const int key = rowKey(top + r);
+      uint16_t *row = displayBand + (size_t)r * LCD_PX;
+      if (r > 0 && key == rowKey(top + r - 1)) {
+        memcpy(row, row - LCD_PX, LCD_PX * 2);
+        continue;
+      }
+      if (key >= 0 && key < 1000) {
+        const uint8_t *source = &picture[key * TAMAGO_W];
+        for (int x = 0; x < TAMAGO_W; x++) {
+          const uint16_t c = palette[source[x]];
+          for (int k = 0; k < 8; k++)
+            row[x * 8 + k] = c;
+        }
+        continue;
+      }
+      for (int x = 0; x < LCD_PX; x++)
+        row[x] = palette[0];
+      if (key >= 1000) {
+        const int first = key >= 2000 ? TAMAGO_ICONS_PER_ROW : 0, artRow = key % 1000;
+        for (int i = 0; i < TAMAGO_ICONS_PER_ROW; i++) {
+          const uint32_t bits = tamagoIconRow(first + i, artRow);
+          const uint16_t c = iconColour[icons[first + i] & 3];
+          uint16_t *dst = row + TAMAGO_ICON_LEFT + i * TAMAGO_ICON_PITCH;
+          for (int x = 0; x < iconArt; x++)
+            if (bits & (1u << (iconArt - 1 - x)))
+              for (int k = 0; k < iconScale; k++)
+                dst[x * iconScale + k] = c;
+        }
+      }
+    }
+    applyPixelGrid(top, 8, 2, PICTURE_TOP, PICTURE_H, gridColour);
+    if (overlay && overlayActive && *overlayActive)
+      overlay(displayBand, LCD_Y0 + top);
+    if (captureDst) {
+      memcpy(captureDst + (size_t)g * BAND_DST * LCD_PX, displayBand, (size_t)BAND_DST * LCD_PX * 2);
+      if (g == BANDS - 1)
+        captureComplete = true;
+    }
+    gfx->draw16bitRGBBitmap(LCD_X0, LCD_Y0 + top, displayBand, LCD_PX, BAND_DST);
+  }
+  memcpy(previous, picture, sizeof previous);
+  memcpy(previousIcons, icons, sizeof icons);
+  havePrevious = true;
+}
+
+// The first-generation handhelds' 32 x 16 dot LCD (dots 0 or 3), drawn 12x in the middle of the square with the eight icons in a row above and
+// a row below it, through the same bands, overlay and capture.
+static void renderE0c6(bool force) {
+  static uint8_t previous[E0C6_W * E0C6_H], previousIcons[E0C6_ICONS];
+  static bool havePrevious = false;
+  constexpr int BANDS = LCD_PX / BAND_DST;
+  bezelUpdate(true);
+  uint8_t picture[E0C6_W * E0C6_H], icons[E0C6_ICONS];
+  e0c6Picture(picture);
+  e0c6Icons(icons);
+  if (!havePrevious)
+    force = true;
+  const bool iconsChanged = memcmp(icons, previousIcons, sizeof icons) != 0;
+  uint16_t palette[4], iconColour[4];
+  for (int s = 0; s < 4; s++)
+    palette[s] = tamagoColour(s);
+  iconColour[0] = uiBlend(palette[0], palette[1], 4);  // an icon that is off: a faint print, so its place can be seen
+  for (int s = 1; s < 4; s++)
+    iconColour[s] = palette[s];
+  const uint16_t gridColour = uiBlend(palette[0], palette[1], 3);
+
+  // what a panel row shows: a picture row, a row of icon art (1000 + art row: top icons, 2000 + art row: bottom icons) or nothing
+  constexpr int iconArt = E0C6_ICON_ART, iconScale = E0C6_ICON_SCALE;
+  auto rowKey = [&](int y) {
+    const int py = y - E0C6_PICTURE_TOP, top = y - E0C6_ICON_TOP, bottom = y - E0C6_ICON_BOTTOM;
+    if (py >= 0 && py < E0C6_PICTURE_H)
+      return py / E0C6_SCALE;
+    if (top >= 0 && top < E0C6_ICON_PX)
+      return 1000 + top / iconScale;
+    if (bottom >= 0 && bottom < E0C6_ICON_PX)
+      return 2000 + bottom / iconScale;
+    return -1;
+  };
+  for (int g = 0; g < BANDS; g++) {
+    const int top = g * BAND_DST;
+    bool dirty = force || captureDst;
+    for (int r = 0; r < BAND_DST && !dirty; r++) {
+      const int key = rowKey(top + r);
+      if (key >= 1000 ? iconsChanged : key >= 0 && memcmp(&picture[key * E0C6_W], &previous[key * E0C6_W], E0C6_W))
+        dirty = true;
+    }
+    if (!dirty)
+      continue;
+    for (int r = 0; r < BAND_DST; r++) {
+      const int key = rowKey(top + r);
+      uint16_t *row = displayBand + (size_t)r * LCD_PX;
+      if (r > 0 && key == rowKey(top + r - 1)) {
+        memcpy(row, row - LCD_PX, LCD_PX * 2);
+        continue;
+      }
+      if (key >= 0 && key < 1000) {
+        const uint8_t *source = &picture[key * E0C6_W];
+        for (int x = 0; x < E0C6_W; x++) {
+          const uint16_t c = palette[source[x]];
+          for (int k = 0; k < E0C6_SCALE; k++)
+            row[x * E0C6_SCALE + k] = c;
+        }
+        continue;
+      }
+      for (int x = 0; x < LCD_PX; x++)
+        row[x] = palette[0];
+      if (key >= 1000) {
+        const int first = key >= 2000 ? E0C6_ICONS_PER_ROW : 0, artRow = key % 1000;
+        for (int i = 0; i < E0C6_ICONS_PER_ROW; i++) {
+          const uint32_t bits = e0c6IconRow(first + i, artRow);
+          const uint16_t c = iconColour[icons[first + i] & 3];
+          uint16_t *dst = row + E0C6_ICON_LEFT + i * E0C6_ICON_PITCH;
+          for (int x = 0; x < iconArt; x++)
+            if (bits & (1u << (iconArt - 1 - x)))
+              for (int k = 0; k < iconScale; k++)
+                dst[x * iconScale + k] = c;
+        }
+      }
+    }
+    applyPixelGrid(top, E0C6_SCALE, 3, E0C6_PICTURE_TOP, E0C6_PICTURE_H, gridColour);
+    if (overlay && overlayActive && *overlayActive)
+      overlay(displayBand, LCD_Y0 + top);
+    if (captureDst) {
+      memcpy(captureDst + (size_t)g * BAND_DST * LCD_PX, displayBand, (size_t)BAND_DST * LCD_PX * 2);
+      if (g == BANDS - 1)
+        captureComplete = true;
+    }
+    gfx->draw16bitRGBBitmap(LCD_X0, LCD_Y0 + top, displayBand, LCD_PX, BAND_DST);
+  }
+  memcpy(previous, picture, sizeof previous);
+  memcpy(previousIcons, icons, sizeof icons);
+  havePrevious = true;
+}
+
 void renderLcd(bool force) {
+  if (webSession)  // the notice is up: the picture waits behind it
+    return;
+  if (game.isTamago) {
+    renderTamago(force);
+    return;
+  }
+  if (game.isE0c6) {
+    renderE0c6(force);
+    return;
+  }
   Lcd *lcd = &E->lcd;
   const bool lit = panelOn();
   bezelUpdate(lit);

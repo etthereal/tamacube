@@ -24,7 +24,7 @@ kept in the chip's flash, so the game continues exactly where you left it after 
 3. Double-click **`INSTALL.bat`** (or run `python install.py`). It asks which serial port the board is on, puts the firmware on it, and
    copies the ROMs from the `roms/` folder to the microSD card (a FAT32 card must be in the board).
 
-The first time the board starts it asks which way up the screen is (an arrow must point at the edge with the three keys; **B** turns the
+The first time the board starts it asks which way up the screen is (the arrow must point up; **B** turns the
 picture around, **A** or **C** accepts). After that it starts the first ROM it finds on the card (Plus Color if it has it). *Menu -> Screen
 direction* asks again whenever you want. The touch screen is switched off for now (`TOUCH_FEATURE` in `firmware/tama/src/app/app.h`).
 
@@ -79,6 +79,8 @@ The three keys along the top edge are **A** (left), **B** (middle, the power key
 * On battery the board light-sleeps while the handheld is idle with its screen off. How long the cell lasts then depends mostly on the
   microSD card, which is always powered: with a 128 GB card that drew over 20 mA at rest the whole board used about 3 % of the cell an
   hour asleep, and an 8 GB card measured at a fraction of that draw.
+* On battery a lit screen dims after a minute without a key press (any key brings it back), and the battery level is logged every 10 minutes;
+  serial `u` prints the log and the drain per hour.
 
 ### Plus Color: petting
 

@@ -45,11 +45,13 @@ one ROM is listed with the card's as "Built-in", and its saves are written back 
 | `emulation` | the main loop for the Epson cores: pacing against wall time, running the CPU, peripherals, link window, saving, statistics |
 | `spinwait` | fast-forwarding the firmware's busy-wait loops |
 | `meets` | the Meets' own loop, picture copy and sound scheduling around `src/meets/` |
+| `e0c6` | the first-generation handhelds (P1, P2, Digimon, Yasashii ...): loop, picture, keys, sound and saved game around `src/e0c6/` |
 | `audio` | the piezo emulation: tone events -> 48 kHz stream -> piezo-like high-pass -> ES8311; also the app's jingles |
 | `link` | the board-to-board link: IR records over ESP-NOW (or USB serial to a PC bridge) |
 | `petting` | Plus Color touch petting: hearts, the "tap -> comes up to the glass" scene, strokes, win fanfare |
 | `menus`, `ui`, `calibration` | the hold-C menu, its drawing toolkit and fonts, and the 4-point touch calibration |
 | `lifecycle` | switching ROM / app, resuming after a menu, restarting, powering off — each saves first |
+| `boardtime` | the board clock for the games: the time entry screen, the menu text, the per-game "Manually select time" switch (RTC driver: `TamaBoard/board_rtc`) |
 | `power` | CPU 240 -> 80 MHz when idle, light sleep on battery with the screen off |
 | `console` | the single-letter serial commands (table in the file; `h` prints it) |
 | `core_exports.h` | the functions and variables the C cores export that `emu.h` does not declare |
@@ -100,6 +102,29 @@ microseconds for the frame, sound, picture, hand-over and write-back, the worst 
 6. **Save.** Changed ROM pages go to the card after the game's flash writes have been quiet for 2 s; a snapshot every 5 minutes.
 7. After the pass: serial commands, then the power saver (nap, 80 MHz, light sleep).
 
+## Board time (RTC)
+
+The board has a PCF85063A real-time clock on the shared I2C bus (address 0x51), driven by `libraries/TamaBoard/src/board_rtc.cpp` (read, write, date arithmetic;
+times are "as entered", no time zone; `boardRtcValid()` is false until the owner has set it and when the chip lost its power). The owner enters the time in
+the first-run setup (`setup_wizard.cpp`, skippable), on the next boot of a board that was set up before the clock existed, or later in the hold-C menu
+(`Time` row, `boardtime.cpp`: keys only, A/C change the field, B moves on). Every game has an `Emulation settings` page in the hold-C menu (the row sits directly above `Power off`; `menus.cpp`, a list of tick-box rows, so more can be added).
+Its first row, `Manually select time`, is off by default: the board time sets the game's clock. Ticked, the firmware never touches the game's clock (stored per game
+like the brightness, key `mts`; a game that had the older `tft` switch off starts ticked). `Time` and `Emulation settings` are never hidden: every loop (Epson, Meets,
+Tama-Go, first-generation) opens the menu. `boardTimeFollowed()` is the single gate every family asks. Serial `t` shows the
+chip's registers and the time, `t<Y> <M> <D> <h> <m> <s>` sets it.
+
+What each family does with it (only when `Manually select time` is off and the clock is valid):
+
+* **Epson S1C33 (Plus Color, iD L, P's, 4U+ ...):** the chip's own RTC registers (`0x301910..0x301928`, BCD) are set from the board time when the game starts and
+  whenever the time or the switch changes (`emulation.cpp`, `applyBoardTime`), and again whenever the calendar is more than 90 s off (checked every second for the first minute, because the game's own start-up rewrites it, then every 10 s). The calendar then runs on from the wall-clock deltas (`rtc_wall_us`, a monotonic microsecond
+  count, not an epoch: it is only used for differences).
+* **Meets / On / SOME:** the SoC clock's time of day (`rtc_sec`) is set the same way (`meets.cpp`); the date stays the game's own.
+* **First-generation (E0C6):** for ROMs whose clock fields are known (table in `e0c6_glue.c`: P1, P2, Angel, Morino, Genjintchi, Mothra) the real time is written into
+  the game's clock fields 0.6 s after the game starts and again every minute until the first key is pressed or the game is seen counting, so its clock-setting screen
+  opens already showing the real time and the player only confirms (checked on the PC harness for all six ROMs). Once the game is counting, its clock is compared with the board
+  time every 5 s and rewritten when more than a few seconds off. Only the clock nibbles are written.
+* **Tama-Go / Friends, Digimon, Umino, Yasashii, Tamaotch:** not followed (clock fields not found, or not a time of day; see the notes in `e0c6_glue.c`).
+
 ## Memory (what limits the design)
 
 * Internal RAM is almost all used by the cores' hot data, FreeRTOS, USB and the Wi-Fi stack (needed only for the board link). Large buffers go to PSRAM.
@@ -123,6 +148,22 @@ The Epson games draw with a software sprite engine that the handheld copies to R
 (verified against the real code with host tests). Plus Color additionally uses a full instruction/memory timing model (`tm_set`, from Epson's C33 PE
 manual and measured against a real unit); iD L runs one cycle per instruction. Both are selected by the game's `GAME_CONFIGS` row.
 The measurements behind it are in the author's development notes, which are not part of the repository.
+
+## E0C6 games (P1, P2, Digimon, Yasashii ...)
+
+The first-generation handhelds run on a 4-bit Epson E0C6S46 / E0C6S48 with a 12-bit ROM (12 or 16 KB), a 32 x 16 dot LCD, eight icons and a buzzer.
+`src/e0c6` holds the core: TamaLIB by Jean-Christophe Rona (GPL-2.0-or-later, `src/e0c6/LICENSE`), adapted here (names prefixed so they cannot clash with
+the S1C33 core, a decode cache, no trace calls, a coarse halted step so a sleeping game costs almost nothing, `cpu_state_save/load`). `e0c6_glue.c` is
+the only C face the app sees. `app/e0c6.cpp` mimics `tamago.cpp`: the card scan recognises a file by its size (12288 or 16384 bytes) and by every
+big-endian 16-bit word having a zero top nibble (`e0c6LooksLikeRom`), the ROM is read into internal RAM as 12-bit words, the clock of the core (32768
+ticks per second) follows the wall clock, keys A / B / C are the left / middle / right buttons, the buzzer goes through the same tone events as the
+Tama-Go, and the state (CPU, RAM, timers, 645 bytes) is written to `<rom>.sav` next to the ROM every minute and on every switch. The picture is drawn
+12x with the icons above and below (`renderE0c6`); the icon art is the Tama-Go's plus a light bulb, so Digimon's printed icons are only approximated.
+The LCD segment map is the P1's for every ROM; only the icon wiring differs: the P1 family lights an icon over four commons, Umino and Tamaotch from one
+common (`hw_select_device` in `hw.c` picks it from the ROM's first words). Thirteen dumps are checked on the PC (P1 x2, P2, Digimon V1-V3, Yasashii, Angel,
+Morino, Genjintchi, Mothra, Umino, Tamaotch): `tools/e0c6-test/fw/` has a play, a soak and a regression harness that build against these sources. Umino reads
+FD0 and Tamaotch FE6-FE9, registers the core does not have (they read 0 and the games run). Because the core is GPL, a build that contains it (this one does) must not be put on the public web page without the
+source; `tools/build.py` publishes to `web/firmware/`, so check before running it.
 
 ## Adding another handheld
 

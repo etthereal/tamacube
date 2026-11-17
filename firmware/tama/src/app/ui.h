@@ -21,6 +21,9 @@ void uiSetTarget(uint16_t *canvas);
 // Pushes rows [y0, y0+h) of a canvas to the panel.
 void uiPush(const uint16_t *canvas, int y0, int h);
 
+// Debugging: sends "[ui]#" and the whole 480 x 480 RGB565 canvas over serial.
+void uiDumpCanvas(const uint16_t *canvas);
+
 // Mixes two RGB565 colours: t = 0..16 is the share of b.
 uint16_t uiBlend(uint16_t a, uint16_t b, int t);
 

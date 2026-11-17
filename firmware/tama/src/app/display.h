@@ -3,8 +3,14 @@
 #include <Arduino_GFX_Library.h>
 
 #include "app.h"
+#include "devkit_panel.h"
 
-extern Arduino_CO5300 *gfx;
+#ifdef TAMA_BOARD_DEVKIT
+typedef DevkitPanel PanelGfx;  // the breadboard test unit's TFT, behind the same calls
+#else
+typedef Arduino_CO5300 PanelGfx;
+#endif
+extern PanelGfx *gfx;
 extern uint16_t *displayBand;  // internal DMA-capable band buffer; the menus borrow it as their push buffer
 
 void displayApplyRotation();   // sends the stored screen direction to the panel
@@ -29,6 +35,11 @@ inline uint16_t lcdToPanelColour(uint16_t p, bool inverted, bool bgr) {
     p = ((p & 0x1F) << 11) | (p & 0x07E0) | (p >> 11);
   return p;
 }
+
+// The web manager is connected: a full-screen notice replaces the picture (even when the handheld's own screen is off) until it is told
+// to go. The game keeps running underneath. Turning it off repaints the picture and the frame.
+void displayShowWebSession(bool on);
+bool displayWebSession();
 
 // Draws the picture (only the bands that changed, unless `force`), then lets the overlay paint on each band.
 void renderLcd(bool force);

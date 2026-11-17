@@ -8,7 +8,7 @@
 #include "esp_heap_caps.h"
 #define MEETS_IRAM IRAM_ATTR
 #define MEETS_CALLOC(n) heap_caps_calloc(1, (n), MALLOC_CAP_SPIRAM)
-#pragma GCC optimize ("O2")
+#pragma GCC optimize ("O2", "jump-tables", "tree-switch-conversion")   /* Arduino builds with -fno-jump-tables: every switch in the decoder became a compare chain */
 #endif
 #ifndef MEETS_IRAM
 #define MEETS_IRAM
@@ -23,6 +23,7 @@
 #define F_V 0x10000000u
 #define F_I 0x80u
 #define F_T 0x20u
+#define SPIN_WINDOW 256u                                                      /* jumps back by at most this many bytes are checked for a wait loop */
 
 /* ---------------------------------------------------------------------------------------------------- banks */
 static inline int bank_of(uint32_t mode)
@@ -48,7 +49,7 @@ uint8_t *meets_rom_wptr(MeetsCore *c, uint32_t off, int *oom)
     uint32_t g = (off >> MEETS_GRAN_SHIFT) & (MEETS_NGRAN - 1);
     if (!c->rom[g] || (c->rom_ff && c->rom[g] == c->rom_ff)) {
         uint8_t *b = (uint8_t *)MEETS_CALLOC(MEETS_GRAN_SIZE);
-        if (!b) { if (oom) *oom = 1; return NULL; }
+        if (!b) { if (oom) *oom = 1; c->oom_n++; return NULL; }
         memset(b, 0xFF, MEETS_GRAN_SIZE);
         c->rom[g] = b; c->inval = 1;
     }
@@ -67,6 +68,8 @@ MEETS_IRAM static void spi_erase_do(MeetsCore *c)
 {
     uint32_t a = c->spi_pend_addr, size = c->spi_pend_size; a = (a % MEETS_ROM_SIZE) & ~(size - 1);
     for (uint32_t o = a; o < a + size; o += 0x1000) {
+        const uint8_t *g = c->rom[(o >> MEETS_GRAN_SHIFT) & (MEETS_NGRAN - 1)];
+        if (!g || (c->rom_ff && g == c->rom_ff)) continue;          /* never written since it was erased: already all 0xFF. The On erases its whole blank save area at every start; giving each of those 41 granules memory ran PSRAM out, and the failed erases kept its flash driver retrying */
         int oom = 0; uint8_t *p = meets_rom_wptr(c, o, &oom);
         if (p) memset(p, 0xFF, 0x1000);
     }
@@ -100,7 +103,12 @@ MEETS_IRAM static uint8_t spi_xfer(MeetsCore *c, uint8_t b)
         if (cmd == 0x0B && c->spi_n == 4) return 0xFF;           /* dummy byte */
         if (cmd == 0x03 || cmd == 0x0B) { uint8_t v = rom_rd8(c, c->spi_addr % MEETS_ROM_SIZE); c->spi_addr++; return v; }
         if (cmd == 0x02) {
-            if (c->spi_wel) { uint32_t a = c->spi_addr % MEETS_ROM_SIZE; int oom = 0; uint8_t *p = meets_rom_wptr(c, a, &oom); if (p) *p &= b; c->spi_addr = (c->spi_addr & ~0xFFu) | ((c->spi_addr + 1) & 0xFF); }
+            if (c->spi_wel) {
+                uint32_t a = c->spi_addr % MEETS_ROM_SIZE;
+                const uint8_t *g = c->rom[(a >> MEETS_GRAN_SHIFT) & (MEETS_NGRAN - 1)];
+                if (b != 0xFF || !(!g || (c->rom_ff && g == c->rom_ff))) { int oom = 0; uint8_t *p = meets_rom_wptr(c, a, &oom); if (p) *p &= b; }   /* 0xFF onto an untouched erased granule changes nothing */
+                c->spi_addr = (c->spi_addr & ~0xFFu) | ((c->spi_addr + 1) & 0xFF);
+            }
             return 0xFF;
         }
     }
@@ -111,7 +119,8 @@ MEETS_IRAM static uint8_t spi_xfer(MeetsCore *c, uint8_t b)
 MEETS_IRAM static uint8_t *mm_page(MeetsCore *c, uint32_t a)
 {
     uint32_t key = a >> 12;
-    for (int i = 0; i < c->mm_n; i++) if (c->mm_key[i] == key) return c->mm[i];
+    if (c->mm_last && c->mm_last_key == key) return c->mm_last;            /* the flash driver polls the same register page in a loop */
+    for (int i = 0; i < c->mm_n; i++) if (c->mm_key[i] == key) { c->mm_last_key = key; return c->mm_last = c->mm[i]; }
     if (c->mm_n >= MEETS_PAGES) return NULL;
     uint8_t *p = (uint8_t *)MEETS_CALLOC(4096); if (!p) return NULL;
     c->mm[c->mm_n] = p; c->mm_key[c->mm_n] = key; return c->mm[c->mm_n++] ;
@@ -148,13 +157,112 @@ MEETS_IRAM static void tmr_write(MeetsCore *c, uint32_t off, uint32_t v)
         }
     }
 }
+/* ---------------------------------------------------------------------------------------------------- clock (C0040000)
+ * +0 seconds, +4 minutes, +8 hours (set by writing them; the firmware writes +4, +8, then +0), +10/14/18 an alarm time,
+ * +50 control, +54 event bits (write 1 to clear), +58 event enables, +5C busy bits (the firmware waits for them to clear).
+ * The firmware's handler (interrupt source 1) calls what it installed for each event: on the On only bit 1, the seconds that
+ * move its clock and timers (eggs hatching, ageing). Without this the On's time never moved. */
+static uint32_t rtc_read(MeetsCore *c, uint32_t off)
+{
+    switch (off) {
+    case 0x00: return c->rtc_sec % 60;
+    case 0x04: return c->rtc_sec / 60 % 60;
+    case 0x08: return c->rtc_sec / 3600;
+    case 0x54: return c->rtc_pend;
+    case 0x5C: return 0;
+    default: return mm_w(c, 0xC0040000u + off);
+    }
+}
+static void rtc_write(MeetsCore *c, uint32_t off, uint32_t v)
+{
+    uint32_t s = c->rtc_sec % 60, m = c->rtc_sec / 60 % 60, h = c->rtc_sec / 3600;
+    if (off == 0x00) { s = v % 60; c->rtc_ms = 0; }
+    else if (off == 0x04) m = v % 60;
+    else if (off == 0x08) h = v % 24;
+    else if (off == 0x54) { c->rtc_pend &= ~v; return; }
+    else return;
+    c->rtc_sec = h * 3600 + m * 60 + s;
+}
+/* ---------------------------------------------------------------------------------------------------- analog converter (C00C0000)
+ * Before Family, Connection, Go outside... (and once at start-up) the firmware measures the battery: it starts a conversion (+4 bits 4-5 with
+ * bit 14 on) until it has 8 readings, each delivered by interrupt source 29 (+4 bit 15 done, bit 7 valid, the reading at +8), averages
+ * them and refuses the feature below 0x592F. Without this it waited forever; it used to be patched build by build. */
+static void adc_finish(MeetsCore *c)
+{
+    const uint32_t ctl = mm_w(c, 0xC00C0004u);
+    c->adc_due = 0;
+    mm_set(c, 0xC00C0004u, (ctl & ~0x30u) | 0x8080u);
+    mm_set(c, 0xC00C0008u, c->adc_value ? c->adc_value & 0xFFFFu : 0xFFFFu);
+    if (c->pend_n < 15) c->pending[c->pend_n++] = 29;
+}
+/* ---------------------------------------------------------------------------------------------------- clock chip on I2C (C0090000)
+ * The controller: +4 register number, +8 data to write, +C bit 0 = write, bit 1 = read, +10 bit 0 = ready, +14 the byte read.
+ * The chip keeps a seconds count across sleep and power-off. The firmware packs it as t << 15 into four bytes plus t >> 17 into
+ * two (set: registers 0x11-0x15; read back: 0x31-0x35, alarm: 0x21-0x25). Before the On sleeps it writes an alarm, enables its
+ * interrupt (0x50 bit 2) and cuts its own power; the alarm (or a key) powers it up again and it resumes from its saved state. */
+static uint32_t ext_unpack(const uint8_t *r)     /* r[1..5] */
+{
+    const uint32_t lo = ((uint32_t)r[3] << 24 | (uint32_t)r[2] << 16 | (uint32_t)r[1] << 8) >> 15;
+    return ((uint32_t)r[5] << 8 | r[4]) << 17 | lo;
+}
+static uint8_t ext_read(MeetsCore *c, uint8_t reg)
+{
+    if (reg >= 0x30 && reg <= 0x35) {
+        const uint32_t t = c->ext_time, s = t << 15;
+        switch (reg) {
+        case 0x30: return 0;
+        case 0x31: return (uint8_t)((s >> 8) & 0x80);
+        case 0x32: return (uint8_t)(s >> 16);
+        case 0x33: return (uint8_t)(s >> 24);
+        case 0x34: return (uint8_t)(t >> 17);
+        default:   return (uint8_t)(t >> 25);
+        }
+    }
+    if (reg == 0x00) return c->ext[0] & (uint8_t)~0x10;                     /* bit 4 = busy: writes finish at once */
+    return c->ext[reg];
+}
+static void ext_write(MeetsCore *c, uint8_t reg, uint8_t v)
+{
+    c->ext[reg] = v;
+    if (reg == 0x15) c->ext_time = ext_unpack(&c->ext[0x10]);
+    if (reg == 0x25) { c->ext_alarm = ext_unpack(&c->ext[0x20]); c->ext_alarm_set = 1; }
+}
+
+static inline void rtc_tick(MeetsCore *c)        /* every ms, interrupts masked or not: the clocks are their own circuits */
+{
+    if (++c->rtc_ms < 1000) return;
+    c->rtc_ms = 0;
+    c->rtc_sec = (c->rtc_sec + 1) % 86400;
+    c->rtc_pend |= 2;
+    if (c->rtc_sec % 60 == 0) c->rtc_pend |= 4;
+    c->rtc_irq = 1;
+    c->ext_time++;
+    if (c->ext_alarm_set && c->ext_time >= c->ext_alarm && (c->ext[0x50] & 4)) {
+        c->ext_alarm_set = 0;
+        c->ext[0x40] |= 4;
+        c->ext_irq = 1;
+    }
+}
+
 static void tmr_expire(MeetsCore *c, int ch) { uint32_t o = ch * 0x20; if (c->tmr[o >> 2] & 0x4000) c->tmr[o >> 2] |= 0x8000; }
 
 /* ---------------------------------------------------------------------------------------------------- bus */
+#ifdef MEETS_MMIO_LOG  /* PC builds only: which registers the firmware reads (finding unmodelled hardware) */
+uint32_t meets_mmio_log_addr[512], meets_mmio_log_count[512], meets_mmio_log_pc[512]; int meets_mmio_log_n;
+static void mmio_log(MeetsCore *c, uint32_t w)
+{
+    for (int i = 0; i < meets_mmio_log_n; i++) if (meets_mmio_log_addr[i] == w) { meets_mmio_log_count[i]++; return; }
+    if (meets_mmio_log_n < 512) { meets_mmio_log_addr[meets_mmio_log_n] = w; meets_mmio_log_pc[meets_mmio_log_n] = c->r[15]; meets_mmio_log_count[meets_mmio_log_n++] = 1; }
+}
+#endif
 MEETS_IRAM static uint32_t mmio_read(MeetsCore *c, uint32_t a, int size)
 {
     uint32_t w = a & ~3u, v;
+#ifdef MEETS_MMIO_LOG
+    mmio_log(c, w);
+#endif
     if (a - 0xC0020000u < 0x1000u) { v = tmr_read(c, a - 0xC0020000u); }
+    else if (a - 0xC0040000u < 0x100u) { v = rtc_read(c, w - 0xC0040000u); }
     else {
         switch (w) {
         case 0xC0000020u: mm_set(c, w, c->keys); break;
@@ -180,9 +288,26 @@ MEETS_IRAM static uint32_t mmio_read_full(MeetsCore *c, uint32_t a, int size)
     if ((a & ~3u) == 0xD0100028u) { uint32_t v = irq_src(c); mm_set(c, a & ~3u, v); return size == 4 ? v : (v >> ((a & 3) * 8)) & (size == 2 ? 0xFFFFu : 0xFFu); }
     return mmio_read(c, a, size);
 }
+#ifdef MEETS_MMIO_LOG
+uint32_t meets_mmio_wlog_addr[4096], meets_mmio_wlog_val[4096], meets_mmio_wlog_pc[4096]; int meets_mmio_wlog_n;
+#endif
 MEETS_IRAM static void mmio_write(MeetsCore *c, uint32_t a, uint32_t v, int size)
 {
+#ifdef MEETS_MMIO_LOG
+    if (meets_mmio_wlog_n < 4096 && ((a >> 12) == 0xC0040 || (a & ~3u) == 0xD0000078u || (a >> 12) == 0xC0090)) { meets_mmio_wlog_addr[meets_mmio_wlog_n] = a; meets_mmio_wlog_val[meets_mmio_wlog_n] = v; meets_mmio_wlog_pc[meets_mmio_wlog_n++] = c->r[15]; }
+#endif
     if (a - 0xC0020000u < 0x1000u) { tmr_write(c, a - 0xC0020000u, v); return; }
+    if (a - 0xC0040000u < 0x100u) rtc_write(c, a - 0xC0040000u, v);    /* and kept below, so the enables at +58 read back */
+    else if (a == 0xC009000Cu) {                                          /* I2C: a transfer to or from the clock chip */
+        const uint8_t reg = (uint8_t)mm_w(c, 0xC0090004u);
+        if (v & 1) ext_write(c, reg, (uint8_t)mm_w(c, 0xC0090008u));
+        else if (v & 2) mm_set(c, 0xC0090014u, ext_read(c, reg));
+    }
+    else if (a == 0xD0000078u && !(v & 1) && (mm_w(c, 0xD0000078u) & 1)) { c->powered_off = 1; c->stop = 1; }   /* the power latch let go: asleep (stop now: the firmware only spins in a b . after this) */
+    else if (a == 0xC00C0004u && size == 4) {                             /* the analog converter's control: bit 15 = done (write 1 to clear), 14 = on, 4-5 = start */
+        v = (v & ~0x8000u) | (mm_w(c, a) & ~v & 0x8000u);
+        if ((v & 0x4000u) && (v & 0x30u)) c->adc_due = 1;
+    }
     if (a == 0xC0150000u) { int cs = (v >> 6) & 1; if (cs && !c->spi_cs) spi_begin(c); if (!cs && c->spi_cs) spi_end(c); c->spi_cs = (uint8_t)cs; }
     else if (a == 0xC0150008u) { uint8_t rx = spi_xfer(c, (uint8_t)v); mm_set(c, 0xC015000Cu, rx); }
     else if (a == 0xD0500140u && (v & 0xFFFFu) == 0x20D3u) { if (c->on_flush) c->on_flush(c, c->user); }     /* 0x20D3 = start of the LCD frame transfer (the 0x2083 / 0x20A3 strobes are the byte-wise command/data writes of the LCD init) */
@@ -218,6 +343,7 @@ static inline __attribute__((always_inline)) uint32_t rd_(MeetsCore *c, uint32_t
 static inline __attribute__((always_inline)) void wr_(MeetsCore *c, uint32_t a, uint32_t v, int size)
 {
     uint32_t off;
+    c->wr_n++;                                                                  /* for the wait-loop check in meets_run */
     if ((off = a - MEETS_SRAM_BASE) < MEETS_SRAM_SIZE - 3u) {
         uint8_t *p = c->sram + off;
         if (size == 4) { if (!(a & 3)) *(uint32_t *)p = v; else memcpy(p, &v, 4); }
@@ -681,6 +807,13 @@ MEETS_IRAM static uint32_t native_answer(MeetsCore *c, int kind, uint32_t *out, 
     } else r = kind == NATIVE_SAME_ID ? native_same_id(c, c->r[0]) : native_bit(c, c->r[0]);
     return r;
 }
+/* The hook bits of the native versions found (set_hooks clears the mask when the code search fills in more addresses) */
+static void native_marks(MeetsCore *c)
+{
+    if (c->native_found) for (int k = 0; k < 3; k++) c->hookmask[NATIVE_SITES[k].entry & 0xFF] = 1;
+    if (c->wait_found) for (int k = 0; k < 3; k++) c->hookmask[NATIVE_WAITS[k].pc & 0xFF] = 1;
+    if (c->flash_found) { c->hookmask[NATIVE_FLASH_WRITE & 0xFF] = 1; c->hookmask[NATIVE_SAVE_LOOP & 0xFF] = 1; c->hookmask[NATIVE_SAVE_DONE & 0xFF] = 1; c->hookmask[NATIVE_SAVE_FAIL & 0xFF] = 1; }
+}
 static void native_find(MeetsCore *c)
 {
     c->native_found = 1;
@@ -691,11 +824,9 @@ static void native_find(MeetsCore *c)
     }
     if (!c->fw) c->native_found = 0;
     c->native = c->native_found;
-    if (c->native_found) for (int k = 0; k < 3; k++) c->hookmask[NATIVE_SITES[k].entry & 0xFF] = 1;
     uint32_t h = 2166136261u;
     for (uint32_t i = 0; i < NATIVE_WAIT_BYTES; i++) h = (h ^ rom_rd8(c, (NATIVE_WAIT_CODE & 0xFFFFFF) + i)) * 16777619u;
     c->wait_found = c->fw && h == NATIVE_WAIT_HASH;
-    if (c->wait_found) for (int k = 0; k < 3; k++) c->hookmask[NATIVE_WAITS[k].pc & 0xFF] = 1;
     c->flash_found = c->fw != NULL;
     for (int k = 0; k < 2; k++) {
         h = 2166136261u;
@@ -703,10 +834,23 @@ static void native_find(MeetsCore *c)
         if (h != NATIVE_SAVE_CODE[k].hash) c->flash_found = 0;
     }
     c->flash_mode = c->flash_found; c->fv_ret = 0;
-    if (c->flash_found) { c->hookmask[NATIVE_FLASH_WRITE & 0xFF] = 1; c->hookmask[NATIVE_SAVE_LOOP & 0xFF] = 1; c->hookmask[NATIVE_SAVE_DONE & 0xFF] = 1; c->hookmask[NATIVE_SAVE_FAIL & 0xFF] = 1; }
+    native_marks(c);
 }
 
 /* ---------------------------------------------------------------------------------------------------- driver */
+static void set_hooks(MeetsCore *c)
+{
+    const MeetsFw *f = c->fw; const uint32_t sites[] = {f->fill_g, f->fill_pal, f->gate_main, f->gate_wait, f->gate_tick, f->flash_write};
+    memset(c->hookmask, 0, sizeof c->hookmask);
+    for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; i++) if (sites[i]) c->hookmask[sites[i] & 0xFF] = 1;
+    native_marks(c);
+    c->fw_supported = f->fill_g && f->gate_main && f->gate_wait && f->gate_tick && f->flash_write;
+}
+uint32_t meets_picture_addr(MeetsCore *c)
+{
+    const uint32_t a = mm_w(c, 0xD050033Cu);                                  /* the LCD transfer's source (0 during the panel's start-up writes) */
+    return a - MEETS_SRAM_BASE <= MEETS_SRAM_SIZE - 128u * 128u * 2u ? a : 0;
+}
 void meets_reset(MeetsCore *c)
 {
     memset(c->r, 0, sizeof c->r); memset(c->spsr, 0, sizeof c->spsr); memset(c->r13b, 0, sizeof c->r13b); memset(c->r14b, 0, sizeof c->r14b);
@@ -714,13 +858,12 @@ void meets_reset(MeetsCore *c)
     c->cpsr = 0x400001D3u; c->r[15] = 0x20000048u; c->instr = 0; c->stop = 0;
     memset(c->tmr, 0, sizeof c->tmr); c->tmr_ctr = 0; c->pend_n = 0; c->keys = 0; c->tick_n = 0; c->irq_n = 0; c->spi_cs = 0; c->spi_cmd = -1; c->spi_wel = 0; c->spi_ext = 0; c->spi_pending = 0;
     c->tone_on = 0; c->idle_count = 0; c->fix_done = 0; c->inval = 1;
-    c->fw = meets_fw_find(c); c->fw_supported = c->fw != NULL;
-    memset(c->hookmask, 0, sizeof c->hookmask);
-    if (c->fw) {
-        const MeetsFw *f = c->fw; const uint32_t sites[] = {f->fill_g, f->fill_pal, f->companion, f->gate_main, f->gate_wait, f->gate_tick};
-        for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; i++) c->hookmask[sites[i] & 0xFF] = 1;
-    }
-    else { c->hle = 0; c->idle_passes = 0; c->ipt = 0; }                       /* an unknown firmware build runs as plain interpretation, without any of the shortcuts */
+    c->time_st = 0; c->time_step = 0; c->time_keys = 0; c->time_next = 0;
+    c->rtc_ms = 0; c->rtc_pend = 0; c->rtc_irq = 0;                             /* rtc_sec runs on, as the real clock does across a reset */
+    c->adc_due = 0;
+    c->fw = &c->fw_found;
+    if (!c->fw_found.flash_scanned) meets_fw_scan_flash(c);                   /* once per loaded build (a wake from sleep resets too) */
+    set_hooks(c);
     native_find(c);
     if (c->ch2_div < 1) c->ch2_div = 1; c->ch2_cnt = 0;
     for (int i = 0; i < c->mm_n; i++) memset(c->mm[i], 0, 4096);
@@ -728,16 +871,50 @@ void meets_reset(MeetsCore *c)
     for (int i = 0; i < 0x100; i++) c->low[i] = rom_rd8(c, 0x0C + i);                  /* the vector table, as the harness copies it to address 0 */
 }
 
-static inline void mm_set_sram32(MeetsCore *c, uint32_t a, uint32_t v) { memcpy(c->sram + (a - MEETS_SRAM_BASE), &v, 4); }
+
+/* The flash driver's write(address, buffer, length) (f8003180 in v058), done natively. Interpreted, every write is a chain of SPI
+ * transactions (a 32-byte controller setup copied a byte at a time, the controller configured and polled per transaction), and the
+ * On's saves call it two bytes at a time: a save took minutes on the ESP32. The result is the same as the chip's: bytes are ANDed
+ * into the flash (a write can only clear bits), the function returns 0. Its first instructions are checked, so a build whose table
+ * row points somewhere else runs the original code. */
+static int flash_write_hle(MeetsCore *c)
+{
+    static const uint32_t head[4] = {0xE92D47F0u, 0xE1A07000u, 0xE1A08001u, 0xE20040FFu};   /* push {r4-sl,lr}; mov r7,r0; mov r8,r1; and r4,r0,#0xff */
+    const uint32_t pc = c->r[15];
+#ifdef MEETS_NO_FLASH_HLE
+    return 0;
+#endif
+    if (pc - MEETS_SRAM_BASE >= MEETS_SRAM_SIZE - 16 || memcmp(c->sram + (pc - MEETS_SRAM_BASE), head, sizeof head)) return 0;
+    const uint32_t addr = c->r[0], buf = c->r[1], len = c->r[2];
+    if (len > 0x10000) return 0;
+    for (uint32_t i = 0; i < len; i++) {
+        const uint8_t b = (uint8_t)rd_(c, buf + i, 1);
+        const uint32_t a = (addr + i) & (MEETS_ROM_SIZE - 1);
+        const uint8_t *g = c->rom[a >> MEETS_GRAN_SHIFT];
+        if (b == 0xFF && (!g || (c->rom_ff && g == c->rom_ff))) continue;
+        int oom = 0; uint8_t *p = meets_rom_wptr(c, a, &oom);
+        if (p) *p &= b;
+    }
+    c->flash_writes++;
+    c->hle_cost = 1000u + 50u * len;                                          /* about what the real chip needed: emulated time keeps its pace */
+    c->r[0] = 0;
+    const uint32_t lr = c->r[14];
+    if (lr & 1) { c->cpsr |= F_T; c->r[15] = lr & ~1u; } else { c->cpsr &= ~F_T; c->r[15] = lr & ~3u; }
+    return 1;
+}
 MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
 {
     uint32_t n = 0, flo = 0, flen = 0; const uint8_t *fp = NULL;               /* the window of memory the program counter is in (a flash granule or the SRAM): instructions are fetched straight from it */
+    if (c->powered_off) { c->at_gate = 1; return 0; }                          /* asleep: nothing runs (and it counts as idle) */
     c->stop = 0; c->idle_count = 0; c->inval = 0; c->at_gate = 0;
     while (n < count) {
         uint32_t pc = c->r[15], off = pc - flo;
         if (__builtin_expect(off >= flen || c->inval, 0)) {
             c->inval = 0; flen = 0;
-            if (pc - MEETS_SRAM_BASE < MEETS_SRAM_SIZE) { flo = MEETS_SRAM_BASE; flen = MEETS_SRAM_SIZE - 4; fp = c->sram; }
+            if (pc - MEETS_SRAM_BASE < MEETS_SRAM_SIZE) {
+                if (__builtin_expect(!c->fw_found.sram_scanned, 0)) { meets_fw_scan_sram(c); set_hooks(c); }   /* the first jump into SRAM: the start-up code has copied the firmware's routines there */
+                flo = MEETS_SRAM_BASE; flen = MEETS_SRAM_SIZE - 4; fp = c->sram;
+            }
             else if ((pc >> 24) == 0x20 && (pc & 0xFFFFFFu) < MEETS_ROM_SIZE) { const uint8_t *g = c->rom[(pc >> MEETS_GRAN_SHIFT) & (MEETS_NGRAN - 1)]; if (g) { flo = pc & ~(MEETS_GRAN_SIZE - 1); flen = MEETS_GRAN_SIZE - 4; fp = g; } }
             off = pc - flo;
             if (off >= flen) {                                                  /* low RAM, an erased flash granule, a granule edge: the slow way */
@@ -780,13 +957,22 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
                 if (lr & 1) { c->cpsr |= F_T; c->r[15] = lr & ~1u; } else { c->cpsr &= ~F_T; c->r[15] = lr & ~3u; }
                 n++; continue;
             }
-            if (pc == c->fw->companion) { c->idle_count = 0; mm_set_sram32(c, c->fw->companion_var, 1); }     /* the firmware's wait for its companion chip (boot, Family, Connection, Go outside...): the answer arrives at once */
+            if (pc == c->fw->flash_write && !c->flash_found && flash_write_hle(c)) { n += c->hle_cost; continue; }
             if (pc == c->fw->gate_main) c->gate_n[0]++; else if (pc == c->fw->gate_wait) c->gate_n[1]++; else if (pc == c->fw->gate_tick) c->gate_n[2]++;
             if ((pc == c->fw->gate_main || pc == c->fw->gate_wait || pc == c->fw->gate_tick) && c->idle_passes && ++c->idle_count >= c->idle_passes) { c->stop = 1; c->at_gate = 1; }     /* main-loop pass / key-combo wait loop / get_tick (delays poll it): the firmware is idle */
         }
         if (c->cpsr & F_T) thumb_step(c, pc, *(const uint16_t *)(fp + off)); else arm_step(c, pc, *(const uint32_t *)(fp + off));
         n++;
         if (__builtin_expect(c->stop, 0)) break;
+        /* A wait loop: a jump back to where it was last time round, nothing written since and every register and flag the same. It can only
+         * be waiting for an interrupt, and those come between ticks: the rest of the tick would go round it identically, so the tick ends here,
+         * as at an idle gate. Any firmware build, any game (Surfing's flag poll, Dolphin's frame waits spun a whole tick of instructions each). */
+        const uint32_t npc = c->r[15];
+        if (__builtin_expect(pc - npc - 1u < SPIN_WINDOW, 0) && !(c->cpsr & F_I) && !c->spin_off) {
+            if (npc != c->spin_pc || c->wr_n != c->spin_wr) { c->spin_pc = npc; c->spin_wr = c->wr_n; c->spin_ok = 0; }
+            else if (c->spin_ok && c->cpsr == c->spin_cpsr && !memcmp(c->r, c->spin_r, sizeof c->spin_r)) { c->at_gate = 1; c->spins++; break; }
+            else { memcpy(c->spin_r, c->r, sizeof c->spin_r); c->spin_cpsr = c->cpsr; c->spin_ok = 1; }
+        }
     }
     c->instr += n;
     return n;
@@ -795,7 +981,20 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
 MEETS_IRAM void meets_tick(MeetsCore *c)
 {
     c->tick_n++;
+    rtc_tick(c);
+    if (c->powered_off) {                                                     /* asleep: only the clocks run; a key or the chip's alarm powers it up */
+        if (c->keys || c->ext_irq) {
+            const uint8_t keys = c->keys;
+            c->ext_irq = 0; c->powered_off = 0; c->wakes++;
+            meets_reset(c);                                                   /* a cold start: the firmware finds its sleep state in its saved data */
+            c->keys = keys;
+        }
+        return;
+    }
     if (c->cpsr & F_I) { c->lost_ticks[c->in_busy]++; return; }            /* interrupts are masked: this tick is lost, as in the harness */
+    if (c->ext_irq && c->pend_n < 15) { c->pending[c->pend_n++] = 3; c->ext_irq = 0; }      /* the clock chip's alarm while awake */
+    if (c->rtc_irq && (c->rtc_pend & mm_w(c, 0xC0040058u)) && c->pend_n < 15) { c->pending[c->pend_n++] = 1; c->rtc_irq = 0; }   /* the clock's event, when its enable bit is set */
+    if (c->adc_due) adc_finish(c);                                          /* a conversion takes well under a tick */
     tmr_expire(c, 0);
     if (--c->ch2_cnt <= 0) { tmr_expire(c, 2); c->ch2_cnt = c->ch2_div; }
     if (c->pend_n < 15) c->pending[c->pend_n++] = 8;

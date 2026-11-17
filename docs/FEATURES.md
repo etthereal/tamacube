@@ -19,6 +19,16 @@ that record step by step (frames come from the game's pose table at ROM 0xF6A000
 each image's own palette into the game's colour tables, and calls the game's renderer for the room band (`hlepc_repaint`). Everything is restored afterwards.
 The sounds are pitches and lengths measured from video recordings of the real games.
 
+## Tama-Go and its figures
+
+The TamaTown Tama-Go (`tamago.bin`, 640 KB, a 6502-class chip) runs on its own core. Put the ROM on the card like any other; figures go in a
+`/figures` folder as `.bin` files. *Menu (hold C) -> Load figure* lists them, *No figure* takes the figure off the stage, and the figure stays on
+the stage across restarts. The game decides what a figure does (a Tamagotchi has to exist first: after the egg hatches and the gender
+banner is accepted). The game's state is saved next to the ROM as `<rom>.sav`. Details: `docs/notes/tamago.md`.
+
+The **Tamagotchi Friends** (European, 768 KB) runs on the same core and is found by its size and vectors; it has no figures, so the Load figure row
+is not shown for it. Details: `docs/notes/friends.md`.
+
 ## Bezel, brightness, screen mode
 
 Per game (settings are keyed by the ROM's path): 15 bezel themes drawn procedurally in the 48 px frame (dimmed to 60/80/100%), panel brightness 1-5, and the
@@ -48,7 +58,7 @@ milliseconds of the other's ("elastic clock"), and the radio is only on from the
 **Touch is switched off for now** (`TOUCH_FEATURE = false` in `src/app/app.h`): no petting, no taps in the menus, no calibration step, and the chip is put to sleep at boot. The description below is what comes back when the flag is set to true. The Smart app still uses the screen as its input.
 
 On a board with no stored touch calibration (and no "setup done" flag) the app starts a two-step wizard before it loads any ROM
-(`src/app/setup_wizard.cpp`): 1. *Screen direction* — an arrow that must point at the edge with the three keys; B turns the picture 180 degrees
+(`src/app/setup_wizard.cpp`): 1. *Screen direction* — an arrow that must point up; B turns the picture 180 degrees
 (CO5300 MADCTL 0x60 or 0xA0, stored as NVS `rotflip`; A and C swap places with it), A or C accepts. 2. *Touch calibration* — four crosses, a
 least-squares fit stored as `touchaff`, then a "draw to check" screen. Cancelling with C keeps the old values; either way the wizard is marked done.
 *Menu -> Screen & touch setup* runs it again. Menus work by touch as well as keys; both apps read the stored direction and calibration.

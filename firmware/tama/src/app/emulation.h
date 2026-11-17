@@ -21,6 +21,7 @@ bool emulationCallPending();
 void emulationPrintLinkReport();   // 'Q': link, audio and render health
 void emulationPrintIrByteLog();    // 'I': UART IR byte timeline
 void emulationPrintIrPulseLog();   // 'R': IR pulse log
+void emulationPsSpinToggle();      // part of serial 's' (spin skipping on/off)
 void emulationToggleLinkTrace();   // '+': link timeline every 250 ms
 void emulationCycleIrShortcuts();  // 'G': the two IR fast paths
 void emulationCycleRecordSearch();  // 'E': the 4U's record search native / verify / off

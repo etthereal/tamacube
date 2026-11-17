@@ -5,8 +5,10 @@
 
 #include "../core/idle.h"
 #include "../core/linkff.h"
+#include "../core/psspin.h"
 #include "audio.h"
 #include "battery_meter.h"
+#include "boardtime.h"
 #include "buttons.h"
 #include "console.h"
 #include "core_exports.h"
@@ -19,7 +21,12 @@
 #include "petting.h"
 #include "romcard.h"
 #include "snapshot.h"
+#include "e0c6.h"
+#include "tamago.h"
 #include "spinwait.h"
+
+static void applyBoardTime();
+static bool calendarOffBoardTime();
 
 // ==== timing constants ================================================================================================
 
@@ -37,6 +44,7 @@ constexpr uint32_t SNAPSHOT_INTERVAL_MS = 300000;
 constexpr uint32_t STATS_INTERVAL_MS = 5000;
 constexpr uint32_t RADIO_IDLE_OFF_MS = 45000;  // radio off once the game has been out of the IR code this long
 constexpr uint32_t ATTENTION_WAKE_GAP_MS = 20000;
+constexpr uint32_t ATTENTION_SELF_WAKE_MS = 1500;  // how long a call may play before we press C to light the screen
 
 // ==== state ===========================================================================================================
 
@@ -767,6 +775,8 @@ static void stepOnce(bool traced) {
     E->cycles = E->last_tick + 1024;
     return;
   }
+  if (psspin_step(E, 1024))  // the English P's link wait loops: the rest of the tick passes (core/psspin.h)
+    return;
   if (game.isIdlFamily && idleDetector.armed && E->pc == idleDetector.cand_pc)
     idle_visit(E, &idleDetector);
   if (traced) {
@@ -823,21 +833,31 @@ static void runCpu(double wall, uint32_t tickCycles, uint64_t sliceEnd) {
 
 // Keys: the pet's own screen sleeps, and an attention call (hungry, sick, alarm) wakes it by pressing C for the owner.
 static void wakeScreenOnAttentionCall() {
-  static uint32_t toneSeen = 0, lastWake = 0;
+  static uint32_t toneSeen = 0, lastWake = 0, callMs = 0;
   static bool init = false;
   if (!init) {
     init = true;
     toneSeen = E->tone_ev_w;
   }
-  if (E->tone_ev_w == toneSeen)
+  if (E->tone_ev_w != toneSeen) {
+    toneSeen = E->tone_ev_w;
+    if (!panelOn() && !callMs)
+      callMs = millis();
+  }
+  if (!callMs)
     return;
-  toneSeen = E->tone_ev_w;
-  // The game has lit its own screen: this sound shows it (displayUpdateWakePolicy), and a press now would cut the call short with the key's beep.
+  // A key press ends the call, so give the game a moment to light its own screen first (Plus Color does). The game has lit it when its LCD
+  // is out of sleep and on (displayUpdateWakePolicy); a press then would cut the call short with the key's beep.
   const bool gameLit = E->lcd.sleep_out && E->lcd.disp_on;
-  if (!gameLit && !panelOn() && millis() - lastWake > ATTENTION_WAKE_GAP_MS && millis() > 8000 && !buttonsInjecting()) {
-    lastWake = millis();
-    buttonsInject(KEY_C, 150);  // "back": harmless on the home screen; the first press after sleep only wakes the pet
-    Serial.println("[screen] attention call: waking the pet's screen");
+  if (panelOn() || gameLit) {
+    callMs = 0;
+  } else if (millis() - callMs > ATTENTION_SELF_WAKE_MS) {
+    callMs = 0;
+    if (millis() - lastWake > ATTENTION_WAKE_GAP_MS && millis() > 8000 && !buttonsInjecting()) {
+      lastWake = millis();
+      buttonsInject(KEY_C, 150);  // "back": harmless on the home screen; the first press after sleep only wakes the pet
+      Serial.println("[screen] attention call: waking the pet's screen");
+    }
   }
 }
 
@@ -967,6 +987,19 @@ void emulationLoop() {
   }
   dlcMenuCheckDownloadScreen();  // the game's Download screen opens the download menu
   menuCheckHold();  // holding C opens the menu; the clock is re-anchored when it closes
+  if (boardTimeResyncTake())
+    applyBoardTime();
+  // The game's own start-up code rewrites the chip clock (2008-01-01 on a cold start, its saved calendar after Load / Reset), after our
+  // write: the calendar is compared with the board time (every second for the first minute, so its clock-setting screen already shows the real
+  // time, then every 10 s) and written again when it is more than 90 s off. Nothing is written while "Manually select time" is ticked.
+  static uint64_t nextCalendarCheckUs = 0, firstCheckUs = 0;
+  if (!firstCheckUs)
+    firstCheckUs = nowUs;
+  if (nowUs > nextCalendarCheckUs) {
+    nextCalendarCheckUs = nowUs + (nowUs - firstCheckUs < 60000000ULL ? 1000000ULL : 10000000ULL);
+    if (calendarOffBoardTime())
+      applyBoardTime();
+  }
   wakeScreenOnAttentionCall();
   displayUpdateWakePolicy();
   pettingPoll();
@@ -1003,11 +1036,53 @@ static uint64_t emuClockUs() {
   return (uint64_t)(E->emu_secs * 1e6);
 }  // the link runs on emulated time (see core/link_esp.c)
 
+// The calendar the game's chip registers hold, against the board time: true when the follow switch is on and they differ by over 90 s.
+static bool calendarOffBoardTime() {
+  if (!boardTimeFollowed())
+    return false;
+  BoardTime board;
+  if (!boardRtcRead(&board) || !boardTimeFieldsOk(board))
+    return false;
+  auto reg = [](uint32_t address) { return E->ioram[address - E->dev.io_base]; };
+  auto dec = [](uint8_t v) { return (v >> 4) * 10 + (v & 15); };
+  BoardTime game = {(uint16_t)(2000 + dec(reg(0x301924))), (uint8_t)dec(reg(0x301920)), (uint8_t)dec(reg(0x30191C)),
+                    (uint8_t)dec(reg(0x301918)), (uint8_t)dec(reg(0x301914)), (uint8_t)dec(reg(0x301910))};
+  if (!boardTimeFieldsOk(game))
+    return true;
+  const int64_t difference = (int64_t)boardTimeToEpoch(board) - (int64_t)boardTimeToEpoch(game);
+  return difference > 90 || difference < -90;
+}
+
+// The Epson chip's own RTC registers (BCD) take the board time. Called at the start (after the saved game is back) and when the owner
+// changed the time or the follow switch. The calendar then runs on from there on the wall-clock deltas (rtc_wall_us).
+static void applyBoardTime() {
+  if (!boardTimeFollowed())
+    return;
+  BoardTime t;
+  if (!boardRtcRead(&t) || !boardTimeFieldsOk(t))
+    return;
+  auto bcd = [](int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); };
+  auto set = [](uint32_t address, uint8_t value) { E->ioram[address - E->dev.io_base] = value; };
+  set(0x301910, bcd(t.second));
+  set(0x301914, bcd(t.minute));
+  set(0x301918, bcd(t.hour));
+  set(0x30191C, bcd(t.day));
+  set(0x301920, bcd(t.month));
+  set(0x301924, bcd(t.year % 100));
+  set(0x301928, (uint8_t)((boardTimeToEpoch(t) / 86400 + 4) % 7));  // 0 = Sunday
+  E->rtc_sec_frac = 0;
+  Serial.printf("[rtc] game calendar set to the board time %04d-%02d-%02d %02d:%02d:%02d\n", t.year, t.month, t.day, t.hour, t.minute, t.second);
+}
+
 void emulationBegin() {
   E->auto_link = true;
   E->link = NULL;
   link_reset(&E->auto_link_storage);
   link_clock = emuClockUs;
+  if (game.isTamago || game.isE0c6) {  // no Epson core, no infrared link: only the panel settings
+    gameApplyConfig();
+    return;
+  }
 
   // UART IR byte ring for serial 'I' (whole handshake attempts)
   IrbEv *ring = (IrbEv *)heap_caps_calloc(16384, sizeof(IrbEv), MALLOC_CAP_SPIRAM);
@@ -1030,6 +1105,8 @@ void emulationBegin() {
     }
   }
   spinwaitInit();
+  if (psspin_init(E))
+    Serial.println("[spin] P's link wait loops are fast-forwarded");
   linkff_init(E);
   gameApplyConfig();
   if (E->dev.nfc_pn512) {
@@ -1041,10 +1118,11 @@ void emulationBegin() {
     irlog = (uint16_t *)heap_caps_calloc(2048, 2, MALLOC_CAP_SPIRAM);  // IR pulse log, serial 'R'
   if (!irlog_t)
     irlog_t = (uint32_t *)heap_caps_calloc(1024, 4, MALLOC_CAP_SPIRAM);
+  applyBoardTime();
 }
 
 bool emulationPersistStep() {
-  return game.isMeets ? meetsPersistStep() : romPersistStep();
+  return game.isE0c6 ? false : game.isTamago ? tamagoPersistStep() : game.isMeets ? meetsPersistStep() : romPersistStep();
 }
 
 void emulationQueueCall(uint32_t function, uint32_t argument) {
@@ -1056,6 +1134,11 @@ bool emulationCallPending() {
 }
 
 // ==== serial diagnostics ==============================================================================================
+
+void emulationPsSpinToggle() {  // with the generic spin switch (serial 's'): the P's link loops run like the game wrote them again
+  psspin_enabled = !psspin_enabled && psspin_init(E);
+  Serial.println(psspin_enabled ? "[spin] P's link loops on" : "[spin] P's link loops off");
+}
 
 void emulationToggleLinkTrace() {
   stallCount = 0;

@@ -7,6 +7,8 @@
 
 #include "es8311/es8311.h"
 
+#ifndef TAMA_BOARD_DEVKIT
+
 // ---- AXP2101 registers used here ----------------------------------------------------------------------------------
 namespace {
 constexpr uint8_t REG_STATUS1 = 0x00;        // bit 3 battery present, bit 5 VBUS good
@@ -252,6 +254,75 @@ void boardMicOff() {
   Serial.printf("[mic] ES7210 powered down (reg 0x06 reads %02x, should be 07)\n", Wire.available() ? Wire.read() : -1);
 }
 
+#else  // TAMA_BOARD_DEVKIT: no power chip, no codec, no microphone; three keys on GPIOs and a piezo
+
+// No battery: register 0 reads "VBUS good, no cell", so the power saver treats the board as always on USB.
+uint8_t pmuRead(uint8_t reg) {
+  return reg == 0x00 ? 0x20 : 0;
+}
+void pmuWrite(uint8_t, uint8_t) {}
+
+BatteryStatus pmuReadBattery() {
+  BatteryStatus b;
+  b.present = false;
+  b.charging = false;
+  b.vbus = true;
+  b.percent = -1;
+  b.millivolts = 0;
+  return b;
+}
+
+void pmuSoftOff() {}  // nothing to cut: the caller goes on to deep sleep (A or C wakes it)
+
+void boardBegin() {
+  pinMode(PIN_BTN_A, INPUT_PULLUP);
+  pinMode(PIN_BTN_B, INPUT_PULLUP);
+  pinMode(PIN_BTN_C, INPUT_PULLUP);
+}
+
+RawKeys boardReadKeys() {
+  RawKeys k;
+  k.a = digitalRead(PIN_BTN_A) == LOW;
+  k.b = digitalRead(PIN_BTN_B) == LOW;
+  k.c = digitalRead(PIN_BTN_C) == LOW;
+  return k;
+}
+
+// The buzzer hangs off a GPIO (through ~100 ohms for a magnetic one): the audio task plays each note as an LEDC square wave and
+// holds the pin low in silence. No I2S. (A PDM stream here kept the pin toggling even in silence: a magnetic buzzer then drew so
+// much current that the TFT dimmed.) `i2s`, `rate` and `volume` belong to the codec boards: unused.
+bool boardAudioBegin(I2SClass &i2s, uint32_t rate, uint8_t volume, const char *tag) {
+  (void)i2s;
+  (void)rate;
+  (void)volume;
+  if (!ledcAttach(PIN_PIEZO, 2000, 10)) {
+    Serial.printf("[%s] LEDC on GPIO %d failed\n", tag, PIN_PIEZO);
+    return false;
+  }
+  ledcWrite(PIN_PIEZO, 0);
+  return true;
+}
+
+void boardMicOff() {}
+
+void boardAudioOff() {
+  ledcWrite(PIN_PIEZO, 0);
+}
+
+// The same light-sleep leftover as on the Waveshare board (see there): A and C are its wake-up pins here too.
+bool boardKeysNoInterrupt() {
+  bool left = false;
+  for (const int pin : {PIN_BTN_A, PIN_BTN_C}) {
+    if (GPIO.pin[pin].int_type || GPIO.pin[pin].int_ena)
+      left = true;
+    gpio_intr_disable((gpio_num_t)pin);
+    gpio_set_intr_type((gpio_num_t)pin, GPIO_INTR_DISABLE);
+  }
+  return left;
+}
+
+#endif
+
 // ---- first-run setup and screen orientation -------------------------------------------------------------------------------
 
 namespace {
@@ -284,7 +355,11 @@ void writeByte(const char *key, uint8_t value) {
 }  // namespace
 
 bool boardNeedsFirstRunSetup() {
+#ifdef TAMA_BOARD_DEVKIT
+  return false;  // no touch screen to calibrate, and the TFT's direction is fixed in DevkitPanel
+#else
   return readByte("setupdone", 0) == 0 && !hasKey("touchaff");
+#endif
 }
 void boardMarkSetupDone() {
   writeByte("setupdone", 1);

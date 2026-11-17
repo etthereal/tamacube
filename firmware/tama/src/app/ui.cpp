@@ -3,7 +3,11 @@
 #include "display.h"
 #include "../ui/ui_fonts.h"
 
+#ifdef TAMA_BOARD_DEVKIT
+constexpr int ROWS_PER_PUSH = 9;  // whole 3-row blocks for DevkitPanel's 3x shrink; 480 x 9 still fits the band buffer
+#else
 constexpr int ROWS_PER_PUSH = 8;  // 480 x 8 pixels fit the display band buffer
+#endif
 
 static uint16_t *target = nullptr;
 
@@ -24,6 +28,16 @@ void uiPush(const uint16_t *canvas, int y0, int h) {
     const int rows = min(ROWS_PER_PUSH, y0 + h - y);
     memcpy(displayBand, canvas + (size_t)y * UI_W, (size_t)rows * UI_W * 2);
     gfx->draw16bitRGBBitmap(0, y, displayBand, UI_W, rows);
+  }
+}
+
+void uiDumpCanvas(const uint16_t *canvas) {
+  Serial.print("[ui]#");
+  const uint8_t *q = (const uint8_t *)canvas;
+  for (size_t o = 0; o < (size_t)UI_W * UI_H * 2; o += 64) {
+    while (Serial.availableForWrite() < 64)
+      delay(1);
+    Serial.write(q + o, 64);
   }
 }
 

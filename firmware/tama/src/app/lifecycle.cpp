@@ -14,6 +14,8 @@
 #include "game.h"
 #include "romcard.h"
 #include "snapshot.h"
+#include "e0c6.h"
+#include "tamago.h"
 
 constexpr uint32_t SAVE_TIMEOUT_MS = 6000;
 constexpr uint8_t ESP_IMAGE_MAGIC = 0xE9;  // first byte of an app image
@@ -59,7 +61,11 @@ static bool isOtherApp(SwitchKind kind) {
 
 // Saves the running game: the state snapshot (not for the Meets, which has none) and every changed ROM page.
 static void saveGame(bool withSnapshot) {
-  if (withSnapshot && !game.isMeets)
+  if (withSnapshot && game.isTamago)
+    tamagoSave();  // the Tama-Go keeps its state next to the ROM on the card
+  else if (withSnapshot && game.isE0c6)
+    e0c6Save();    // so do the first-generation handhelds
+  else if (withSnapshot && !game.isMeets)
     snapshotSaveBlocking(SAVE_TIMEOUT_MS);
   while (emulationPersistStep()) {}
 }
@@ -82,8 +88,13 @@ void lifecycleSwitch(const SwitchRequest &request) {
   prefs.putBool("rst", !app);
   gfx->fillScreen(RGB565_BLACK);
   saveGame(!reload);  // a reload drops the snapshot: the game starts from its reset
-  if (reload)
+  if (reload) {
     snapshotWipe();
+    if (game.isTamago)
+      tamagoWipeSave();
+    if (game.isE0c6)
+      e0c6WipeSave();
+  }
   romClose();  // the card file is complete before the restart
   if (app) {
     const esp_partition_t *partition = otherApp(request.kind);

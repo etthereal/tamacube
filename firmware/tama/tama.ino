@@ -12,6 +12,7 @@
 #include "src/app/console.h"
 #include "src/app/core_exports.h"
 #include "src/app/display.h"
+#include "src/app/e0c6.h"
 #include "src/app/emulation.h"
 #include "src/app/game.h"
 #include "src/app/link.h"
@@ -22,6 +23,7 @@
 #include "src/app/romcard.h"
 #include "src/app/setup_wizard.h"
 #include "src/app/snapshot.h"
+#include "src/app/tamago.h"
 #include "src/app/version.h"
 
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
@@ -83,6 +85,10 @@ static void startEmulator(const DeviceProfile *device) {
   prefs.putBool("rst", false);
   if (game.isMeets) {
     meetsStart();
+  } else if (game.isTamago) {
+    tamagoStart();
+  } else if (game.isE0c6) {
+    e0c6Start();
   } else if (snapshotLoad()) {
     E->dev = *device;  // the saved copy's name pointers are from the firmware that saved it
     Serial.printf("[emu] resumed, pc=%08x cycles=%llu\n", (unsigned)E->pc, (unsigned long long)E->cycles);
@@ -163,8 +169,8 @@ void setup() {
     fatalScreen("no memory for framebuffer");
 
   rtc_wall_us = []() -> uint64_t { return (uint64_t)esp_timer_get_time(); };  // the game's calendar follows real time
-  // The Meets is not an Epson chip: any device profile does, its core is not used.
-  const DeviceProfile *device = device_find(game.isMeets ? "ps" : ROM_PROFILES[profile].device);
+  // The Meets, the Tama-Go and the first-generation handhelds are not S1C33 chips: any device profile does, its core is not used.
+  const DeviceProfile *device = device_find((game.isMeets || game.isTamago || game.isE0c6) ? "ps" : ROM_PROFILES[profile].device);
   startEmulator(device);
   Serial.printf("[cpu] host %u MHz\n", (unsigned)getCpuFrequencyMhz());
 
@@ -182,8 +188,20 @@ void setup() {
 }
 
 void loop() {
+  powerTestLogTick();
+  powerTestAutoTick();
   if (game.isMeets) {
     meetsLoop();
+    consolePoll();
+    return;
+  }
+  if (game.isTamago) {
+    tamagoLoop();
+    consolePoll();
+    return;
+  }
+  if (game.isE0c6) {
+    e0c6Loop();
     consolePoll();
     return;
   }

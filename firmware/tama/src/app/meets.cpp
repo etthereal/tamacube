@@ -5,11 +5,13 @@
 #include "../meets/meets_core.h"
 #include "audio.h"
 #include "battery_meter.h"
+#include "boardtime.h"
 #include "buttons.h"
 #include "core_exports.h"
 #include "display.h"
 #include "game.h"
 #include "menus.h"
+#include "power.h"
 #include "romcard.h"
 
 // The firmware's sound tick (ch2) runs every 8.75 ms on the real toy but is expired every 8 ticks here; a note it holds
@@ -43,13 +45,30 @@ void meetsCopyPicture(uint16_t *image128) {
     memcpy(image128 + y * 128, &E->lcd.gram[y][0], 256);
 }
 
+// Waking is a cold start: the firmware boots again and clears its screen before it draws the Tamagotchi. Until its first real picture
+// (or for HOLD_PICTURE_MS at most) the panel keeps the picture from before the sleep instead of going dark in between.
+constexpr uint32_t HOLD_PICTURE_MS = 4000;
+static bool holdPicture = false;
+static uint32_t holdSinceMs = 0;
+
+static bool frameIsBlank(const uint16_t *frame) {
+  for (int i = 1; i < 128 * 128; i++)
+    if (frame[i] != frame[0])
+      return false;
+  return true;
+}
+
 static void onFlush(MeetsCore *c, void *) {
-  if (!c->fw)
-    return;
-  const uint32_t pointer = meets_rd32(c, c->fw->fbptr);  // the firmware's pointer to its picture buffer (128 x 128 RGB565)
-  if (pointer < 0xF8000000u || pointer > 0xF8038000u)
+  const uint32_t pointer = meets_picture_addr(c);  // where the LCD transfer reads its 128 x 128 RGB565 picture from
+  if (!pointer)
     return;
   const uint16_t *frame = (const uint16_t *)(c->sram + (pointer - 0xF8000000u));
+  if (holdPicture) {
+    if (millis() - holdSinceMs < HOLD_PICTURE_MS && frameIsBlank(frame))
+      return;
+    holdPicture = false;
+    Serial.printf("[meets] first picture %lu ms after waking\n", (unsigned long)(millis() - holdSinceMs));
+  }
   for (int y = 0; y < 128; y++)
     memcpy(&E->lcd.gram[y][0], frame + y * 128, 256);
 }
@@ -96,6 +115,58 @@ static void onTone(MeetsCore *c, void *, int on, double hz, uint32_t ticks) {
   lastOutput = t;
 }
 
+// The SoC's clock (time of day in seconds) takes the board time: at the start and when the owner changed the time or the follow switch.
+// The date is kept by the game itself (its save), only the time of day is set here.
+static void applyBoardTime() {
+  if (!core || !boardTimeFollowed())
+    return;
+  BoardTime t;
+  if (!boardRtcRead(&t) || !boardTimeFieldsOk(t))
+    return;
+  core->rtc_sec = (uint32_t)t.hour * 3600 + (uint32_t)t.minute * 60 + t.second;
+  core->rtc_ms = 0;
+  Serial.printf("[meets] clock set to the board time %02d:%02d:%02d\n", t.hour, t.minute, t.second);
+}
+// The time-setting screen of a fresh save opens with 1/1 12:00 AM: the core writes the real time into it (meets_time_prefill). Called every pass.
+static void timePrefill(uint64_t nowUs) {
+  static uint64_t lastRunUs = 0, lastReadUs = 0;
+  static BoardTime t;
+  static bool valid = false;
+  if (!core)
+    return;
+  if (!boardTimeFollowed()) {
+    core->time_keys = 0;
+    core->time_st = 0;
+    return;
+  }
+  if (nowUs - lastRunUs < 30000)
+    return;
+  lastRunUs = nowUs;
+  if (!valid || nowUs - lastReadUs > 1000000) {
+    lastReadUs = nowUs;
+    valid = boardRtcRead(&t) && boardTimeFieldsOk(t);
+  }
+  if (!valid)
+    return;
+  meets_time_prefill(core, t.month, t.day, t.hour, t.minute);
+
+  // The game resets the SoC clock itself while it starts (to 00:00, then to the time it has saved) and a saved game ignores what the first pass
+  // wrote: every 5 s the clock is compared with the board time and set again when it is more than 3 s off. Only the time of day: the date is the game's own.
+  static uint64_t lastDriftUs = 0;
+  if (nowUs - lastDriftUs < 5000000)
+    return;
+  lastDriftUs = nowUs;
+  const int boardSecs = (int)((t.hour * 3600u + t.minute * 60u + t.second + (nowUs - lastReadUs) / 1000000) % 86400);
+  int diff = boardSecs - (int)core->rtc_sec;
+  diff = ((diff % 86400) + 86400 + 43200) % 86400 - 43200;
+  if (diff > 3 || diff < -3) {
+    core->rtc_sec = (uint32_t)boardSecs;
+    core->rtc_ms = 0;
+    Serial.printf("[meets] clock was %d s off: set to the board time %02d:%02d:%02d\n", diff, boardSecs / 3600, boardSecs / 60 % 60, boardSecs % 60);
+  }
+}
+static bool boardTimePending = true;  // applied in the first loop pass: the game's settings (follow switch) are loaded after meetsStart()
+
 void meetsStart() {
   // The CPU state is touched on every instruction: keep it out of PSRAM.
   core = (MeetsCore *)heap_caps_calloc(1, sizeof(MeetsCore), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -114,12 +185,11 @@ void meetsStart() {
   core->idle_passes = 1;
   core->on_flush = onFlush;
   core->on_tone = onTone;
-  meets_reset(core);
-  if (!core->fw_supported) {  // another firmware build: the shortcuts are off, and nothing will display right
-    Serial.println("[meets] this Meets firmware build is not one of the known versions (see core/meets_fw.c): hold C for the menu to pick another game");
-    displayMessage("This Meets firmware version", "is not known to the emulator.");
-    delay(4000);
-  }
+  const uint32_t scanStartMs = millis();
+  meets_reset(core);  // finds the hooks in this build's code (meets_fw.c): no list of known builds
+  const MeetsFw *f = core->fw;
+  Serial.printf("[meets] code search %lu ms: idle gates %d/3, time screen %s\n", (unsigned long)(millis() - scanStartMs),
+                !!f->gate_main + !!f->gate_wait + !!f->gate_tick, f->time_sig[0] ? "found" : "NOT found");
 
   Lcd *lcd = &E->lcd;
   lcd->sleep_out = true;
@@ -132,18 +202,38 @@ void meetsStart() {
                 core->hle ? "on" : "off", core->native_found ? "on" : "off (another firmware build)");
 }
 
-bool meetsPersistStep() {
+// The On rewrites its clock record (two pages at 7FE000) every time it wakes, once a minute, and marks ~90 pages written with the
+// same bytes as before. Pages whose bytes did not change are not written at all, and the background save writes the same page at most
+// every PAGE_REWRITE_MS: a flash sector erased every minute would wear out within months. Saves the owner asks for write everything.
+constexpr uint32_t PAGE_REWRITE_MS = 15 * 60 * 1000;
+static uint32_t pageSavedMs[MEETS_NGRAN * 16];
+
+static bool persistStep(bool background) {
   if (!romIsOpen())
     return false;
+  const uint32_t ms = millis();
   for (int g = 0; g < MEETS_NGRAN; g++) {
     if (!core->rom[g] || !core->rom_dirty[g])
       continue;
-    const int page = __builtin_ctz(core->rom_dirty[g]);
-    romWritePage(((size_t)g << MEETS_GRAN_SHIFT) + (size_t)page * 4096, core->rom[g] + (size_t)page * 4096);
-    core->rom_dirty[g] &= (uint16_t)~(1u << page);
-    return true;
+    for (uint16_t bits = core->rom_dirty[g]; bits; bits &= (uint16_t)(bits - 1)) {
+      const int page = __builtin_ctz(bits), index = g * 16 + page;
+      if (background && pageSavedMs[index] && ms - pageSavedMs[index] < PAGE_REWRITE_MS)
+        continue;  // written recently: later
+      const size_t offset = ((size_t)g << MEETS_GRAN_SHIFT) + (size_t)page * 4096;
+      const uint8_t *data = core->rom[g] + (size_t)page * 4096;
+      if (!romPageMatches(offset, data)) {
+        romWritePage(offset, data);
+        pageSavedMs[index] = ms | 1;
+      }
+      core->rom_dirty[g] &= (uint16_t)~(1u << page);
+      return true;
+    }
   }
   return false;
+}
+
+bool meetsPersistStep() {
+  return persistStep(false);
 }
 
 // ---- main loop ----------------------------------------------------------------------------------------------------------------
@@ -185,19 +275,25 @@ constexpr int IRQ_FINISH_STEPS = 3000;
 static void runDueTicks(uint64_t *nextTickUs) {
   static float usPerInstruction = 0.6f;
   static uint32_t keyHeldUntil[3] = {0, 0, 0};
+  static uint8_t keysBefore = 0;
   const uint64_t sliceEnd = esp_timer_get_time() + SLICE_US;
   uint64_t t;
   while ((t = esp_timer_get_time()) >= *nextTickUs && t < sliceEnd) {
+    // A press lasts at least KEY_HOLD_TICKS from when it started; a longer one ends when the key is let go. (It used to run on for
+    // KEY_HOLD_TICKS after the release: fast tapping left the key up for ~20 ms between taps, under the ~50 ms the firmware needs to see
+    // a release, so Surfing counted almost none of them.)
     const uint8_t keys = buttonsForGame();
     for (int i = 0; i < 3; i++) {
-      if (keys & (1 << i))
+      if ((keys & (1 << i)) && !(keysBefore & (1 << i)))
         keyHeldUntil[i] = (uint32_t)core->tick_n + KEY_HOLD_TICKS;
     }
+    keysBefore = keys;
     uint8_t pins = 0;
     for (int i = 0; i < 3; i++) {
-      if ((uint32_t)core->tick_n < keyHeldUntil[i])
+      if ((keys & (1 << i)) || (uint32_t)core->tick_n < keyHeldUntil[i])
         pins |= (uint8_t)(0x20 << i);
     }
+    pins |= core->time_keys;  // the time-setting screen's virtual B presses (meets_time_prefill)
     core->keys = pins;
 
     const uint64_t r0 = esp_timer_get_time();
@@ -240,7 +336,7 @@ static void saveWhenQuiet(uint32_t ms) {
     dirtySum = sum;
     dirtyAt = ms;
   } else if (sum && ms - dirtyAt > SAVE_QUIET_MS) {
-    meetsPersistStep();
+    persistStep(true);
   }
 }
 
@@ -250,11 +346,12 @@ static void printStats(uint32_t ms) {
     return;
   Serial.printf(
       "[meets] %.0f ticks/s, %.2f Minstr/s, cpu %.0f%%, run %.2f us/instr (%.0f us/tick), pc=%08x cpsr=%08x tick var "
-      "%u\n",
+      "%u, PSRAM free %u, lost flash writes %u, %u MHz\n",
       stats.ticks / 5.0, stats.instructions / 5e6, 100.0 * stats.wallUs / 5e6,
       stats.instructions ? (double)stats.runUs / stats.instructions : 0.0,
       stats.runs ? (double)stats.runUs / stats.runs : 0.0, (unsigned)core->r[15], (unsigned)core->cpsr,
-      (unsigned)meets_rd32(core, TICK_COUNTER_ADDRESS));
+      (unsigned)meets_rd32(core, TICK_COUNTER_ADDRESS), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+      (unsigned)core->oom_n, (unsigned)getCpuFrequencyMhz());
   static uint32_t lostSeen = 0;
   Serial.printf("[meets] ticks out of instructions %u, lost ticks +%u, owed %u", (unsigned)stats.fullTicks,
                 (unsigned)(core->lost_ticks[0] + core->lost_ticks[1] - lostSeen), (unsigned)core->debt);
@@ -301,6 +398,13 @@ void meetsLoop() {
     nextTickUs = now;
   const uint64_t emulationStart = now;
   runDueTicks(&nextTickUs);
+  static bool scanReported = false;
+  if (!scanReported && core->fw->sram_scanned) {  // the second search (SRAM) runs once the firmware has copied its routines there
+    scanReported = true;
+    const MeetsFw *f = core->fw;
+    Serial.printf("[meets] renderer %s, flash writes %s%s\n", f->fill_g ? "found" : "NOT found", f->flash_write ? "found" : "NOT found",
+                  core->fw_supported ? "" : ": this build runs without some shortcuts (slower)");
+  }
   E->emu_secs = wallSeconds();  // the audio task follows this clock: wall time
   now = esp_timer_get_time();
   stats.wallUs += now - emulationStart;
@@ -316,15 +420,37 @@ void meetsLoop() {
   }
   if (menuCheckHold())
     resyncWanted = true;
+  if (boardTimeResyncTake() || boardTimePending) {
+    boardTimePending = false;
+    applyBoardTime();
+  }
+  timePrefill(now);
   if (now - lastRenderUs > 33000) {
     lastRenderUs = now;
+    // Asleep, the toy's screen is off; a key or its alarm wakes it. The alarm wakes it every few minutes to look after the Tamagotchi with
+    // its screen dark (the panel lit up each time): a wake-up nobody asked for (no key, no sound) stays dark (displayUpdateWakePolicy).
+    const bool awake = !core->powered_off;
+    E->stay_awake = false;  // the "always on" setting does not apply: the toy has no screen of its own to keep on
+    if (E->lcd.disp_on != awake) {
+      E->lcd.disp_on = awake;
+      Serial.printf("[meets] %s (wake-ups so far %u)\n", awake ? "awake" : "asleep: screen off until a key or its alarm",
+                    (unsigned)core->wakes);
+      powerTestNote(awake ? "meets awake" : "meets asleep");
+      if (awake) {
+        holdPicture = true;
+        holdSinceMs = millis();
+      }
+    }
+    displayUpdateWakePolicy();
     renderLcd(false);
   }
   const uint32_t ms = millis();
   saveWhenQuiet(ms);
   printStats(ms);
-  if (nextTickUs > esp_timer_get_time() + 2000)
-    delay(1);  // ahead of the clock: let the other tasks (and the CPU) rest
+  // Ahead of the clock: rest. The ticks are 1 ms apart, so an awake toy is rarely 2 ms ahead; a sleeping one (cheap ticks, nothing to draw)
+  // rests on every pass, at 80 MHz and on battery in light sleep, and the ticks it missed are run on waking. Called on every pass all the
+  // same: the clock must go back to 240 MHz the moment the toy wakes.
+  powerIdleStep(core->powered_off, core->powered_off || nextTickUs > esp_timer_get_time() + 2000);
 }
 
 // ---- serial commands that only make sense for the Meets ----------------------------------------------------------------
@@ -388,6 +514,17 @@ bool meetsConsole(int command) {
       }
       return true;
     }
+    case 'D':  // registers, then SRAM F8001000-F8003000 (where the firmware copies its flash and SPI routines) as "[sram] addr hex"
+      for (int i = 0; i < 16; i++)
+        Serial.printf("r%d=%08x%s", i, (unsigned)core->r[i], i == 15 ? "\n" : " ");
+      Serial.printf("cpsr=%08x\n", (unsigned)core->cpsr);
+      for (uint32_t o = 0x1000; o < 0x3000; o += 32) {
+        Serial.printf("[sram] %08x ", (unsigned)(0xF8000000u + o));
+        for (int i = 0; i < 32; i++)
+          Serial.printf("%02x", core->sram[o + i]);
+        Serial.println();
+      }
+      return true;
     case 'G':  // dump the last 256 KB of the flash image (the save area): "[dump]#" then 4 x 64 KB raw
       Serial.print("[dump]#");
       for (int g = 124; g < 128; g++) {

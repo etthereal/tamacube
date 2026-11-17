@@ -1,0 +1,190 @@
+#include "boardtime.h"
+
+#include "app.h"
+#include "buttons.h"
+#include "display.h"
+#include "game.h"
+#include "ui.h"
+
+constexpr uint16_t COLOUR_KEY = uiRgb(150, 230, 160);
+constexpr uint16_t COLOUR_BOX = uiRgb(60, 56, 110);
+constexpr uint16_t COLOUR_ACTIVE = uiRgb(255, 80, 200);
+constexpr uint32_t SERIAL_KEY_MS = 150, REPEAT_DELAY_MS = 450, REPEAT_EVERY_MS = 90, SKIP_HOLD_MS = 1500;
+
+static const char *const MONTHS[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+
+static volatile bool resyncRequested = false;
+void boardTimeResyncRequest() {
+  resyncRequested = true;
+}
+bool boardTimeResyncTake() {
+  const bool was = resyncRequested;
+  resyncRequested = false;
+  return was;
+}
+
+bool boardTimeFollowed() {
+  return gameSettings.followTime && boardRtcValid();
+}
+
+void boardTimeText(char *out, size_t size) {
+  BoardTime t;
+  if (!boardRtcValid() || !boardRtcRead(&t)) {
+    snprintf(out, size, "Not set");
+    return;
+  }
+  snprintf(out, size, "%02d:%02d  %d %s", t.hour, t.minute, t.day, MONTHS[(t.month - 1) % 12]);
+}
+
+// The firmware's own build date is a good first guess for a clock that was never set.
+static BoardTime buildTime() {
+  BoardTime t = {2026, 1, 1, 12, 0, 0};
+  char month[4] = {0};
+  int day = 1, year = 2026, h = 12, m = 0, s = 0;
+  if (sscanf(__DATE__, "%3s %d %d", month, &day, &year) == 3) {
+    for (int i = 0; i < 12; i++)
+      if (!strncmp(month, MONTHS[i], 3))
+        t.month = (uint8_t)(i + 1);
+    t.day = (uint8_t)day;
+    t.year = (uint16_t)year;
+  }
+  if (sscanf(__TIME__, "%d:%d:%d", &h, &m, &s) == 3) {
+    t.hour = (uint8_t)h;
+    t.minute = (uint8_t)m;
+  }
+  return t;
+}
+
+enum Field { F_YEAR, F_MONTH, F_DAY, F_HOUR, F_MINUTE, F_COUNT };
+
+static void adjust(BoardTime &t, int field, int delta) {
+  switch (field) {
+    case F_YEAR: t.year = (uint16_t)constrain((int)t.year + delta, 2024, 2099); break;
+    case F_MONTH: t.month = (uint8_t)(((int)t.month - 1 + delta + 12) % 12 + 1); break;
+    case F_DAY: t.day = (uint8_t)(((int)t.day - 1 + delta + 31) % 31 + 1); break;
+    case F_HOUR: t.hour = (uint8_t)(((int)t.hour + delta + 24) % 24); break;
+    case F_MINUTE: t.minute = (uint8_t)(((int)t.minute + delta + 60) % 60); break;
+  }
+  const int last = boardTimeDaysInMonth(t.year, t.month);
+  if (t.day > last)
+    t.day = (uint8_t)last;
+}
+
+static void drawBox(int x, int top, int w, const char *text, bool active) {
+  uiFillRound(x, top, w, 56, 14, active ? COLOUR_ACTIVE : COLOUR_BOX, 16);
+  uiTextCentered(UI_FONT_HEAD, x + w / 2, top + 40, text, UI_WHITE);
+}
+
+static void drawTimeScreen(uint16_t *canvas, const BoardTime &t, int field, bool allowSkip) {
+  uiSetTarget(canvas);
+  memset(canvas, 0, (size_t)UI_W * UI_H * 2);
+  uiTextCentered(UI_FONT_HEAD, 240, 96, "Set the time", UI_WHITE);
+  uiTextCentered(UI_FONT_BODY, 240, 140, "The games follow this clock.", UI_DIM);
+  char text[8];
+  constexpr int YEAR_W = 104, PAIR_W = 68, GAP = 22, ROW1 = 176, ROW2 = 262;
+  int x = (480 - (YEAR_W + 2 * PAIR_W + 2 * GAP)) / 2;
+  snprintf(text, sizeof text, "%04d", t.year);
+  drawBox(x, ROW1, YEAR_W, text, field == F_YEAR);
+  x += YEAR_W + GAP;
+  snprintf(text, sizeof text, "%02d", t.month);
+  drawBox(x, ROW1, PAIR_W, text, field == F_MONTH);
+  x += PAIR_W + GAP;
+  snprintf(text, sizeof text, "%02d", t.day);
+  drawBox(x, ROW1, PAIR_W, text, field == F_DAY);
+  x = (480 - (2 * PAIR_W + GAP)) / 2;
+  snprintf(text, sizeof text, "%02d", t.hour);
+  drawBox(x, ROW2, PAIR_W, text, field == F_HOUR);
+  uiTextCentered(UI_FONT_HEAD, x + PAIR_W + GAP / 2, ROW2 + 38, ":", UI_WHITE);
+  snprintf(text, sizeof text, "%02d", t.minute);
+  drawBox(x + PAIR_W + GAP, ROW2, PAIR_W, text, field == F_MINUTE);
+  static const char *const NAMES[F_COUNT] = {"year", "month", "day", "hour", "minute"};
+  char help[48];
+  snprintf(help, sizeof help, "A   %s up", NAMES[field]);
+  uiTextCentered(UI_FONT_BODY, 240, 356, help, COLOUR_KEY);
+  snprintf(help, sizeof help, "C   %s down", NAMES[field]);
+  uiTextCentered(UI_FONT_BODY, 240, 392, help, COLOUR_KEY);
+  uiTextCentered(UI_FONT_BODY, 240, 428, field == F_MINUTE ? "B   save" : "B   next", COLOUR_KEY);
+  if (allowSkip)
+    uiTextCentered(UI_FONT_SMALL, 240, 456, "hold B to skip for now", UI_DIM);
+  uiPush(canvas, 0, UI_H);
+}
+
+bool timeSetRun(uint16_t *given, bool allowSkip) {
+  uint16_t *canvas = given ? given : uiCanvasAlloc();
+  if (!canvas)
+    return false;
+  BoardTime t = buildTime();
+  BoardTime current;
+  if (boardRtcValid() && boardRtcRead(&current) && boardTimeFieldsOk(current))
+    t = current;
+  int field = F_YEAR;
+  bool saved = false;
+  drawTimeScreen(canvas, t, field, allowSkip);
+  uint8_t previous = buttonsNow();
+  uint32_t heldSince = 0, lastRepeat = 0, bHeldSince = 0;
+  for (;;) {
+    while (Serial.available()) {  // serial test input: a / b / c press that key, U sends the screen
+      const int ch = Serial.read();
+      if (ch == 'a' || ch == 'b' || ch == 'c')
+        buttonsInject(ch == 'a' ? KEY_A : ch == 'b' ? KEY_B : KEY_C, SERIAL_KEY_MS);
+      if (ch == 'U')
+        uiDumpCanvas(canvas);
+    }
+    const uint8_t keys = buttonsNow(), pressed = keys & (uint8_t)~previous;
+    previous = keys;
+    const uint32_t now = millis();
+    bool redraw = false;
+    int delta = 0;
+    if (pressed & (KEY_A | KEY_C)) {
+      delta = (pressed & KEY_A) ? 1 : -1;
+      heldSince = now;
+      lastRepeat = now;
+    } else if ((keys & (KEY_A | KEY_C)) && heldSince && now - heldSince > REPEAT_DELAY_MS && now - lastRepeat > REPEAT_EVERY_MS) {
+      delta = (keys & KEY_A) ? 1 : -1;
+      lastRepeat = now;
+    }
+    if (!(keys & (KEY_A | KEY_C)))
+      heldSince = 0;
+    if (delta) {
+      adjust(t, field, delta);
+      redraw = true;
+    }
+    if (pressed & KEY_B)
+      bHeldSince = now;
+    if (!(keys & KEY_B)) {
+      if (bHeldSince && now - bHeldSince < SKIP_HOLD_MS) {  // a short press of B
+        if (field == F_MINUTE) {
+          t.second = 0;
+          saved = boardRtcWrite(t);
+          Serial.printf("[time] set to %04d-%02d-%02d %02d:%02d (%s)\n", t.year, t.month, t.day, t.hour, t.minute,
+                        saved ? "ok" : "the clock did not take it");
+          break;
+        }
+        field++;
+        redraw = true;
+      }
+      bHeldSince = 0;
+    } else if (allowSkip && bHeldSince && now - bHeldSince >= SKIP_HOLD_MS) {
+      Serial.println("[time] skipped");
+      break;
+    }
+    if (redraw)
+      drawTimeScreen(canvas, t, field, allowSkip);
+    delay(10);
+  }
+  if (!given)
+    uiCanvasFree(canvas);
+  gfx->fillScreen(RGB565_BLACK);
+  buttonsClear();
+  return saved;
+}
+
+void boardTimeBootPrompt() {
+  if (!boardRtcPresent() || boardRtcValid())
+    return;
+  if (prefs.getBool("rtcskip", false))
+    return;
+  Serial.println("[time] the clock is not set");
+  if (!timeSetRun(nullptr, true))
+    prefs.putBool("rtcskip", true);  // skipped: do not ask again at every boot (the menu has the entry)
+}

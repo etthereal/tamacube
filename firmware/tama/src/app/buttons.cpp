@@ -11,7 +11,11 @@ static uint32_t lastActivityMs = 0;
 static bool keysSwapped = true;  // see buttons.h
 
 void buttonsReloadRotation() {
+#ifdef TAMA_BOARD_DEVKIT
+  keysSwapped = false;  // the test unit's keys are wired in order, left to right
+#else
   keysSwapped = !boardRotationFlipped();
+#endif
 }
 
 uint8_t buttonsRead() {

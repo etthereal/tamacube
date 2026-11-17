@@ -1,10 +1,12 @@
 #include "bezel.h"
 
+#include "bezel_friends.h"
 #include "display.h"
 
 const char *const BEZEL_NAMES[BEZEL_COUNT] = {"None",     "Shell",    "Candy",      "Hearts",     "Clouds",
                                               "Stars",    "Bubbles",  "Strawberry", "Paws",       "Egg Pink",
-                                              "Egg Mint", "Egg Lime", "Egg Blue",   "Egg Purple", "Egg Yellow"};
+                                              "Egg Mint", "Egg Lime", "Egg Blue",   "Egg Purple", "Egg Yellow",
+                                              "Friends"};
 // Dimmer than the handheld's picture so the frame does not compete with the game.
 const uint8_t BEZEL_LEVELS[BEZEL_LEVEL_COUNT] = {60, 80, 100};
 
@@ -346,6 +348,21 @@ static uint16_t eggPixel(int palette, const Cell &c) {
   return rgb565(r, g, b);
 }
 
+// ---- friends: the frame is a picture (the sparkly shell with the little characters), stored as four strips ------------
+
+static uint16_t friendsPixel(int x, int y) {
+  constexpr int R = LCD_Y0;  // frame thickness
+  if (y < R)
+    return FRIENDS_TOP[y * LCD_WIDTH + x];
+  if (y >= LCD_HEIGHT - R)
+    return FRIENDS_BOTTOM[(y - (LCD_HEIGHT - R)) * LCD_WIDTH + x];
+  if (x < R)
+    return FRIENDS_LEFT[(y - R) * R + x];
+  if (x >= LCD_WIDTH - R)
+    return FRIENDS_RIGHT[(y - R) * R + (x - (LCD_WIDTH - R))];
+  return 0;
+}
+
 // ---- public -----------------------------------------------------------------------------------------------------------
 
 constexpr int PANEL_CORNER_RADIUS = 40;  // the panel's own rounded corners stay black
@@ -380,6 +397,8 @@ uint16_t bezelPixel(int theme, int x, int y) {
     case 13:
     case 14:
       return eggPixel(theme - 9, c);
+    case 15:
+      return friendsPixel(x, y);
     default:
       return 0;
   }

@@ -5,6 +5,9 @@
     python tools/build.py smart      only the Tamagotchi Smart app
     python tools/build.py pix        only the Tamagotchi Pix app (copies its core from tools/pix/pc_core first)
     python tools/build.py --setup    also install the ESP32 core and the display library if they are missing
+    python tools/build.py tama --board devkit
+                                     the breadboard test unit (ESP32-S3 dev board + 1.8" ST7735, see board_pins.h); its files go to
+                                     prebuilt/devkit/ and the release in prebuilt/ and web/ is left alone
 
 Each image is checked against the size of its slot in the partition table (arduino-cli does not know the slots of a custom table).
 
@@ -23,6 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIRMWARE = os.path.join(ROOT, "firmware")
 BUILD = os.path.join(ROOT, "build")
 PREBUILT = os.path.join(ROOT, "prebuilt")
+WEB_FIRMWARE = os.path.join(ROOT, "web", "firmware")
 
 ESP32_CORE = "esp32:esp32@3.3.12"
 ESP32_INDEX = "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
@@ -120,25 +124,49 @@ def sync_pix_core():
         len(sources), ", ".join(f for f in sources if f.endswith(".c") and f not in PIX_CORE_INCLUDED_ONLY)))
 
 
-def build(app):
+def build(app, board="waveshare"):
     sketch = os.path.join(FIRMWARE, app)
-    out = os.path.join(BUILD, app)
+    out = os.path.join(BUILD, app if board == "waveshare" else "%s-%s" % (app, board))
+    flags = FLAGS + (" -DTAMA_BOARD_DEVKIT" if board == "devkit" else "")
     extra = []
     if os.path.exists(os.path.join(sketch, "hot.ld")):  # code placed in internal instruction RAM (smart: the translated firmware; pix: the ARM interpreter)
         extra = ["--build-property", "compiler.c.elf.extra_flags=-Wl,-T,%s" % os.path.join(sketch, "hot.ld").replace("\\", "/")]
     start = time.time()
     cli("compile", "--fqbn", FQBN, "--libraries", os.path.join(FIRMWARE, "libraries"), "--build-path", out,
-        "--build-property", "build.extra_flags=" + FLAGS, "--build-property", "compiler.optimization_flags=-Os", *extra, sketch)
+        "--build-property", "build.extra_flags=" + flags, "--build-property", "compiler.optimization_flags=-Os", *extra, sketch)
     print("built %s in %.0f s" % (app, time.time() - start))
     return out
+
+
+def publish_web(manifest):
+    """Copies the release the web page offers into web/firmware/. The Smart app stays out: it contains code generated from a Smart dump."""
+    os.makedirs(WEB_FIRMWARE, exist_ok=True)
+    public = dict(manifest, files={k: v for k, v in manifest["files"].items() if k != "smart.bin"})
+    for name in public["files"]:
+        shutil.copy(os.path.join(PREBUILT, name), os.path.join(WEB_FIRMWARE, name))
+    public["offsets"] = {k: v for k, v in manifest["offsets"].items() if k != "smart"}
+    with open(os.path.join(WEB_FIRMWARE, "manifest.json"), "w") as f:
+        json.dump(public, f, indent=2)
+    print("web/firmware/ holds release", public["version"])
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("app", nargs="?", default="all", choices=["all", *APPS])
     ap.add_argument("--setup", action="store_true")
+    ap.add_argument("--board", default="waveshare", choices=["waveshare", "devkit"])
     ap.add_argument("--sync-pix-core", action="store_true", help="only copy the Pix core into firmware/pix, build nothing")
     args = ap.parse_args()
+    if args.board == "devkit":
+        if args.app != "tama":
+            sys.exit("--board devkit builds only the Tamagotchi app: python tools/build.py tama --board devkit")
+        out = build("tama", "devkit")
+        dest = os.path.join(PREBUILT, "devkit")
+        os.makedirs(dest, exist_ok=True)
+        for src, name in (("tama.ino.bin", "tama.bin"), ("tama.ino.bootloader.bin", "bootloader.bin"), ("tama.ino.partitions.bin", "partitions.bin")):
+            shutil.copy(os.path.join(out, src), os.path.join(dest, name))
+        print("prebuilt/devkit/ holds the test unit's firmware (flash: bootloader 0x0, partitions 0x8000, tama 0x10000)")
+        return
 
     first = open(os.path.join(FIRMWARE, APPS[0], "partitions.csv")).read()
     for other in APPS[1:]:
@@ -181,6 +209,8 @@ def main():
     with open(manifest_path, "w") as f:
         json.dump(manifest, f, indent=2)
     print("prebuilt/ is up to date:", ", ".join(sorted(files)))
+    if os.path.isdir(os.path.join(ROOT, "web")):  # the web manager's copy, where the project has the page
+        publish_web(manifest)
 
 
 if __name__ == "__main__":

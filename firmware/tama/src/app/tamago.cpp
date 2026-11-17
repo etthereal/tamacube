@@ -1,0 +1,1217 @@
+#include "tamago.h"
+
+#include <SD.h>
+#include <esp_heap_caps.h>
+#include <math.h>
+
+#include "../tamago/tamago_core.h"
+#include "app.h"
+#include "audio.h"
+#include "battery_meter.h"
+#include "buttons.h"
+#include "core_exports.h"
+#include "display.h"
+#include "game.h"
+#include "layout.h"
+#include "menus.h"
+#include "romcard.h"
+#include "ui.h"
+
+constexpr uint32_t KEY_HOLD_MS = 120;         // a tap is held at least this long: the toy wakes on the key and then reads it
+constexpr uint64_t RUN_MAX_US = 100000;       // never run more than this much toy time in one pass (after a menu the clock restarts)
+constexpr uint32_t SAVE_EVERY_MS = 60000;
+constexpr uint32_t FIGURE_WINDOW = 8192;      // the figure is read through a window of this size: the game fetches a few bytes at a time
+constexpr int FIGURE_CD_PINS = 1;             // the two "cart detect" pins of a normal figure (see docs/notes/tamago.md)
+constexpr uint32_t ROM_BYTES_TAMAGO = TG_ROM_SIZE;   // 640 KB
+constexpr uint32_t ROM_BYTES_FRIENDS = 0xC0000;      // 768 KB
+constexpr int PICTURE_TOP = (LCD_PX - TAMAGO_H * 8) / 2;  // the 48 x 31 picture is drawn 8x, centred in the square
+
+static TamaGo *core = nullptr;
+static uint8_t *windowCopy = nullptr;  // internal RAM for the bank window (see tamagoStart)
+static uint8_t *romImage = nullptr;
+static uint32_t romBytes = ROM_BYTES_TAMAGO;
+static TgModel romModel = TG_MODEL_TAMAGO;
+static uint64_t soundStartUs = 0;
+static bool resyncWanted = true;
+static bool testMode = false;            // the factory test is running: the game's own state waits in its .sav
+static uint32_t forcedKeysUntil = 0;     // keys held for the toy regardless of the buttons (A+B+C at the test mode's power-on)
+static uint8_t forcedKeys = 0;
+
+// ---- colours: a pale green LCD ----------------------------------------------------------------------------------------------------
+
+static uint16_t rgb(int r, int g, int b) {
+  return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+uint16_t tamagoColour(int shade) {
+  static const uint16_t PALETTE[4] = {rgb(206, 218, 176), rgb(148, 164, 128), rgb(84, 100, 82), rgb(26, 32, 28)};
+  return PALETTE[shade & 3];
+}
+
+// ---- the ten icons: five above the picture, five below ------------------------------------------------------------------------------
+// On the toy they are printed on the LCD glass (the ROM only switches them on and off), so the art is not in the ROM. Which icon does what was
+// found by selecting each one and looking at the screen it opens (docs/notes/tamago.md, friends.md).
+// The Tama-Go and the Friends have a set each: the 20 x 20 icon art of the Paramix Tama-Go / Friends emulator (Paramix-Studio/t7/src/app/icons.h,
+// icons_friends.h), put in the middle of a 24 x 24 square and drawn 2x.
+static const char *const GO_ICON_ART[TAMAGO_ICONS][24] = {
+    {  // 0 status: a gauge dial
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........########........",
+        "......##........##......",
+        ".....#............#.....",
+        "....#...#......#...#....",
+        "....#....#....#....#....",
+        "...#..#..........#..#...",
+        "...#...#.#......#...#...",
+        "...#.....#..........#...",
+        "...#.#....#.......#.#...",
+        "...#..#...#......#..#...",
+        "....#......##......#....",
+        "....#.....#..#.....#....",
+        ".....#...#....#...#.....",
+        "......#..#....#..#......",
+        "......#..######..#......",
+        ".......###....###.......",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 1 meal: a chef
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........##.##.##........",
+        ".......#..#..#..#.......",
+        ".......#........#.......",
+        "........##......#.......",
+        ".........#....##........",
+        ".........#....#.........",
+        ".........######.........",
+        "........#......#........",
+        ".......#..#..#..#.......",
+        "......#...#..#...#......",
+        "......#...#..#...#......",
+        "......#..........#......",
+        "......#..#....#..#......",
+        ".......#..####..#.......",
+        "........#......#........",
+        ".........######.........",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 2 toilet
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "...............###......",
+        "..............##..#.....",
+        "..............#...#.....",
+        ".............##...#.....",
+        ".............#...##.....",
+        ".......#######...#......",
+        "......##......#..#......",
+        ".....##..###...##.......",
+        ".....#..#..#....#.......",
+        ".....###..#....##.......",
+        ".....#.#.#....#.#.......",
+        ".....#..######..#.......",
+        "......#........#........",
+        ".......#......#.........",
+        "......#........#........",
+        ".....############.......",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 3 play: a door with a knob
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        ".........######.........",
+        "........##....##........",
+        ".......##......##.......",
+        ".......#..####..#.......",
+        ".......#.##..##.#.......",
+        ".......#.#....#.#.......",
+        ".......#.#....#.#.......",
+        "......####....#.#.......",
+        "......####....#.#.......",
+        "......####....#.#.......",
+        ".......#.#....#.#.......",
+        ".......#.#....#.#.......",
+        ".......#.#....#.#.......",
+        ".......#..####..#.......",
+        ".......#........#.......",
+        "........########........",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 4 discipline: a figure with sparkles
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        ".....#...##...##........",
+        "......#.####.####.......",
+        "....#...#########.......",
+        ".....#.#.........#......",
+        ".......#.........#......",
+        "....##.#.........#......",
+        ".......#.........#......",
+        "........#.......#.......",
+        ".........#.....#........",
+        ".........#......#.......",
+        "........#........#......",
+        "........#...#...##......",
+        ".......#...#....#.......",
+        ".......#...#....#.......",
+        "......############......",
+        "......############......",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 5 call: a face with a speech bubble
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "...............####.....",
+        ".............##....##...",
+        ".............#......#...",
+        ".............#......#...",
+        ".............#.....##...",
+        "..............#.###.....",
+        "..............##........",
+        "........#####...........",
+        ".......#.....#..........",
+        "......#.......#.........",
+        ".....#...#.#...#........",
+        ".....#...#.#...#........",
+        ".....#.........#........",
+        ".....#..#...#..#........",
+        "......#..###..#.........",
+        ".......#.....#..........",
+        "........#####...........",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 6 medicine: a bag with a cross
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "..........####..........",
+        ".........#....#.........",
+        "........#......#........",
+        "........#......#........",
+        ".......##########.......",
+        "......#..........#......",
+        ".....#.....##.....#.....",
+        ".....#.....##.....#.....",
+        ".....#.....##.....#.....",
+        ".....#..########..#.....",
+        ".....#..########..#.....",
+        ".....#.....##.....#.....",
+        ".....#.....##.....#.....",
+        ".....#.....##.....#.....",
+        ".....#............#.....",
+        "......############......",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 7 heart sending waves
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "..................#.....",
+        "...................#....",
+        ".................#..#...",
+        "..................#..#..",
+        "................#..#....",
+        ".................#......",
+        "........##....##........",
+        ".......####..####.......",
+        "......############......",
+        "......############......",
+        "......############......",
+        "......############......",
+        ".......##########.......",
+        "........########........",
+        ".........######.........",
+        "..........####..........",
+        "...........##...........",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 8 notebook: an open book
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        ".....###........###.....",
+        "....#...##....##...#....",
+        "....#.....#..#.....#....",
+        "....#......##......#....",
+        "....#.##........##.#....",
+        "....#...##....##...#....",
+        "....#..............#....",
+        "....#.##........##.#....",
+        "....#...##.....#...#....",
+        "....#..............#....",
+        "....#.##........##.#....",
+        "....#.........##...#....",
+        "....#..............#....",
+        "....#.###......###.#....",
+        ".....#...##..##...#.....",
+        "...........##...........",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 9 friends: a face linked to another
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........###.............",
+        "......##...##...........",
+        "......#.....#...........",
+        ".....#..#.#..#..........",
+        ".....#.......#..........",
+        ".....#.#...#.#.###......",
+        ".....#..###...#...##....",
+        "......#............#....",
+        "......##...#..#.....#...",
+        "........###.#.#####.#...",
+        "............#..#.#..#...",
+        ".............#.....#....",
+        ".............##...##....",
+        "...............###......",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+    },
+};
+static const char *const FRIENDS_ICON_ART[TAMAGO_ICONS][24] = {
+    {  // 0 status: a scale
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        ".........######.........",
+        "......###......###......",
+        ".....#............#.....",
+        ".....#.#..#..#..#.#.....",
+        ".....#..#......#..#.....",
+        ".....#............#.....",
+        ".....#.....##.....#.....",
+        "......#...####...#......",
+        "......#..######..#......",
+        ".......##########.......",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 1 meal: fork and spoon
+        "........................",
+        "........................",
+        "........................",
+        ".....#.#.#.....###......",
+        "....#.#.#.#...#...#.....",
+        "....#.#.#.#..#.....#....",
+        "....#.#.#.#..#.....#....",
+        "....#.....#..#.....#....",
+        "....#.....#..#.....#....",
+        ".....#...#....#...#.....",
+        "......#.#......#.#......",
+        "......#.#......#.#......",
+        ".....#...#....#...#.....",
+        ".....#...#....#...#.....",
+        ".....#...#....#...#.....",
+        ".....#...#....#...#.....",
+        ".....#...#....#...#.....",
+        ".....#...#....#...#.....",
+        ".....#...#....#...#.....",
+        "......###......###......",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 2 toilet
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "...............###......",
+        "..............##..#.....",
+        "..............#...#.....",
+        ".............##...#.....",
+        ".............#...##.....",
+        ".......#######...#......",
+        "......##......#..#......",
+        ".....##..###...##.......",
+        ".....#..#..#....#.......",
+        ".....###..#....##.......",
+        ".....#.#.#....#.#.......",
+        ".....#..######..#.......",
+        "......#........#........",
+        ".......#......#.........",
+        "......#........#........",
+        ".....############.......",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 3 play: an open door
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "......###########.......",
+        "......###.......#.......",
+        "......#..#......#.......",
+        "......#...#.....#.......",
+        "......#....#....#.......",
+        "......#.....#...#.......",
+        "......#.....#...#.......",
+        "......#.....#...#.......",
+        "......#...#.#...#.......",
+        "......#...###...#.......",
+        "......#...#.#...#.......",
+        "......#.....#...#.......",
+        ".......#....#####.......",
+        "........#...#...........",
+        ".........#..#...........",
+        "..........#.#...........",
+        "...........##...........",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 4 heart sending waves
+        "........................",
+        "........................",
+        "..................#.....",
+        "...................#....",
+        ".................#..#...",
+        "..................#..#..",
+        "................#..#....",
+        ".................#......",
+        "......###.....###.......",
+        ".....##..#...#####......",
+        "....##.####.#######.....",
+        "....#.#############.....",
+        "....###############.....",
+        "....###############.....",
+        ".....#############......",
+        "......###########.......",
+        ".......#########........",
+        "........#######.........",
+        ".........#####..........",
+        "..........###...........",
+        "...........#............",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 5 mail: an envelope with a heart
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        ".....##############.....",
+        "....##............##....",
+        "....#.#..........#.#....",
+        "....#..#..#..#..#..#....",
+        "....#....######....#....",
+        "....#....######....#....",
+        "....#....######....#....",
+        "....#..#..####..#..#....",
+        "....#.#....##....#.#....",
+        "....##............##....",
+        ".....##############.....",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 6 collection: a treasure chest
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        ".....#..................",
+        "....###.................",
+        ".....#..##########......",
+        ".......#...#....#.#.....",
+        "......#...#....#..#.....",
+        "......#...#....#.##.....",
+        "......###########.#.....",
+        "......#...#....#..#.....",
+        "......#...#....#..#.....",
+        "......#...#....#..#.....",
+        "......#...#....#.#......",
+        "......#...#....##.......",
+        "......##########........",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 7 friends / memory: an open book
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        ".....###........###.....",
+        "....#...##....##...#....",
+        "....#.....#..#.....#....",
+        "....#......##......#....",
+        "....#.##........##.#....",
+        "....#...##....##...#....",
+        "....#..............#....",
+        "....#.##........##.#....",
+        "....#...##.....#...#....",
+        "....#..............#....",
+        "....#.##........##.#....",
+        "....#.........##...#....",
+        "....#..............#....",
+        "....#.###......###.#....",
+        ".....#...##..##...#.....",
+        "...........##...........",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 8 medicine: a bag with a cross
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "..........####..........",
+        ".........#....#.........",
+        "........#......#........",
+        "........#......#........",
+        ".......##########.......",
+        "......#..........#......",
+        ".....#.....##.....#.....",
+        ".....#.....##.....#.....",
+        ".....#.....##.....#.....",
+        ".....#..########..#.....",
+        ".....#..########..#.....",
+        ".....#.....##.....#.....",
+        ".....#.....##.....#.....",
+        ".....#.....##.....#.....",
+        ".....#............#.....",
+        "......############......",
+        "........................",
+        "........................",
+        "........................",
+    },
+    {  // 9 attention call: two faces
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "........###.............",
+        "......##...##...........",
+        "......#.....#...........",
+        ".....#..#.#..#..........",
+        ".....#.......#..........",
+        ".....#.#...#.#.###......",
+        ".....#..###...#...##....",
+        "......#............#....",
+        "......##...#..#.....#...",
+        "........###.#.#####.#...",
+        "............#..#.#..#...",
+        ".............#.....#....",
+        ".............##...##....",
+        "...............###......",
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+    },
+};
+
+void tamagoIcons(uint8_t *shades) {
+  if (core)
+    tg_icons(core, shades);
+  else
+    memset(shades, 0, TAMAGO_ICONS);
+}
+
+uint32_t tamagoIconRow(int icon, int row) {
+  static uint32_t masks[2][TAMAGO_ICONS][TAMAGO_ICON_ART];
+  static bool built = false;
+  if (!built) {
+    for (int k = 0; k < TAMAGO_ICONS; k++)
+      for (int y = 0; y < TAMAGO_ICON_ART; y++)
+        for (int x = 0; x < TAMAGO_ICON_ART; x++) {
+          if (GO_ICON_ART[k][y][x] == '#')
+            masks[0][k][y] |= 1u << (TAMAGO_ICON_ART - 1 - x);
+          if (FRIENDS_ICON_ART[k][y][x] == '#')
+            masks[1][k][y] |= 1u << (TAMAGO_ICON_ART - 1 - x);
+        }
+    built = true;
+  }
+  return masks[romModel == TG_MODEL_FRIENDS][icon][row];
+}
+
+// ---- ROM ----------------------------------------------------------------------------------------------------------------------------
+
+// 1 = Tama-Go (640 KB, reset $CC00, NMI $D26B at 3FFA), 2 = Tamagotchi Friends (768 KB, reset $CC00, NMI $D224 at FFFA), 0 = neither.
+static int romKind(File &f, size_t size) {
+  uint8_t vectors[6] = {0};
+  if (size == ROM_BYTES_TAMAGO) {
+    f.seek(0x3FFA);
+    f.read(vectors, 6);
+    return (vectors[2] == 0x00 && vectors[3] == 0xCC && vectors[0] == 0x6B && vectors[1] == 0xD2) ? 1 : 0;
+  }
+  if (size == ROM_BYTES_FRIENDS) {
+    f.seek(0xFFFA);
+    f.read(vectors, 6);
+    return (vectors[2] == 0x00 && vectors[3] == 0xCC && vectors[0] == 0x24 && vectors[1] == 0xD2) ? 2 : 0;
+  }
+  return 0;
+}
+
+bool tamagoLooksLikeRom(File &f, size_t size) {
+  return romKind(f, size) != 0;
+}
+
+bool tamagoIsFriendsRom(File &f, size_t size) {
+  return romKind(f, size) == 2;
+}
+
+bool tamagoHasFigures() {
+  return romModel == TG_MODEL_TAMAGO;
+}
+
+bool tamagoRomLoad(File &f, size_t size) {
+  romModel = romKind(f, size) == 2 ? TG_MODEL_FRIENDS : TG_MODEL_TAMAGO;
+  romBytes = (uint32_t)size;
+  if (!romImage)
+    romImage = (uint8_t *)heap_caps_malloc(TG_ROM_MAX, MALLOC_CAP_SPIRAM);
+  if (!romImage)
+    return false;
+  f.seek(0);
+  size_t done = 0;
+  while (done < size) {
+    const size_t got = f.read(romImage + done, min<size_t>(size - done, 16384));
+    if (!got)
+      return false;
+    done += got;
+    gfx->fillRect(30, 270, (int)(done * 360 / size), 12, 0xFFFF);  // progress bar
+  }
+  return true;
+}
+
+// ---- sound: the game plays a square wave by writing +A / -A to the sound register once per timer-0 interrupt ---------------------
+
+static inline double wallSeconds() {
+  return (esp_timer_get_time() - soundStartUs) / 1e6;
+}
+
+static void pushTone(double t, float hz, uint8_t on) {
+  auto *ev = &E->tone_ev[E->tone_ev_w % TONE_EV_N];
+  ev->cyc = 0;
+  ev->t = t;
+  ev->freq = hz;
+  ev->duty = 0.5f;
+  ev->on = on;
+  E->tone_ev_w++;
+}
+
+static void onSound(TamaGo *c, uint8_t value) {
+  static bool toneOn = false;
+  static float toneHz = 0;
+  if (value) {
+    const uint32_t period = 0x10000u - c->t0pre;  // CPU cycles between two interrupts: the wave flips every one
+    const float hz = period ? (float)TG_CLOCK_HZ / (2.0f * (float)period) : 0.0f;
+    if (hz < 60.0f || hz > 12000.0f)
+      return;
+    if (!toneOn || fabsf(hz - toneHz) > toneHz * 0.02f) {
+      pushTone(wallSeconds(), hz, 1);
+      toneOn = true;
+      toneHz = hz;
+    }
+  } else if (toneOn) {
+    pushTone(wallSeconds(), toneHz, 0);
+    toneOn = false;
+  }
+}
+
+// ---- figures ------------------------------------------------------------------------------------------------------------------------
+
+static char figurePath[FIGURE_PATH_MAX] = "";
+static File figureFile;
+static bool figureOpen = false;
+static uint8_t *figureWindow = nullptr;
+static uint32_t figureWindowBase = 0, figureWindowLen = 0;
+
+static const char *figureKey() {
+  static char key[16];
+  snprintf(key, sizeof key, "tgf%08x", (unsigned)game.hash);
+  return key;
+}
+
+// The core asks for bytes of the figure's ROM. They come from the file through a window.
+static void figureRead(void *, uint32_t offset, uint8_t *buffer, uint32_t count) {
+  while (count) {
+    if (!figureWindowLen || offset < figureWindowBase || offset >= figureWindowBase + figureWindowLen) {
+      if (!figureOpen || !figureWindow) {
+        memset(buffer, 0xFF, count);
+        return;
+      }
+      figureWindowBase = offset & ~(FIGURE_WINDOW - 1);
+      figureFile.seek(figureWindowBase);
+      figureWindowLen = (uint32_t)figureFile.read(figureWindow, FIGURE_WINDOW);
+      if (!figureWindowLen || offset >= figureWindowBase + figureWindowLen) {
+        figureWindowLen = 0;
+        memset(buffer, 0xFF, count);
+        return;
+      }
+    }
+    const uint32_t piece = min<uint32_t>(count, figureWindowBase + figureWindowLen - offset);
+    memcpy(buffer, figureWindow + (offset - figureWindowBase), piece);
+    buffer += piece;
+    offset += piece;
+    count -= piece;
+  }
+}
+
+static void closeFigure() {
+  if (figureOpen)
+    figureFile.close();
+  figureOpen = false;
+  figureWindowLen = 0;
+}
+
+// A figure's ROM starts "xx AA 55" (see the figure files).
+static bool looksLikeFigure(File &f) {
+  uint8_t head[3];
+  f.seek(0);
+  return f.size() >= 0x40 && f.read(head, 3) == 3 && head[1] == 0xAA && head[2] == 0x55;
+}
+
+bool tamagoInsertFigure(const char *path) {
+  if (!core)
+    return false;
+  File f = SD.open(path, FILE_READ);
+  if (!f || f.isDirectory() || !looksLikeFigure(f)) {
+    if (f)
+      f.close();
+    return false;
+  }
+  if (!figureWindow)
+    figureWindow = (uint8_t *)heap_caps_malloc(FIGURE_WINDOW, MALLOC_CAP_SPIRAM);
+  if (!figureWindow) {
+    f.close();
+    return false;
+  }
+  closeFigure();
+  figureFile = f;
+  figureOpen = true;
+  figureWindowLen = 0;
+  strlcpy(figurePath, path, sizeof figurePath);
+  prefs.putString(figureKey(), figurePath);
+  tg_insert_figure(core, figureRead, nullptr, (uint32_t)figureFile.size(), FIGURE_CD_PINS);
+  Serial.printf("[tamago] figure on the stage: %s (%u bytes)\n", path, (unsigned)figureFile.size());
+  return true;
+}
+
+void tamagoRemoveFigure() {
+  if (core)
+    tg_remove_figure(core);
+  closeFigure();
+  figurePath[0] = 0;
+  prefs.putString(figureKey(), "");
+  Serial.println("[tamago] stage is empty");
+}
+
+const char *tamagoFigurePath() {
+  return figurePath;
+}
+
+static void figureDisplayName(const char *file, char *out, size_t size) {
+  char name[48];
+  romLabelOf(file, name, sizeof name);
+  const char *p = name;
+  if (*p == '(') {  // "(03)_Tama-Go_Mametchi": the number in front is the figure's place in the set
+    const char *close = strchr(p, ')');
+    if (close && close[1] == '_')
+      p = close + 2;
+  }
+  if (!strncasecmp(p, "Tama-Go_", 8))
+    p += 8;
+  strlcpy(out, p, size);
+  for (char *c = out; *c; c++) {
+    if (*c == '_')
+      *c = ' ';
+  }
+}
+
+static int figureCount;
+static FigureEntry *figureOut;
+static int figureMax;
+
+static void scanFigureDir(const char *dir, int depth) {
+  File d = SD.open(dir);
+  if (!d)
+    return;
+  if (!d.isDirectory()) {
+    d.close();
+    return;
+  }
+  for (File f = d.openNextFile(); f && figureCount < figureMax; f = d.openNextFile()) {
+    const char *name = f.name();
+    const size_t length = strlen(name);
+    if (f.isDirectory()) {
+      if (depth > 0 && name[0] != '.' && strlen(f.path()) + 1 < FIGURE_PATH_MAX - 12)
+        scanFigureDir(f.path(), depth - 1);
+    } else if (name[0] != '.' && length > 4 && !strcasecmp(name + length - 4, ".bin") &&
+               strlen(f.path()) < (size_t)FIGURE_PATH_MAX && f.size() != ROM_BYTES_TAMAGO && f.size() != ROM_BYTES_FRIENDS && looksLikeFigure(f)) {
+      FigureEntry &e = figureOut[figureCount++];
+      figureDisplayName(f.path(), e.name, sizeof e.name);
+      strlcpy(e.path, f.path(), sizeof e.path);
+      const uint32_t kb = (uint32_t)(f.size() / 1024);
+      if (kb >= 1024)
+        snprintf(e.tag, sizeof e.tag, "%u MB", (unsigned)((kb + 512) / 1024));
+      else
+        snprintf(e.tag, sizeof e.tag, "%u KB", (unsigned)kb);
+    }
+    f.close();
+  }
+  d.close();
+}
+
+int tamagoListFigures(FigureEntry *out, int max) {
+  figureCount = 0;
+  figureOut = out;
+  figureMax = max;
+  scanFigureDir("/figures", 2);
+  scanFigureDir("/roms/figures", 2);
+  scanFigureDir("/roms", 0);
+  scanFigureDir("/", 0);
+  for (int i = 1; i < figureCount; i++) {  // sorted by name
+    FigureEntry key = out[i];
+    int j = i - 1;
+    while (j >= 0 && strcasecmp(out[j].name, key.name) > 0) {
+      out[j + 1] = out[j];
+      j--;
+    }
+    out[j + 1] = key;
+  }
+  return figureCount;
+}
+
+// ---- saved game ---------------------------------------------------------------------------------------------------------------------
+
+static void savePath(char *out, size_t size) {
+  strlcpy(out, game.path, size);
+  const size_t length = strlen(out);
+  if (length > 4 && !strcasecmp(out + length - 4, ".bin"))
+    out[length - 4] = 0;
+  strlcat(out, ".sav", size);
+}
+
+void tamagoSave() {
+  if (!core || testMode)  // in the test mode the .sav keeps the game as it was when the test started
+    return;
+  const uint32_t size = tg_state_size();
+  uint8_t *blob = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+  if (!blob)
+    return;
+  tg_state_save(core, blob);
+  char path[64];
+  savePath(path, sizeof path);
+  SD.remove(path);
+  File f = SD.open(path, FILE_WRITE);
+  if (f) {
+    const size_t written = f.write(blob, size);
+    f.close();
+    core->eeprom_dirty = 0;
+    Serial.printf("[tamago] saved %s (%s)\n", path, written == size ? "ok" : "WRITE FAILED");
+  } else {
+    Serial.printf("[tamago] can't write %s\n", path);
+  }
+  free(blob);
+}
+
+void tamagoWipeSave() {
+  char path[64];
+  savePath(path, sizeof path);
+  Serial.printf("[tamago] %s %s\n", SD.remove(path) ? "deleted" : "no saved game:", path);
+}
+
+static bool loadSave() {
+  char path[64];
+  savePath(path, sizeof path);
+  File f = SD.open(path, FILE_READ);
+  if (!f)
+    return false;
+  const uint32_t size = tg_state_size();
+  bool ok = false;
+  if ((uint32_t)f.size() == size) {
+    uint8_t *blob = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+    if (blob) {
+      ok = f.read(blob, size) == size && tg_state_load(core, blob, size);
+      free(blob);
+    }
+  }
+  f.close();
+  Serial.printf("[tamago] %s %s\n", ok ? "resumed from" : "ignored (not for this build):", path);
+  return ok;
+}
+
+bool tamagoPersistStep() {
+  return false;
+}
+
+// ---- the factory test mode: A+B+C held while the toy powers on. LCD patterns, grey levels, the figure slot ("CASSETTE"), the version,
+// the EEPROM ("OK") and the infrared link. It does not write the EEPROM (checked on the PC), and the game comes back from its .sav. ----
+
+bool tamagoInTestMode() {
+  return testMode;
+}
+
+void tamagoEnterTestMode() {
+  if (!core || testMode)
+    return;
+  tamagoSave();
+  testMode = true;
+  tg_reset(core);
+  forcedKeys = TG_KEY_A | TG_KEY_B | TG_KEY_C;
+  forcedKeysUntil = millis() + 2500;
+  resyncWanted = true;
+  Serial.println("[tamago] test mode: power-on with A+B+C held (the game is saved and waits)");
+}
+
+void tamagoLeaveTestMode() {
+  if (!core || !testMode)
+    return;
+  testMode = false;
+  forcedKeysUntil = 0;
+  if (!loadSave())
+    tg_reset(core);  // no save to go back to: a normal power-on
+  resyncWanted = true;
+  Serial.println("[tamago] test mode left, the game is back");
+}
+
+// ---- start and loop -----------------------------------------------------------------------------------------------------------------
+
+void tamagoStart() {
+  core = (TamaGo *)heap_caps_calloc(1, sizeof(TamaGo), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);  // touched on every instruction
+  if (!core || !romImage)
+    fatalScreen("no memory for the game");
+  tg_init(core, romImage);
+  tg_set_model(core, romModel, romImage, romBytes);
+  // The fixed 16 KB (main loop, interrupt handlers, vectors) and the 32 KB bank window are read for every instruction: internal RAM, not PSRAM.
+  static uint8_t *fixedCopy = (uint8_t *)heap_caps_malloc(0x4000, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (fixedCopy) {
+    memcpy(fixedCopy, tg_fixed_source(core), 0x4000);
+    tg_set_fixed_copy(core, fixedCopy);
+  }
+  if (!windowCopy)
+    windowCopy = (uint8_t *)heap_caps_malloc(0x8000, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  tg_set_window_buffer(core, windowCopy);
+  core->on_sound = onSound;
+  const bool resumed = loadSave();
+  soundStartUs = esp_timer_get_time() - 1000000;
+
+  String remembered = romModel == TG_MODEL_TAMAGO ? prefs.getString(figureKey(), "") : String("");   // only the Tama-Go has figures
+  if (remembered.length() && !tamagoInsertFigure(remembered.c_str())) {
+    Serial.printf("[tamago] the figure %s is not on the card any more\n", remembered.c_str());
+    prefs.putString(figureKey(), "");
+  } else if (!remembered.length() && resumed) {
+    tg_remove_figure(core);  // the saved state may remember a figure that is not on the stage
+  }
+
+  Lcd *lcd = &E->lcd;  // the panel code looks at these
+  lcd->sleep_out = true;
+  lcd->disp_on = true;
+  lcd->inverted = false;
+  lcd->madctl = 0;
+  E->stay_awake = true;
+  Serial.printf("[tamago] core ready (%s), reset vector %04x\n", resumed ? "saved game" : "new game", (unsigned)core->pc);
+}
+
+void tamagoPicture(uint8_t *shades) {
+  if (core)
+    tg_render(core, shades);
+  else
+    memset(shades, 0, TAMAGO_W * TAMAGO_H);
+}
+
+void tamagoDrawDimmed(uint16_t *canvas) {
+  uint8_t shades[TAMAGO_W * TAMAGO_H];
+  tamagoPicture(shades);
+  uint16_t dim[4];
+  for (int s = 0; s < 4; s++)
+    dim[s] = uiBlend(tamagoColour(s), 0, 10);
+  for (int y = 0; y < LCD_PX; y++) {
+    uint16_t *row = canvas + (size_t)(LCD_Y0 + y) * UI_W + LCD_X0;
+    const int py = y - PICTURE_TOP;
+    for (int x = 0; x < LCD_PX; x++)
+      row[x] = (py >= 0 && py < TAMAGO_H * 8) ? dim[shades[(py / 8) * TAMAGO_W + x / 8]] : dim[0];
+  }
+}
+
+void tamagoCopyPicture(uint16_t *image) {
+  uint8_t shades[TAMAGO_W * TAMAGO_H];
+  tamagoPicture(shades);
+  const int top = (128 - TAMAGO_H * 128 / TAMAGO_W) / 2, height = TAMAGO_H * 128 / TAMAGO_W;
+  for (int y = 0; y < 128; y++) {
+    for (int x = 0; x < 128; x++) {
+      const int py = y - top;
+      image[y * 128 + x] = (py >= 0 && py < height) ? tamagoColour(shades[(py * TAMAGO_H / height) * TAMAGO_W + x * TAMAGO_W / 128]) : tamagoColour(0);
+    }
+  }
+  uint8_t icons[TAMAGO_ICONS];  // the icon rows at half size (every other pixel of the art), above and below the picture
+  tamagoIcons(icons);
+  for (int i = 0; i < TAMAGO_ICONS; i++) {
+    const uint16_t c = icons[i] ? tamagoColour(icons[i]) : uiBlend(tamagoColour(0), tamagoColour(1), 4);
+    const int x0 = 14 + (i % TAMAGO_ICONS_PER_ROW) * 22, y0 = i < TAMAGO_ICONS_PER_ROW ? 7 : 128 - 15;
+    for (int y = 0; y < TAMAGO_ICON_ART / 2; y++) {
+      const uint32_t bits = tamagoIconRow(i, y * 2) | tamagoIconRow(i, y * 2 + 1);
+      for (int x = 0; x < TAMAGO_ICON_ART / 2; x++)
+        if (bits & (3u << (TAMAGO_ICON_ART - 2 - x * 2)))
+          image[(y0 + y) * 128 + x0 + x] = c;
+    }
+  }
+}
+
+void tamagoBenchmark() {
+  if (!core)
+    return;
+  TamaGo *copy = (TamaGo *)heap_caps_malloc(sizeof(TamaGo), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!copy) {
+    Serial.println("[tamago] no memory for the speed test");
+    return;
+  }
+  for (int pass = 0; pass < 2; pass++) {  // a power-on, then the same toy time continued from the running game
+    *copy = *core;
+    tg_set_window_buffer(copy, windowCopy);  // the copy shares the window buffer: empty it for each of them
+    copy->on_sound = nullptr;
+    copy->log = nullptr;
+    if (pass == 0)
+      tg_reset(copy);
+    copy->bank_switches = 0;
+    const uint64_t instr0 = copy->instr, cycles0 = copy->cycles, t0 = esp_timer_get_time();
+    uint64_t asleep = 0;
+    for (int i = 0; i < 300; i++) {  // 3 s of toy time in 10 ms steps
+      const uint64_t before = copy->cycles;
+      tg_run(copy, TG_CLOCK_HZ / 100);
+      if (copy->sleeping)
+        asleep += copy->cycles - before;
+    }
+    const double wall = (esp_timer_get_time() - t0) / 1e6, toy = (copy->cycles - cycles0) / (double)TG_CLOCK_HZ;
+    const uint64_t instr = copy->instr - instr0;
+    Serial.printf("[tamago] speed test (%s): %.2f s of toy time in %.2f s = %.2fx real, %llu instructions, %.2f us each, asleep %.0f%%, %u bank switches, %u MHz\n",
+                  pass == 0 ? "power-on" : "the game", toy, wall, toy / wall, (unsigned long long)instr, instr ? wall * 1e6 / instr : 0.0,
+                  100.0 * asleep / (copy->cycles - cycles0), (unsigned)copy->bank_switches, (unsigned)getCpuFrequencyMhz());
+  }
+  free(copy);
+  tg_set_window_buffer(core, windowCopy);
+  resyncWanted = true;
+}
+
+// Every 5 s: how much toy time ran per wall second (1.00 = real speed) and where the wall time went.
+static uint64_t statRenderUs = 0, statLostUs = 0;
+static void speedStats(uint64_t runStartUs, uint64_t cyclesRun, uint64_t instrRun) {
+  static uint64_t windowStart = 0, cycles = 0, runUs = 0, instr = 0, busyUs = 0, busyInstr = 0, busyCycles = 0;
+  const uint64_t now = esp_timer_get_time();
+  if (!windowStart)
+    windowStart = now;
+  cycles += cyclesRun;
+  runUs += now - runStartUs;
+  instr += instrRun;
+  if (instrRun > 2000) {  // a pass where the toy was awake: the core's own speed
+    busyUs += now - runStartUs;
+    busyInstr += instrRun;
+    busyCycles += cyclesRun;
+  }
+  const uint64_t span = now - windowStart;
+  if (span < 5000000)
+    return;
+  Serial.printf("[tamago] speed %.2f  core %.0f%%  render %.0f%%  lost %.0f ms  %.2f M instr/s  awake: %.2f M instr/s = %.2fx real  %u MHz\n",
+                (double)cycles / TG_CLOCK_HZ / (span / 1e6), 100.0 * runUs / span, 100.0 * statRenderUs / span, statLostUs / 1000.0,
+                instr / (span / 1e6) / 1e6, busyUs ? busyInstr / (double)busyUs : 0.0,
+                busyUs ? (double)busyCycles / TG_CLOCK_HZ / (busyUs / 1e6) : 0.0, (unsigned)getCpuFrequencyMhz());
+  windowStart = now;
+  cycles = runUs = instr = busyUs = busyInstr = busyCycles = statRenderUs = statLostUs = 0;
+}
+
+// ---- the packet link: the "Tamaemu Multiplayer" page passes the game's infrared packets between this toy and a pretend one -------------
+// Y1 / Y0 turn it on / off. While it is on, a packet the game sends is printed as "[tglink] tx <64 hex>", "[tglink] polling 1/0" says whether
+// the game is on its connection screen (asking its receiver), and Z<64 hex> hands the game a packet from the other side (only when it is asking).
+static bool linkWasPolling = false;
+
+void tamagoLinkSet(bool on) {
+  if (!core)
+    return;
+  tg_link_enable(core, on);
+  linkWasPolling = false;
+  Serial.printf("[tglink] %s\n", core->link_on ? "on" : on ? "not for this game" : "off");
+}
+
+void tamagoLinkGive(const char *hex) {
+  uint8_t bytes[64];
+  const size_t n = strlen(hex) / 2;
+  if (!core || !core->link_on || n < 1 || n > sizeof bytes) {
+    Serial.println("[tglink] rx refused");
+    return;
+  }
+  for (size_t i = 0; i < n; i++) {
+    char two[3] = {hex[i * 2], hex[i * 2 + 1], 0};
+    bytes[i] = (uint8_t)strtoul(two, nullptr, 16);
+  }
+  if (!tg_link_polling(core, TG_CLOCK_HZ * 3 / 2)) {
+    Serial.println("[tglink] rx dropped (the game is not on its connection screen)");
+    return;
+  }
+  if (core->model == TG_MODEL_FRIENDS) {   // the Friends takes its link a byte at a time
+    for (size_t i = 0; i < n; i++)
+      tg_link_give_byte(core, bytes[i]);
+  } else if (n == 32) {
+    tg_link_give(core, bytes);
+  } else {
+    Serial.println("[tglink] rx refused (a Tama-Go packet is 32 bytes)");
+    return;
+  }
+  Serial.println("[tglink] rx ok");
+}
+
+static void linkPump() {
+  if (!core->link_on)
+    return;
+  char line[160] = "[tglink] tx ";
+  if (core->model == TG_MODEL_FRIENDS) {   // up to 32 bytes the game sent since the last pass
+    int n = 0, b;
+    while (n < 32 && (b = tg_link_take_byte(core)) >= 0)
+      sprintf(line + 12 + n++ * 2, "%02x", b);
+    if (n)
+      Serial.println(line);
+  } else {
+    uint8_t pkt[32];
+    if (tg_link_take(core, pkt)) {
+      for (int i = 0; i < 32; i++)
+        sprintf(line + 12 + i * 2, "%02x", pkt[i]);
+      Serial.println(line);
+    }
+  }
+  const bool polling = tg_link_polling(core, TG_CLOCK_HZ * 3 / 2);
+  if (polling != linkWasPolling) {
+    linkWasPolling = polling;
+    Serial.printf("[tglink] polling %d\n", polling ? 1 : 0);
+  }
+}
+
+void tamagoLoop() {
+  static uint64_t lastUs = 0, lastKeyPollUs = 0, lastRenderUs = 0;
+  static uint32_t keyHeldUntil[3] = {0, 0, 0};
+  static uint32_t lastSaveMs = 0;
+
+  const uint64_t now = esp_timer_get_time();
+  if (resyncWanted || !lastUs) {
+    lastUs = now;
+    resyncWanted = false;
+  }
+  uint64_t due = now - lastUs;
+  if (due > RUN_MAX_US) {
+    statLostUs += due - RUN_MAX_US;
+    due = RUN_MAX_US;  // far behind (a menu, a long card write): the toy simply lost that time
+  }
+  lastUs = now;
+
+  const uint32_t ms = millis();
+  const uint8_t tapped = buttonsForGame();
+  uint8_t held = 0;
+  for (int i = 0; i < 3; i++) {
+    if (tapped & (1 << i))
+      keyHeldUntil[i] = ms + KEY_HOLD_MS;
+    if ((int32_t)(keyHeldUntil[i] - ms) > 0)
+      held |= (uint8_t)(1 << i);
+  }
+  if (forcedKeysUntil && (int32_t)(forcedKeysUntil - ms) > 0)
+    held |= forcedKeys;
+  else
+    forcedKeysUntil = 0;
+  tg_set_keys(core, held);
+  const uint64_t cyclesBefore = core->cycles, instrBefore = core->instr, runStartUs = esp_timer_get_time();
+  tg_run(core, (uint32_t)(due * (TG_CLOCK_HZ / 1000000u)));
+  linkPump();
+  E->emu_secs = wallSeconds();  // the audio task follows this clock
+  speedStats(runStartUs, core->cycles - cyclesBefore, core->instr - instrBefore);
+
+  if (now - lastKeyPollUs > 12000) {
+    batteryMeterTick();
+    lastKeyPollUs = now;
+    uint8_t pressed;
+    buttonsPoll(&pressed);
+  }
+  if (menuCheckHold())
+    resyncWanted = true;
+  if (now - lastRenderUs > 33000) {
+    lastRenderUs = now;
+    const uint64_t renderStartUs = esp_timer_get_time();
+    renderLcd(false);
+    statRenderUs += esp_timer_get_time() - renderStartUs;
+  }
+  if (core->crashed) {
+    static bool told = false;
+    if (!told) {
+      told = true;
+      Serial.printf("[tamago] unknown opcode %02x at %04x: the toy stopped\n", core->crash_op, core->crash_pc);
+    }
+  }
+  if (ms - lastSaveMs > SAVE_EVERY_MS) {
+    lastSaveMs = ms;
+    tamagoSave();
+  }
+  delay(1);  // let the other tasks (and the CPU) rest: while the toy sleeps there is almost nothing to do
+}

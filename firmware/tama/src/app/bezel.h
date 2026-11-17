@@ -4,7 +4,7 @@
 #pragma once
 #include <Arduino.h>
 
-constexpr int BEZEL_COUNT = 15;
+constexpr int BEZEL_COUNT = 16;
 constexpr int BEZEL_LEVEL_COUNT = 3;
 
 extern const char *const BEZEL_NAMES[BEZEL_COUNT];

@@ -6,6 +6,7 @@
 
 #include "board_games.h"
 #include "board_pins.h"
+#include "board_rtc.h"
 #include "board_touch.h"
 
 // ---- boot --------------------------------------------------------------------------------------------------

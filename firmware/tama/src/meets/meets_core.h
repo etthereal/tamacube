@@ -22,18 +22,21 @@ extern "C" {
 #endif
 typedef struct MeetsCore MeetsCore;
 
-/* Where one firmware build keeps the things the emulator hooks into and reads (see tools/findhooks.py, which finds them again in a new build). */
+/* Where the loaded firmware build keeps the things the emulator hooks into and reads: found in its code when it is loaded (meets_fw.c), 0 = not found
+ * (that shortcut stays off and the firmware runs its own code). */
 typedef struct MeetsFw {
-    uint32_t id;                                     /* FNV-1a of the first 1 MB of the flash image: which build this is */
-    const char *name;
     uint32_t fill_g, fill_pal;                       /* SRAM: the two entry points of the firmware's rectangle compositor (replaced by the native renderer) */
-    uint32_t companion, companion_var;               /* flash: where it waits for the companion chip's answer; the variable that answer arrives in */
     uint32_t gate_main, gate_wait, gate_tick;        /* flash: the idle gates (main-loop pass, key-combo wait, get_tick) */
     uint32_t fbptr, objt;                            /* SRAM: the pointer to the 128x128 frame buffer; the object table */
     uint32_t pal_r, pal_g, pal_b, pal_lo;            /* SRAM: the colour tables (+8) and the range bytes (pal_lo, pal_lo + 1) the palette fill reads */
     int layout;                                      /* object record layout: 0 = 2018-early 2019 builds, 1 = the later ones */
+    uint32_t flash_write;                            /* SRAM: the flash driver's write(address, buffer, length) (done natively) */
+    uint32_t time_edit;                              /* SRAM: the time-setting screen's month word; day, hour (0-23) and minute follow at +4, +8, +12 (found on the stack the first time the screen is open) */
+    uint32_t time_sig[3];                            /* flash: the return addresses the frames above it hold at time_edit + 44, + 52 and + 144: they say the screen is open */
+    uint8_t flash_scanned, sram_scanned;             /* the two searches have run (the flash one at load, the SRAM one once the firmware has copied its routines there) */
 } MeetsFw;
-const MeetsFw *meets_fw_find(MeetsCore *c);          /* the table row for the firmware loaded in c->rom, or NULL */
+void meets_fw_scan_flash(MeetsCore *c);
+void meets_fw_scan_sram(MeetsCore *c);
 struct MeetsCore {
     /* ---- CPU ---- */
     uint32_t r[16];               /* current mode's view */
@@ -77,15 +80,37 @@ struct MeetsCore {
     uint32_t ipt;                 /* real-CPU speed model: instructions the toy's CPU executes per ms (0 = off) */
     int      in_busy; uint32_t lost_ticks[2];   /* ticks lost to masked interrupts (normal / busy) */
     int      at_gate;             /* the last run ended at an idle gate */
+    int      spin_off;            /* 1 = don't end a tick at a wait loop (see meets_run; for comparing runs) */
+    uint32_t wr_n;                /* memory writes so far (the wait-loop check: a loop that writes is doing work) */
+    uint32_t spin_pc, spin_wr, spin_cpsr, spin_r[15]; int spin_ok;   /* the wait-loop check: where a loop jumped back to and the state it had there */
+    uint64_t spins;               /* ticks ended early at a wait loop (statistics) */
     int      hook_paid;           /* a redraw call was done natively and is waiting (CPU parked at its entry) for its time to be paid */
     uint64_t debt;                /* instructions' worth of real CPU time still owed for work the native renderer did instantly */
     uint64_t hle_iter;            /* object-table entries the firmware's compositor would have tested (cost model) */
     uint64_t hle_px[2];           /* pixels the native renderer drew (G fill, palette fill) */
     uint64_t gate_n[3];           /* passes seen at the three idle gates (statistics) */
     uint32_t fix_done;
-    const MeetsFw *fw;            /* NULL: a build the emulator knows nothing about */
-    int      fw_supported;        /* set by meets_reset(): the firmware is the version the native renderer, idle gates and hooks were made for (else they are all off) */
+    MeetsFw  fw_found;            /* what meets_fw.c found in the loaded build (kept across meets_reset; clear it when another build is loaded) */
+    const MeetsFw *fw;            /* = &fw_found once meets_reset() has run */
+    int      fw_supported;        /* every shortcut was found: native renderer, idle gates, flash writes (set once the SRAM search has run) */
+    uint32_t adc_value;           /* what the analog converter (C00C0000) reads: the battery voltage, 16 bits (0 = 0xFFFF; the firmware checks it is above 0x592F) */
+    int      adc_due;             /* a conversion was started: it completes, with its interrupt, at the next tick */
     uint32_t pcs[16];             /* PC samples (every 256 instructions) for profiling */
+    uint32_t oom_n;               /* flash writes lost because a granule could not get memory */
+    uint8_t *mm_last; uint32_t mm_last_key;   /* the register page found last (mm_page) */
+    uint32_t rtc_sec, rtc_ms;     /* the SoC's clock (C0040000): seconds of the day, and the ms towards the next second */
+    uint32_t rtc_pend;            /* its event bits (C0040054): bit 1 = a second, bit 2 = a minute */
+    int      rtc_irq;             /* an event is waiting to be delivered as interrupt source 1 */
+    uint8_t  ext[256];            /* the battery-backed clock chip on the I2C bus (C0090000): its registers */
+    uint32_t ext_time, ext_alarm; /* its seconds count (registers 0x10-0x15 set it, 0x30-0x35 read it) and alarm (0x21-0x25) */
+    int      ext_alarm_set;       /* an alarm was written and has not fired yet */
+    int      ext_irq;             /* its alarm fired while the CPU was running: interrupt source 3 is waiting */
+    int      powered_off;         /* the firmware cut its own power (D0000078 bit 0 = 0) to sleep; a key or the alarm restarts it */
+    uint32_t wakes;               /* statistics: restarts out of sleep */
+    uint32_t hle_cost;            /* instructions a natively done routine stands for (counted against the tick) */
+    uint32_t flash_writes;        /* statistics: flash driver writes done natively */
+    uint8_t  time_st, time_step, time_keys;   /* the time-setting screen's prefill (meets_time_prefill): state, step, keys it presses (pin bits, OR them into keys) */
+    uint32_t time_next, time_w[4];            /* the tick of its next step; the month, day, hour and minute it wrote */
     /* ---- native versions of hot firmware functions (only when the ROM's code is the one they were written from) ---- */
     int      native;              /* 0 off, 1 on, 2 verify: the real code runs and is compared with what the native version says */
     int      native_found;        /* the ROM has them */
@@ -110,7 +135,12 @@ void meets_tick_busy(MeetsCore *c);                        /* a tick while the C
 uint32_t meets_rd32(MeetsCore *c, uint32_t a);             /* debugger style reads (no device side effects for ROM/SRAM) */
 uint8_t  meets_rd8(MeetsCore *c, uint32_t a);
 void     meets_wr32(MeetsCore *c, uint32_t a, uint32_t v);
+/* The time-setting screen of a fresh save shows 1/1 12:00 AM. Call this every few ms with the real month, day, hour and minute: once the screen is
+ * open with those defaults it writes the real time into the screen's fields and presses B three times (set c->time_keys into the key pins) so the
+ * cursor walks to the minute and every field is drawn; it keeps hour and minute current until the player changes something. */
+void meets_time_prefill(MeetsCore *c, int month, int day, int hour, int minute);
 uint8_t *meets_rom_wptr(MeetsCore *c, uint32_t off, int *oom);     /* writable byte of the flash image (copy on write), marks the page dirty */
+uint32_t meets_picture_addr(MeetsCore *c);                 /* in on_flush: where the LCD transfer reads the 128x128 picture from (the DMA source register), 0 = not a picture */
 /* native renderer entry points (meets_hle.c) */
 void meets_hle_fill_g(MeetsCore *c, uint32_t y0, uint32_t y1, uint32_t x0, uint32_t x1);
 void meets_hle_fill_pal(MeetsCore *c, uint32_t y0, uint32_t y1, uint32_t x0, uint32_t x1);

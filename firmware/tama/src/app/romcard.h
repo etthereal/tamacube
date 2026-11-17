@@ -23,8 +23,8 @@ struct CardRom {
   char path[48];
   int8_t profile;  // index into ROM_PROFILES
 };
-constexpr int CARD_ROM_MAX = 14;
-constexpr const char *FLASH_ROM_PATH = "/flash/Built-in.bin";  // not a file: the name of the "rom" partition's game
+constexpr int CARD_ROM_MAX = 32;
+constexpr const char *FLASH_ROM_PATH = "/flash/Built-in.bin";  // not a file: the name of the game held in flash ("rom" partition, or the devkit's fixed space)
 extern CardRom cardRoms[CARD_ROM_MAX];
 extern int cardRomCount;
 
@@ -47,10 +47,16 @@ bool romLoad(const char *path, int *profileOut);
 bool romIsOpen();
 void romClose();  // flushes and closes the file
 
-// Writes one 4 KB page of the ROM image back to where it came from (the file on the card, or the "rom" partition).
+// True when the 4 KB page at `offset` of the stored ROM already holds exactly these bytes (nothing to write).
+bool romPageMatches(size_t offset, const uint8_t *data);
+// Writes one 4 KB page of the ROM image back to where it came from (the file on the card, or the flash).
 bool romWritePage(size_t offset, const uint8_t *data);
 // Writes back one changed NOR page of the running Epson-core game. True if there was one.
 bool romPersistStep();
 
 // Serial "F/path,bytes" + raw bytes: stores a file on the card. One '.' is sent back per 4 KB chunk (tool: tools/sdput.py).
 void cardReceiveFile();
+
+// Serial "f/path": sends a file back, a 4 KB piece per 'n' received, then its CRC (web page: web/). "E/path" deletes a file.
+void cardSendFile();
+void cardDeleteFile();
