@@ -34,7 +34,8 @@ snapshot and presses the handheld's reset button, so the firmware shows its own 
 
 * Menu -> Power off: saves, then the power chip cuts power; B wakes it and the game resumes.
 * Idle saving: the CPU drops to 80 MHz at low load; on battery with the handheld's screen off the chip light-sleeps in 50 ms slices (about 2% battery per hour
-  measured; 90% of the time asleep). Never while a link is active.
+  measured; 90% of the time asleep; most of what is left is the microSD card, which is always powered: `tools/pix/README.md`, "Where the
+  power goes while the board sleeps"). Never while a link is active.
 
 ## Board-to-board link
 

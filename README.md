@@ -12,7 +12,7 @@ Tamagotchi keys; the sound goes out of the board's speaker.
 | Tamagotchi **4U / 4U+** | real-time, sound; bingo and gashapon touches work but take about 20 s (the TOUCH screens run at about 15% speed); no board-to-board link |
 | Tamagotchi **Meets** | real-time, sound (own ARM core) |
 | Tamagotchi **Smart** | separate app on the same chip, about real-time, experimental |
-| Tamagotchi **Pix** | third app on the same chip (ARM core of its own); **not yet tried on the board**: built, never run there. Speed unknown (start-up needs about 7x what an interpreter is expected to manage, menus less) |
+| Tamagotchi **Pix Party** and **Pix** (the Sonix-chip dumps) | third app on the same chip (ARM core of its own): runs at the toy's pace on its everyday screens, with sound and saves; busy scenes run slower, and the toy's clock is made up afterwards. The camera sees a picture from the card, and download codes are picked from a list |
 
 Saved games live where the real handheld keeps them: inside the ROM file on the microSD card. A full snapshot of the emulator is also
 kept in the chip's flash, so the game continues exactly where you left it after a restart or a power-off.
@@ -33,8 +33,10 @@ use your own dumps: [`roms/README.md`](roms/README.md).
 
 ```
 python install.py --port COM6 --yes          no questions: firmware + ROMs on COM6
-python install.py --smart                    also install the Tamagotchi Smart app
-python install.py --pix                      also install the Tamagotchi Pix app (needs /pix_party.bin, your 8 MB dump, on the card)
+python install.py --smart                    also install the Tamagotchi Smart app (needs prebuilt/smart.bin, which you build yourself
+                                             from your own Smart dump: see Legal below)
+python install.py --pix                      also install the Tamagotchi Pix app (needs /pix_party.bin, your 8 MB dump, on the card:
+                                             python tools/sdput.py roms/pix_party.bin; the installer does not copy it)
 python install.py --no-firmware              only copy ROMs
 python install.py --overwrite-roms           replace ROMs already on the card (their saved games are lost!)
 python install.py --no-roms --flash-rom roms/plus_color.bin    no card: one ROM of up to 4 MB in the chip's own flash
@@ -65,12 +67,18 @@ The three keys along the top edge are **A** (left), **B** (middle, the power key
   With its ROM on the card, the Smart goes on where it was after a switch or a power off, like the other games (its state is kept in
   `/smart.sav` until the next start); from the flash copy it starts again at its own Continue screen.
   The Pix app needs `/pix_party.bin` (the 8 MB dump) on the card; its saves go back into that file, and a switch or the menu's Power off
-  keeps its state in `/pix.sav` until the next start. The touch screen is its three buttons (left, middle, right third), keys A and B
-  are A and B too, key C is the shutter (hold C 2 s: menu: *Game selection*, *Camera picture*, *Brightness*, *Volume*, *Power off*).
+  keeps its state in `/pix.sav` until the next start. With `/pix_v3.bin` (the earlier Pix) on the card as well, *Pix version* in its menu
+  switches between the two; each keeps its own game. The touch screen is its three buttons (left, middle, right third), keys A and B
+  are A and B too, key C is the shutter (hold C 2 s: menu: *Game selection*, *Pix version*, *Camera picture*, *Brightness*, *Volume*,
+  *Power off*). All three buttons at once, which heals a sick pet, is two fingers in two different thirds or the three keys together.
   The camera sees a picture from `/pix_camera/` on the card: make one with `python tools/pix/camera_picture.py photo.jpg` (without one
-  the camera sees black). Like the toy, it switches itself off after about 25 s without a press: any key or touch wakes it.
+  the camera sees black). Where the toy would read a download code with its camera, the board shows a list of the catalogue's items
+  to pick from with the buttons. Like the toy, it switches itself off after about 25 s without a press: a key wakes it (the touch
+  screen sleeps while the toy is off). While it is off the pet lives on in real time and its calls still sound.
 * Battery level and charging state are shown in the top right while the handheld's screen is on.
-* On battery the board naps and light-sleeps while the handheld is idle with its screen off (about 2 % battery per hour).
+* On battery the board light-sleeps while the handheld is idle with its screen off. How long the cell lasts then depends mostly on the
+  microSD card, which is always powered: with a 128 GB card that drew over 20 mA at rest the whole board used about 3 % of the cell an
+  hour asleep, and an 8 GB card measured at a fraction of that draw.
 
 ### Plus Color: petting
 
@@ -99,7 +107,9 @@ firmware/tama/              the Tamagotchi app (Arduino sketch)
 firmware/smart/             the Tamagotchi Smart app (Arduino sketch, u'nSP emulator in src/core)
 firmware/pix/               the Tamagotchi Pix app (its core is copied in from tools/pix/pc_core by build.py: never edit pc_core/ or src/core/ there)
 firmware/libraries/         TamaBoard (pins, power chip, keys, touch, audio codec) and a trimmed SensorLib
-tools/                      build.py, sdput.py, console.py and developer tools
+tools/                      build.py, console.py, sdput.py / sdget.py / cardcopy.py (files to and from the card) and developer tools
+    tools/pix/              the Pix's PC emulator, its core (pc_core/) and the notes of its development
+    tools/smart/            the Smart's PC emulator and the translator for its firmware
 docs/                       architecture, hardware, features, serial commands, notes from the development
 ```
 
@@ -123,9 +133,12 @@ The results are copied to `prebuilt/` (with a `manifest.json`), which is what `i
 ## Serial tools
 
 USB serial at 115200 baud. `python tools/console.py` is a terminal that also saves screenshots (`:shot`). `python tools/sdput.py`
-copies a file to the card. Every command is listed by typing `h` (see also [`docs/SERIAL.md`](docs/SERIAL.md)).
+copies a file to the card; `python tools/sdget.py` fetches one from it (Smart app); `python tools/cardcopy.py` copies the whole card
+to the PC and onto another card through the Pix app, for moving to a new card without a card reader. Every command is listed by
+typing `h` (see also [`docs/SERIAL.md`](docs/SERIAL.md)). The three apps do not use the same letters: check which app is running
+before you type one.
 
-Picking up work on the Smart app, the card handling or the iD L-family saves? Start with [`docs/HANDOVER-2026-11.md`](docs/HANDOVER-2026-11.md): what changed in November 2026, how far each change is checked, and what is open.
+Picking up work on the Smart app, the card handling or the iD L-family saves? Start with [`docs/HANDOVER-2026-11.md`](docs/HANDOVER-2026-11.md): what changed in November 2026, how far each change is checked, and what is open. For the Pix: [`tools/pix/README.md`](tools/pix/README.md), the notes of its whole development in order.
 
 ## Troubleshooting
 
@@ -141,5 +154,6 @@ Picking up work on the Smart app, the card handling or the iD L-family saves? St
 ## Legal
 
 The emulator code is GPL-3.0 (it contains tamaemu, see [`NOTICE.md`](NOTICE.md)). **No ROMs are included**: you need dumps of handhelds you own
-(`roms/README.md` says which files the installer looks for and how they are recognised). The Tamagotchi Smart app depends on code generated from
-the Smart's firmware, which is not distributed either, so it can only be built by someone who dumps their own Smart and runs `tools/smart`.
+(`roms/README.md` says which file is which handheld and how they are recognised). The Tamagotchi Smart app depends on code generated from
+the Smart's firmware, which is not distributed either, so it can only be built by someone who dumps their own Smart and runs `tools/smart`;
+`prebuilt/` therefore has the Tamagotchi and the Pix app but no Smart app.

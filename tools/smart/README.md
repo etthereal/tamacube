@@ -1,7 +1,7 @@
 # Tamagotchi Smart development tools
 
 The Smart's emulator in `firmware/smart/src/core` runs the firmware (a GeneralPlus u'nSP chip) partly as an **ahead-of-time translation** to C:
-`smart_tr_0.c`, `smart_tr_1.c` and `smart_tr_gen.h` were generated from the ROM by `tr_gen.py` using execution coverage recorded while the
+`smart_tr_0.c`, `smart_tr_1.c` and so on, `smart_tr_head.h` and `smart_tr_gen.h` were generated from the ROM by `tr_gen.py` using execution coverage recorded while the
 PC emulator played the game. Everything not covered or not translatable falls back to the interpreter, so the translation can be regenerated at any time.
 
 | What | Where |
@@ -14,7 +14,8 @@ PC emulator played the game. Everything not covered or not translatable falls ba
 | The translator | `tr_gen.py` — `pc_core/regen_tr.sh` shows the command line |
 | Disassemblers | `unsp_dis.py`, `dis_addr.py`, `dis_ram.py` |
 
-The scripts expect a folder `tama-smart/` next to where you run them, containing `rom/` (your own Smart dump), `core/` (a copy of `pc_core/`) and `tools/`; edit the paths at the top of a script if yours differ. The ROM, the coverage file and the generated translation are not in the public repository (they derive from Bandai's firmware).
+The scripts expect a folder `tama-smart/` next to where you run them, containing `rom/` (your own Smart dump), `core/` (a copy of `pc_core/`) and `tools/`; edit the paths at the top of a script if yours differ. The ROM, the coverage file and the generated translation are not in the public repository (they derive from Bandai's firmware; `.gitignore` keeps them out), and neither is `prebuilt/smart.bin`, which is built with them.
+`pc_core/verify_replay.py` is the exception to the folder rule: it reads `roms/smart.bin` in this project.
 
-To regenerate and use the translation on the board: run `tr_gen.py` (it writes a `smart_tr_gen.inc` and `smart_tr_*.c` files), copy them into
+To regenerate and use the translation on the board: run `tr_gen.py` (it writes a `smart_tr_gen.inc`, a `smart_tr_head.h` and `smart_tr_*.c` files), copy them into
 `firmware/smart/src/core` (the `.inc` becomes `smart_tr_gen.h`), then `python tools/build.py smart`.

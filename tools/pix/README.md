@@ -1,10 +1,17 @@
-# Tamagotchi Pix: PC emulator (work in progress)
+# Tamagotchi Pix: PC emulator and development notes
 
 The Pix (and Pix Party) runs on a **Sonix SNC7320**: an ARM Cortex-M3 class CPU (Thumb-2) with a picture unit, 256 KB of fast RAM, 8 MB of
-RAM and an 8 MB SPI flash. This folder holds an emulator of it for the PC, written from the firmware dump alone. It is the first step
-towards running the Pix on the ESP32 board; nothing here is part of the board firmware yet.
+RAM and an 8 MB SPI flash. This folder holds an emulator of it for the PC, written from the firmware dump alone, and the notes of its
+whole development in the order things were found.
 
-State on 11 November 2026: the firmware boots, shows its logo, and runs its whole first-time set-up (language, clock, nickname, birthday,
+**Where it stands (17 November 2026).** The machine in C (`pc_core/`) is the core of the board's Pix app: `python tools/build.py pix`
+copies it unchanged into `firmware/pix`, and `firmware/pix/src/app` is the board's side (card, screen, touch, sound, menu, power).
+On the board it plays the Pix Party (`/pix_party.bin`) and the earlier Pix (`/pix_v3.bin`) at the toy's pace on its everyday screens,
+saves into the dump on the card, shows the camera a picture from the card and answers the toy's download-code reader from a list.
+A fix to the machine belongs here in `pc_core/`, never in the copies under `firmware/pix`. The top of this file describes the first
+days; later sections ("The C machine", the native routines, the second ROM, the download codes, the board's power) carry on from there.
+
+State on 11 November 2026, when this file was started: the firmware boots, shows its logo, and runs its whole first-time set-up (language, clock, nickname, birthday,
 a photo through the modelled camera, favourites), saves to flash, and starts the game: the egg is delivered to the living room, the toy
 switches itself off and on again as the real one does, the egg hatches and the baby calls for attention. Nothing has been played beyond
 that point. Its sound (a square-wave beeper) is modelled and plays in `play_pix.py` when the `sounddevice` package is installed.

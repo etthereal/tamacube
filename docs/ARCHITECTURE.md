@@ -10,7 +10,7 @@ to build if they differ, and takes each app's offset and slot size from it):
 | nvs | 0x9000 | 20 KB | settings (per game), touch calibration, last ROM |
 | phy_init | 0xE000 | 4 KB | Wi-Fi calibration (used for the board link) |
 | app0 | 0x10000 | 2 MB | **Tamagotchi app** (`firmware/tama`): every Epson-based handheld and the Meets |
-| app2 | 0x210000 | 960 KB | **Tamagotchi Pix app** (`firmware/pix`): the Pix's ARM core and its board program; built, **not yet run on the board** |
+| app2 | 0x210000 | 960 KB | **Tamagotchi Pix app** (`firmware/pix`): the Pix's ARM core and its board program; plays the Pix Party (`/pix_party.bin`) and the earlier Pix (`/pix_v3.bin`) |
 | otadata | 0x300000 | 8 KB | which app boots next |
 | app1 | 0x310000 | 1 MB | **Tamagotchi Smart app** (`firmware/smart`) |
 | rom | 0x410000 | 4 MB | one ROM and its saves, for a board without a card (`install.py --flash-rom`) |
@@ -68,7 +68,7 @@ microseconds for the frame, sound, picture, hand-over and write-back, the worst 
 
 | Module | Job |
 |---|---|
-| `pix.ino` | start-up and the memory budget (in its header comment), the frame pacing (one `pix_frame` per 1/60 s while the CPU keeps up, else the toy's time slips and is paid back while the toy is off), the toy's clock across restarts (NVS `pxclk`, `pxrtcr`, `pxrtco`, `pxwall`), the stats line every 5 s, serial `S` / `W` / `C` / `h` |
+| `pix.ino` | start-up and the memory budget (in its header comment), the frame pacing (one `pix_frame` per 1/75 s, the real toy's measured rate, while the CPU keeps up, else the toy's time slips and is paid back while the toy is off), the toy's clock across restarts (NVS `pxclk`, `pxrtcr`, `pxrtco`, `pxwall`), the stats line every 5 s, serial `S` / `W` / `C` / `h` |
 | `pixflash` | the page cache for `/pix_party.bin`: a fixed block of 4 KB slots in PSRAM, the 256 main-code pages kept, eviction through `pix_flash_forget`, write-back of changed pages when the toy has been quiet 1.5 s or is off, unchanged pages skipped, one `r+` handle, card restart and retry, stop on failure, nothing written into a file that changed under the board |
 | `toyram` | the toy's RAM pages from one PSRAM block; running out stops the toy with a message |
 | `camera` | `/pix_camera/*.yuv` (320 x 240 Y Cb Y Cr, from `tools/pix/camera_picture.py`) for the toy's camera |

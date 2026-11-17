@@ -8,7 +8,7 @@ Options:
     --port PORT        serial port of the board (default: you are asked)
     --yes              answer every question with its default
     --smart            also install the Tamagotchi Smart app
-    --pix              also install the Tamagotchi Pix app (a skeleton for now: no emulator in it yet)
+    --pix              also install the Tamagotchi Pix app (it needs your dump on the card as /pix_party.bin: tools/sdput.py)
     --no-firmware      do not flash, only copy ROMs
     --no-roms          do not copy ROMs
     --overwrite-roms   replace ROMs that are already on the card (the saved games inside them are lost!)
@@ -303,7 +303,7 @@ def main():
             with_smart = ask("Also install the Tamagotchi Smart app (experimental, needs the Smart ROM)?", False)
         with_pix = args.pix
         if not args.pix and not args.yes and os.path.exists(os.path.join(HERE, "prebuilt", "pix.bin")):
-            with_pix = ask("Also install the Tamagotchi Pix app (a skeleton: it does not play the Pix yet)?", False)
+            with_pix = ask("Also install the Tamagotchi Pix app (it needs your Pix dump on the card as /pix_party.bin)?", False)
         flash_firmware(port, with_smart, with_pix, manifest)
 
     if args.flash_rom:
