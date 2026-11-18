@@ -680,9 +680,13 @@ MEETS_IRAM static void thumb_step(MeetsCore *c, uint32_t pc, uint32_t op)
 
 /* ---------------------------------------------------------------------------------------------------- native versions of hot firmware functions */
 /* Between them about 97% of where a busy tick ran out of instructions. Each is a leaf function: only r0 (and, for the scan, its two results) matters to the caller. */
-#define NATIVE_ID_BASE 0xF800DBDAu                                             /* the 4-byte id they compare with, and the bit table */
-static const struct { uint32_t entry, bytes, hash; } NATIVE_SITES[3] = { {0x20125F9Cu, 274u, 0x560DEEA7u}, {0x2012C210u, 68u, 0x5B19C0A4u}, {0x20152088u, 56u, 0x756D631Fu} };
+/* Where they are, and the ID table the last two read, come from the code search (meets_fw.c): any build whose code is the same. */
 enum { NATIVE_SCAN, NATIVE_SAME_ID, NATIVE_BIT };
+#ifdef MEETS_NAT_LOG
+uint32_t meets_nat_log[8192][5];                                               /* PC test: kind, real cost, palette steps, bytes looked at, rows */
+uint32_t meets_nat_log_n;
+uint32_t meets_nat_log_kinds = 7;                                               /* which kinds are logged (a bit each) */
+#endif
 
 /* The firmware's three timer waits: each spins until the tick's interrupt handler sets its bit in this byte. Interrupts only arrive at the start of a tick, so with the bit clear nothing can change before the next one. */
 #define NATIVE_WAIT_FLAGS 0xF800D780u
@@ -694,32 +698,45 @@ static const struct { uint32_t pc, bit; } NATIVE_WAITS[3] = { {0x20164486u, 0x01
 /* Finds the palette entry (key0, key1) of an image, then the first pixel in it with that colour. x and y come back flipped if the flags say so. */
 MEETS_IRAM static int native_scan(MeetsCore *c, uint32_t img, uint32_t key0, uint32_t key1, uint32_t flags, uint32_t *xo, uint32_t *yo)
 {
-    uint32_t n = RD8(img + 2), colour = 0;
-    for (uint32_t i = 0; i < n; i++) {
-        if (RD8(img + 6 + 2 * i) == key0 && RD8(img + 7 + 2 * i) == key1) break;
+    /* `cost` counts the instructions the firmware's own code takes on the same path (its disassembly: 17 to set up, 10 per palette entry
+     * whose first byte differs and 13 where only the second does, 6 for the one that matches, 15 per byte of a row plus 12 per row, ...) */
+    uint32_t n = RD8(img + 2), colour = 0, i, cost = 17 + (n ? 4 : 2);
+    for (i = 0; i < n; i++) {
+        if (RD8(img + 6 + 2 * i) == key0 && RD8(img + 7 + 2 * i) == key1) { cost += 6; break; }
+        cost += RD8(img + 6 + 2 * i) == key0 ? 13 : 10;
         colour = (colour + 1) & 0xFF;
     }
     uint32_t h = RD8(img + 1), w = RD8(img) >> 1;
+    cost += 5;
+    if (!h) { c->nat_feat[0] = cost + 2 + 9; return 0; }
+    cost += 10;
     for (uint32_t y = 0; y < h; y++) {
         uint32_t p = img + 6 + 2 * n + y * w;
         for (uint32_t k = 0; k < w; k++) {
             uint32_t b = RD8(p + k), x;
-            if ((b & 15) == colour) x = k * 2; else if ((b >> 4) == colour) x = k * 2 + 1; else continue;
+            if ((b & 15) == colour) { x = k * 2; cost += k ? 14 + 15 * (k - 1) + 12 + 3 : 10 + 4; }
+            else if ((b >> 4) == colour) { x = k * 2 + 1; cost += k ? 14 + 15 * (k - 1) + 15 + 5 : 13 + 2 + 5; }
+            else continue;
             *yo = (flags & 0x20) ? (h - 1 - y) & 0xFFFF : y;
             *xo = (flags & 0x10) ? (RD8(img) - x) & 0xFFFF : x;
+            c->nat_feat[0] = cost + 3 + ((flags & 0x20) ? 6 : 4) + 3 + ((flags & 0x10) ? 6 : 4) + 9;
             return 1;
         }
+        cost += w ? 15 * w + 12 : 10;
     }
+    c->nat_feat[0] = cost + 1 + 9;
     return 0;
 }
 MEETS_IRAM static uint32_t native_same_id(MeetsCore *c, uint32_t p)
 {
-    for (uint32_t i = 0; i < 4; i++) if (RD8(p + i) != RD8(NATIVE_ID_BASE + i)) return 1;
+    for (uint32_t i = 0; i < 4; i++) if (RD8(p + i) != RD8(c->fw->nat_id + i)) { c->nat_feat[0] = i; return 1; }
+    c->nat_feat[0] = 4;
     return 0;
 }
 MEETS_IRAM static uint32_t native_bit(MeetsCore *c, uint32_t i)
 {
-    return i > 0x1D ? 0 : (RD8(NATIVE_ID_BASE + i / 8) >> (i & 7)) & 1;
+    c->nat_feat[0] = i > 0x1D;
+    return i > 0x1D ? 0 : (RD8(c->fw->nat_id + i / 8) >> (i & 7)) & 1;
 }
 /* ---- saving: the driver takes dozens of register accesses per byte with interrupts off, about 1.9 s of frozen game per save here. Erasing stays emulated. ---- */
 #define NATIVE_IMAGE_SRAM  0xF8000018u                                         /* the code copied to SRAM at boot, and where it comes from in the flash */
@@ -784,6 +801,7 @@ MEETS_IRAM static int native_flash_hook(MeetsCore *c, uint32_t pc)
         return 0;
     }
     if (n) native_flash_program(c, off, src, n);
+    c->hle_cost = kind == FLASH_WRITE ? 1000u + 50u * n : (n / 2) * 1133u;    /* what flash_write_hle counts per write, and per halfword the loop's own 33 */
     c->r[0] = 0;
     if (kind == FLASH_WRITE) {
         uint32_t lr = c->r[14];
@@ -793,6 +811,17 @@ MEETS_IRAM static int native_flash_hook(MeetsCore *c, uint32_t pc)
         c->r[15] = NATIVE_SAVE_DONE;
     }
     return 1;
+}
+
+/* The real function's instructions for the call native_answer just did (nat_feat): what the CPU would have spent on it. */
+/* Counted from the firmware's code, path by path, and checked against the real code in verify mode on all 11 builds (the Japanese builds
+ * build the ID table's offset with two instructions where the English ones load it: one more each). */
+MEETS_IRAM static uint32_t native_cost(MeetsCore *c, int kind)
+{
+    const uint32_t jp = c->fw->nat_jp, f0 = c->nat_feat[0];
+    if (kind == NATIVE_SAME_ID) return f0 == 0 ? 12 + jp : f0 >= 4 ? 43 + jp : 11 + 10 * f0 + jp;    /* f0: the first byte that differs */
+    if (kind == NATIVE_BIT) return f0 ? 8 : 23 + jp;                                                  /* f0: past the table's 30 bits */
+    return f0;                                                                                        /* the scan counted its own path */
 }
 
 /* What the function will return, and what it will write (*writes = 2: x to out[0], y to out[1]) */
@@ -810,19 +839,14 @@ MEETS_IRAM static uint32_t native_answer(MeetsCore *c, int kind, uint32_t *out, 
 /* The hook bits of the native versions found (set_hooks clears the mask when the code search fills in more addresses) */
 static void native_marks(MeetsCore *c)
 {
-    if (c->native_found) for (int k = 0; k < 3; k++) c->hookmask[NATIVE_SITES[k].entry & 0xFF] = 1;
+    const uint32_t sites[3] = {c->fw->nat_scan, c->fw->nat_same_id, c->fw->nat_bit};
+    if (c->native_found) for (int k = 0; k < 3; k++) if (sites[k]) c->hookmask[sites[k] & 0xFF] = 1;
     if (c->wait_found) for (int k = 0; k < 3; k++) c->hookmask[NATIVE_WAITS[k].pc & 0xFF] = 1;
     if (c->flash_found) { c->hookmask[NATIVE_FLASH_WRITE & 0xFF] = 1; c->hookmask[NATIVE_SAVE_LOOP & 0xFF] = 1; c->hookmask[NATIVE_SAVE_DONE & 0xFF] = 1; c->hookmask[NATIVE_SAVE_FAIL & 0xFF] = 1; }
 }
 static void native_find(MeetsCore *c)
 {
-    c->native_found = 1;
-    for (int k = 0; k < 3; k++) {
-        uint32_t h = 2166136261u;
-        for (uint32_t i = 0; i < NATIVE_SITES[k].bytes; i++) h = (h ^ rom_rd8(c, (NATIVE_SITES[k].entry & 0xFFFFFF) + i)) * 16777619u;
-        if (h != NATIVE_SITES[k].hash) c->native_found = 0;
-    }
-    if (!c->fw) c->native_found = 0;
+    c->native_found = c->fw->nat_scan || c->fw->nat_same_id;
     c->native = c->native_found;
     uint32_t h = 2166136261u;
     for (uint32_t i = 0; i < NATIVE_WAIT_BYTES; i++) h = (h ^ rom_rd8(c, (NATIVE_WAIT_CODE & 0xFFFFFF) + i)) * 16777619u;
@@ -833,7 +857,7 @@ static void native_find(MeetsCore *c)
         for (uint32_t i = 0; i < NATIVE_SAVE_CODE[k].bytes; i++) h = (h ^ rom_rd8(c, NATIVE_SAVE_CODE[k].va - NATIVE_IMAGE_SRAM + NATIVE_IMAGE_FLASH + i)) * 16777619u;
         if (h != NATIVE_SAVE_CODE[k].hash) c->flash_found = 0;
     }
-    c->flash_mode = c->flash_found; c->fv_ret = 0;
+    c->flash_mode = 0; c->fv_ret = 0;                                          /* off unless asked for (serial E): flash_write_hle does every build's saves at the real pace */
     native_marks(c);
 }
 
@@ -907,6 +931,7 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
     uint32_t n = 0, flo = 0, flen = 0; const uint8_t *fp = NULL;               /* the window of memory the program counter is in (a flash granule or the SRAM): instructions are fetched straight from it */
     if (c->powered_off) { c->at_gate = 1; return 0; }                          /* asleep: nothing runs (and it counts as idle) */
     c->stop = 0; c->idle_count = 0; c->inval = 0; c->at_gate = 0;
+    if (c->carry && count > 1) { const uint32_t t = c->carry < count ? c->carry : count; c->carry -= t; count -= t; }
     while (n < count) {
         uint32_t pc = c->r[15], off = pc - flo;
         if (__builtin_expect(off >= flen || c->inval, 0)) {
@@ -925,27 +950,34 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
         if (__builtin_expect(c->hookmask[pc & 0xFF], 0)) {
             if (c->verify_ret && pc == c->verify_ret && c->r[13] == c->verify_sp) {     /* verify: the real code has just returned */
                 int ok = c->r[0] == c->verify_r0;
+                c->nat_cost[0] = (uint32_t)(c->instr + n - c->verify_t0);
+#ifdef MEETS_NAT_LOG
+                if (meets_nat_log_n < 8192 && (meets_nat_log_kinds >> c->verify_kind & 1)) { uint32_t *e = meets_nat_log[meets_nat_log_n++]; e[0] = (uint32_t)c->verify_kind; e[1] = c->nat_cost[0]; e[2] = c->nat_feat[0]; e[3] = c->nat_feat[1]; e[4] = c->nat_feat[2]; }
+#endif
                 for (int k = 0; k < c->verify_writes; k++) if (RD16(c->verify_out[k]) != c->verify_val[k]) ok = 0;
                 if (ok) c->verify_ok++; else { c->verify_bad++; c->verify_last[0] = (uint32_t)c->verify_kind; c->verify_last[1] = c->r[0]; c->verify_last[2] = c->verify_r0; c->verify_last[3] = c->r[14]; }
                 c->verify_ret = 0;
             }
             if (c->native && (c->cpsr & F_T)) {
-                int kind = pc == NATIVE_SITES[0].entry ? 0 : pc == NATIVE_SITES[1].entry ? 1 : pc == NATIVE_SITES[2].entry ? 2 : -1;
+                const MeetsFw *f = c->fw;
+                int kind = !pc ? -1 : pc == f->nat_scan ? 0 : pc == f->nat_same_id ? 1 : pc == f->nat_bit ? 2 : -1;
                 if (kind >= 0 && c->native == 1) {
                     uint32_t out[2] = {0, 0}, val[2] = {0, 0}, lr = c->r[14]; int writes;
                     c->r[0] = native_answer(c, kind, out, val, &writes);
                     for (int k = 0; k < writes; k++) WR16(out[k], val[k]);
                     c->native_calls[kind]++;
                     if (lr & 1) { c->cpsr |= F_T; c->r[15] = lr & ~1u; } else { c->cpsr &= ~F_T; c->r[15] = lr & ~3u; }
-                    n++; continue;
+                    const uint32_t cost = native_cost(c, kind);                          /* the real code's instructions: emulated time keeps its pace */
+                    c->charged += cost - 1; n += cost; continue;
                 }
                 if (kind >= 0 && !c->verify_ret) {                                       /* verify: note the answer, let the real code run */
                     c->verify_r0 = native_answer(c, kind, c->verify_out, c->verify_val, &c->verify_writes);
                     c->verify_kind = kind; c->native_calls[kind]++;
                     c->verify_ret = c->r[14] & ~1u; c->verify_sp = c->r[13]; c->hookmask[c->verify_ret & 0xFF] = 1;
+                    c->verify_t0 = c->instr + n; c->nat_cost[1] = native_cost(c, kind);
                 }
             }
-            if (c->flash_found && native_flash_hook(c, pc)) { n++; continue; }
+            if (c->flash_found && native_flash_hook(c, pc)) { c->charged += c->hle_cost - 1; n += c->hle_cost; continue; }
             if (c->wait_found && c->native == 1 && c->idle_passes && (c->cpsr & F_T) && (c->cpsr & 0x1F) != 0x12)
                 for (int k = 0; k < 3; k++)
                     if (pc == NATIVE_WAITS[k].pc && !(RD8(NATIVE_WAIT_FLAGS) & NATIVE_WAITS[k].bit)) { c->stop = 1; c->wait_stops++; }   /* the rest of this tick would only spin */
@@ -957,7 +989,7 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
                 if (lr & 1) { c->cpsr |= F_T; c->r[15] = lr & ~1u; } else { c->cpsr &= ~F_T; c->r[15] = lr & ~3u; }
                 n++; continue;
             }
-            if (pc == c->fw->flash_write && !c->flash_found && flash_write_hle(c)) { n += c->hle_cost; continue; }
+            if (pc == c->fw->flash_write && !c->flash_mode && flash_write_hle(c)) { c->charged += c->hle_cost - 1; n += c->hle_cost; continue; }
             if (pc == c->fw->gate_main) c->gate_n[0]++; else if (pc == c->fw->gate_wait) c->gate_n[1]++; else if (pc == c->fw->gate_tick) c->gate_n[2]++;
             if ((pc == c->fw->gate_main || pc == c->fw->gate_wait || pc == c->fw->gate_tick) && c->idle_passes && ++c->idle_count >= c->idle_passes) { c->stop = 1; c->at_gate = 1; }     /* main-loop pass / key-combo wait loop / get_tick (delays poll it): the firmware is idle */
         }
@@ -974,6 +1006,7 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
             else { memcpy(c->spin_r, c->r, sizeof c->spin_r); c->spin_cpsr = c->cpsr; c->spin_ok = 1; }
         }
     }
+    if (n > count) c->carry += n - count;                                     /* a native call counted past the tick's end */
     c->instr += n;
     return n;
 }

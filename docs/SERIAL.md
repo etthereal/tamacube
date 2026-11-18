@@ -42,8 +42,8 @@ to get the list for the running game (this file is the same list). Some commands
 | `@` | * | iD, iD L, P's, 4U: the firmware's flash writes native / verify / off, until the next restart |
 | `M` `S` `G` | # | Meets: speed test, mark a save page changed, dump the save area |
 | `M` | | Tama-Go / Friends: core speed test on a copy of the game (3 s of toy time from power-on and from the running game) |
-| `N` | # | Meets: native functions on / verify (the real code runs and is compared) / off, until the next restart |
-| `E` | # | Meets: native saving on / verify (the real code writes and the flash is compared) / off, until the next restart |
+| `N` | # | Meets: the three hot functions done natively (found by the code search on every build, their real time counted): verify (the real code runs and is compared) / off / on, until the next restart; on at start |
+| `E` | # | Meets: Mara's native save loop (builds with the en v058 save code) on / verify (the real code writes and the flash is compared) / off, until the next restart; off at start, saves then go through the flash-write shortcut on every build |
 
 While the board is waiting for a ROM only `F`, `f`, `E`, `J`, `v` and `h` work.
 

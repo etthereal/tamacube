@@ -17,9 +17,11 @@ typedef struct {
     uint16_t before;            /* bytes from the window start to the hook */
     uint32_t hash;              /* FNV-1a over the masked units */
     uint32_t head[4];           /* the first four masked units */
+    uint8_t strict;             /* only pc-relative literal loads masked: the code must be the same instruction for instruction */
 } Pattern;
 
-enum { P_GATE_MAIN, P_GATE_WAIT, P_GATE_TICK, P_TIME0, P_TIME1, P_TIME2, P_FILL_G, P_FILL_PAL, P_FLASH_WRITE, P_N };
+enum { P_GATE_MAIN, P_GATE_WAIT, P_GATE_TICK, P_TIME0, P_TIME1, P_TIME2, P_FILL_G, P_FILL_PAL, P_FLASH_WRITE,
+       P_NAT_SCAN, P_NAT_SAME_ID_EN, P_NAT_SAME_ID_JP, P_NAT_BIT_EN, P_NAT_BIT_JP, P_N };
 static const Pattern PATTERNS[P_N] = {
     /* name           sram arm  n   before  hash         head */
     {"gate_main",   0, 0,  16, 0x00, 0xa7ae010eu, {0xb570u, 0x4b00u, 0x68dbu, 0x71bu}},          /* the main loop's pass */
@@ -31,6 +33,14 @@ static const Pattern PATTERNS[P_N] = {
     {"fill_g",      1, 0,  75, 0x00, 0x48202c84u, {0xb5f0u, 0x465fu, 0x4656u, 0x464du}},        /* the compositor's two entry points */
     {"fill_pal",    1, 0, 243, 0x00, 0x3ae31a44u, {0xb5f0u, 0x465fu, 0x4656u, 0x464du}},
     {"flash_write", 1, 1,   4, 0x00, 0xa9db2f51u, {0xe92d47f0u, 0xe1a07000u, 0xe1a08001u, 0xe20040ffu}},   /* the flash driver's write */
+    /* three small functions where busy ticks spend most of their time (found by Mara, done natively in meets_core.c): an image's first pixel
+     * of a palette colour, an ID compare and a bit lookup. The last two are compiled two ways (the English builds load the ID table's offset,
+     * the Japanese and Korean ones build it with movs / lsls), so each has a pattern from en v058 and one from jp v030. */
+    {"nat_scan",       0, 0, 137, 0x00, 0x5ec29783u, {0xb5f0u, 0x465fu, 0x4656u, 0x464du}, 1},
+    {"nat_same_id_en", 0, 0,  27, 0x00, 0xd373d8cau, {0xb510u, 0x7802u, 0x4b00u, 0x4900u}, 1},
+    {"nat_same_id_jp", 0, 0,  28, 0x00, 0x857e560cu, {0xb510u, 0x7802u, 0x23d9u, 0x9bu}, 1},
+    {"nat_bit_en",     0, 0,  23, 0x00, 0x8179a4a0u, {0xb510u, 0x2u, 0x2000u, 0x2a1du}, 1},
+    {"nat_bit_jp",     0, 0,  24, 0x00, 0xc89f29a3u, {0xb510u, 0x2u, 0x2000u, 0x2a1du}, 1},
 };
 /* inside fill_g / fill_pal (offsets from their entry): the literal loads that name the RAM they use, the BL to the per-pixel compositor,
  * and the ldrb that reads the object count (its offset field is 8 in the 2018-early 2019 builds, 4 in the later ones) */
@@ -46,12 +56,14 @@ static const Pattern PATTERNS[P_N] = {
 
 static inline uint32_t mask_t(uint32_t h) { return (h >= 0x4800u && h <= 0x4FFFu) ? 0xFF00u : h >= 0xF000u ? 0xF800u : (h & 0xF800u) == 0x7800u ? 0xF83Fu : 0xFFFFu; }
 static inline uint32_t mask_a(uint32_t w) { return (w & 0x0F7F0000u) == 0x051F0000u ? 0xFFFFF000u : ((w >> 24) & 0xFu) >= 0xAu ? 0xFF000000u : 0xFFFFFFFFu; }
+static inline uint32_t mask_ts(uint32_t h) { return (h >= 0x4800u && h <= 0x4FFFu) ? 0xFF00u : 0xFFFFu; }   /* strict: literal loads only */
+static inline uint32_t mask_p(const Pattern *p, uint32_t h) { return p->strict ? mask_ts(h) : mask_t(h); }
 
 static uint32_t unit(MeetsCore *c, const Pattern *p, uint32_t a)
 {
     if (p->arm) { const uint32_t w = meets_rd32(c, a); return w & mask_a(w); }
     const uint32_t h = (uint32_t)meets_rd8(c, a) | (uint32_t)meets_rd8(c, a + 1) << 8;
-    return h & mask_t(h);
+    return h & mask_p(p, h);
 }
 static int matches(MeetsCore *c, const Pattern *p, uint32_t a)
 {
@@ -76,7 +88,7 @@ static void scan(MeetsCore *c, int sram, uint32_t *res)
             if (p->sram != sram) continue;
             if (p->arm && mask_a(p->head[0]) != 0xFFFFFFFFu) { free(first); first = NULL; break; }        /* its low half may vary: no filter */
             if (p->arm) { first[(p->head[0] & 0xFFFFu) >> 3] |= (uint8_t)(1u << (p->head[0] & 7)); continue; }
-            for (uint32_t h = 0; h < 0x10000u; h++) if ((h & mask_t(h)) == p->head[0]) first[h >> 3] |= (uint8_t)(1u << (h & 7));
+            for (uint32_t h = 0; h < 0x10000u; h++) if ((h & mask_p(p, h)) == p->head[0]) first[h >> 3] |= (uint8_t)(1u << (h & 7));
         }
     }
     for (uint32_t blk = 0; blk < size; blk += MEETS_GRAN_SIZE) {
@@ -85,11 +97,11 @@ static void scan(MeetsCore *c, int sram, uint32_t *res)
         for (uint32_t o = 0; o + 4 <= MEETS_GRAN_SIZE; o += 2) {
             const uint32_t h = (uint32_t)m[o] | (uint32_t)m[o + 1] << 8;
             if (first && !(first[h >> 3] & (1u << (h & 7)))) continue;
-            const uint32_t ht = h & mask_t(h);
+            const uint32_t ht = h & mask_t(h), hs = h & mask_ts(h);
             const uint32_t w = (o & 2) ? 0 : (h | (uint32_t)m[o + 2] << 16 | (uint32_t)m[o + 3] << 24), wa = w & mask_a(w);
             for (int i = 0; i < P_N; i++) {
                 const Pattern *p = &PATTERNS[i];
-                if (p->sram != sram || (p->arm ? ((o & 2) || wa != p->head[0]) : ht != p->head[0])) continue;
+                if (p->sram != sram || (p->arm ? ((o & 2) || wa != p->head[0]) : (p->strict ? hs : ht) != p->head[0])) continue;
                 const uint32_t a = base + blk + o;
                 if (matches(c, p, a) && hits[i]++ == 0) res[i] = a + p->before;
             }
@@ -113,6 +125,13 @@ void meets_fw_scan_flash(MeetsCore *c)
     scan(c, 0, r);
     f->gate_main = r[P_GATE_MAIN]; f->gate_wait = r[P_GATE_WAIT]; f->gate_tick = r[P_GATE_TICK];
     if (r[P_TIME0] && r[P_TIME1] && r[P_TIME2]) for (int i = 0; i < 3; i++) f->time_sig[i] = r[P_TIME0 + i] | 1u;   /* Thumb return addresses */
+    /* the hot functions and the ID table the last two read: base + offset as each variant loads them, and both must name the same table */
+    const uint32_t se = r[P_NAT_SAME_ID_EN], sj = r[P_NAT_SAME_ID_JP], be = r[P_NAT_BIT_EN], bj = r[P_NAT_BIT_JP];
+    const uint32_t s = se ? se : sj, b = be ? be : bj;
+    const uint32_t ids = se ? literal(c, se + 6) + literal(c, se + 4) : sj ? literal(c, sj + 8) + 0x364u : 0;
+    const uint32_t idb = be ? literal(c, be + 0x14) + literal(c, be + 0x18) : bj ? literal(c, bj + 0x14) + 0x364u : 0;
+    f->nat_scan = r[P_NAT_SCAN];
+    if (s && b && ids == idb && in_sram(ids)) { f->nat_same_id = s; f->nat_bit = b; f->nat_id = ids; f->nat_jp = sj != 0; }
     f->flash_scanned = 1;
 }
 

@@ -33,6 +33,9 @@ typedef struct MeetsFw {
     uint32_t flash_write;                            /* SRAM: the flash driver's write(address, buffer, length) (done natively) */
     uint32_t time_edit;                              /* SRAM: the time-setting screen's month word; day, hour (0-23) and minute follow at +4, +8, +12 (found on the stack the first time the screen is open) */
     uint32_t time_sig[3];                            /* flash: the return addresses the frames above it hold at time_edit + 44, + 52 and + 144: they say the screen is open */
+    uint32_t nat_scan, nat_same_id, nat_bit;         /* flash: three hot functions done natively (meets_core.c native_*), 0 where not found */
+    uint32_t nat_id;                                 /* SRAM: the 4-byte ID and bit table the last two read */
+    uint8_t nat_jp;                                  /* the last two are compiled the Japanese way (one instruction longer each) */
     uint8_t flash_scanned, sram_scanned;             /* the two searches have run (the flash one at load, the SRAM one once the firmware has copied its routines there) */
 } MeetsFw;
 void meets_fw_scan_flash(MeetsCore *c);
@@ -124,6 +127,11 @@ struct MeetsCore {
     uint32_t wait_stops;          /* ticks ended early because the firmware was waiting for a timer */
     uint32_t verify_ok, verify_bad, verify_ret, verify_sp, verify_r0, verify_out[2], verify_val[2], verify_last[4];
     int      verify_kind, verify_writes;
+    uint64_t verify_t0;           /* instructions run when the verified call started (what the real code cost) */
+    uint32_t nat_cost[3];         /* debug: the last verified call's real cost, and its native estimate */
+    uint32_t nat_feat[3];         /* debug: the scan's palette steps and bytes looked at */
+    uint64_t charged;             /* instructions counted for work done natively (included in instr) */
+    uint32_t carry;               /* counted native work that ran past the end of a tick: the next ticks give it their time, as the real code would have taken it */
 };
 
 /* setup: the caller provides the SRAM (256 KB, zeroed) and loads rom[] granules; then meets_reset() */
