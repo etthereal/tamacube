@@ -200,31 +200,31 @@ static bool tapOutsidePanel(int ty) {
 
 // ---- game selection --------------------------------------------------------------------------------------------------------
 
-struct GameEntry {
-  char name[24];
-  char tag[12];  // the handheld's name
-  bool isSmart;  // the Smart app (app1), not a ROM
-  bool isPix;    // the Pix app (app2), not a ROM
-  char path[48];
-};
-constexpr int MAX_ENTRIES = CARD_ROM_MAX + 2;
-static GameEntry entries[MAX_ENTRIES];
-static uint8_t entryGroup[MAX_ENTRIES];  // BoardGroup of each entry: Meets, Classic and Digimon are one row each, opened like a folder
+// The games as TamaBoard's board_games describes them (the Smart and Pix apps show the same list from the same code): a family with
+// two or more games is one row, opened like a folder.
+constexpr int MAX_ENTRIES = CARD_ROM_MAX + 3;  // the ROMs, the Smart, and the Pix app's two games
+constexpr const char *PIX_GAME_KEY = "pxgame";  // the Pix app's note of which of its games it plays
+static BoardGame entries[MAX_ENTRIES];
+static uint8_t entryGroup[MAX_ENTRIES];  // BoardGroup of each entry
 static int entryCount = 0;
 static int16_t rows[MAX_ENTRIES];        // what the list shows now: an entry's index, or -group for a group's row (boardGamesView)
 static int rowCount = 0;
 static uint8_t openGroup = BOARD_GROUP_NONE;  // the group whose games are shown, or none: the top level
 
-static bool isRunning(const GameEntry &e) {
-  return !e.isSmart && !e.isPix && !strcmp(e.path, game.path);
+static bool isRunning(const BoardGame &e) {
+  return e.app == BOARD_APP_TAMA && !strcmp(e.path, game.path);
 }
 
 static bool listFromSmart = false;  // the list was opened from the Smart app: that is the game being played
 static bool listFromPix = false;    // ... or from the Pix app
 
 // The row marked "playing" and selected when the list opens.
-static bool isPlaying(const GameEntry &e) {
-  return listFromSmart ? e.isSmart : listFromPix ? e.isPix : isRunning(e);
+static bool isPlaying(const BoardGame &e) {
+  if (listFromSmart)
+    return e.app == BOARD_APP_SMART;
+  if (listFromPix)
+    return e.app == BOARD_APP_PIX && (e.version == BOARD_PIX_AS_LEFT || e.version == prefs.getUChar(PIX_GAME_KEY, 0));
+  return isRunning(e);
 }
 
 // A group's row is "playing" when the game being played is in it.
@@ -241,30 +241,14 @@ static bool rowIsPlaying(int row) {
 
 static void buildEntries() {
   entryCount = 0;
-  for (int i = 0; i < cardRomCount && entryCount < MAX_ENTRIES; i++) {
-    GameEntry &e = entries[entryCount];
-    memset(&e, 0, sizeof e);
-    romLabelOf(cardRoms[i].path, e.name, 17);
-    strcpy(e.path, cardRoms[i].path);
-    strcpy(e.tag, cardRoms[i].group == BOARD_GROUP_DIGIMON ? "Digimon" : ROM_PROFILES[cardRoms[i].profile].title);
-    entryGroup[entryCount++] = cardRoms[i].group;
+  for (int i = 0; i < cardRomCount && entryCount < CARD_ROM_MAX; i++) {
+    const CardRom &r = cardRoms[i];
+    boardGameFill(&entries[entryCount++], ROM_PROFILES[r.profile].title, r.path, r.group, r.build);
   }
-  if (entryCount < MAX_ENTRIES && smartAppInstalled()) {
-    GameEntry &e = entries[entryCount];
-    memset(&e, 0, sizeof e);
-    strcpy(e.name, "smart");  // named and tagged like the ROMs above it (it is the other app on the chip, but that is not the owner's concern)
-    strcpy(e.tag, "Smart");
-    e.isSmart = true;
-    entryGroup[entryCount++] = BOARD_GROUP_NONE;
-  }
-  if (entryCount < MAX_ENTRIES && pixAppInstalled()) {  // the same for the Pix app in app2
-    GameEntry &e = entries[entryCount];
-    memset(&e, 0, sizeof e);
-    strcpy(e.name, "pix");
-    strcpy(e.tag, "Pix");
-    e.isPix = true;
-    entryGroup[entryCount++] = BOARD_GROUP_NONE;
-  }
+  boardGamesAddApps(entries, &entryCount, MAX_ENTRIES, cardPixFiles);  // the Smart, and the Pix app's games, where installed
+  boardGamesSort(entries, entryCount);  // each family's versions in their own order, not the card's
+  for (int i = 0; i < entryCount; i++)
+    entryGroup[i] = entries[i].group;
 }
 
 // Shows the top level (BOARD_GROUP_NONE) or one group's games; returns the row to select: the playing one, else the first.
@@ -290,14 +274,8 @@ static void drawGameList(uint16_t *canvas, int selected, int scroll, const char 
   for (int r = 0; r < SWITCH_VISIBLE_ROWS && scroll + r < rowCount; r++) {
     const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H;
     const bool playing = rowIsPlaying(i);
-    char name[24], tag[16];
-    if (rows[i] >= 0) {
-      strlcpy(name, entries[rows[i]].name, sizeof name);
-      strlcpy(tag, entries[rows[i]].tag, sizeof tag);
-    } else {  // a group: its name, and how many games it holds
-      strlcpy(name, boardGroupName(-rows[i]), sizeof name);
-      snprintf(tag, sizeof tag, "%d games >", boardGroupSize(entryGroup, entryCount, -rows[i]));
-    }
+    char name[24], tag[20];  // a family and how many versions it holds, or a game (boardGamesRowText)
+    boardGamesRowText(entries, entryCount, rows[i], openGroup, name, sizeof name, tag, sizeof tag);
     if (i == selected)
       uiFillRound(48, top, 384, 40, 14, COLOUR_SELECTION, 16);
     uiText(UI_FONT_BODY, 76, top + 28, name, UI_WHITE);
@@ -383,8 +361,10 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request) {
         drawGameList(canvas, selected, scroll, nullptr, true);  // the title changes: the whole panel
         uiPush(canvas, 0, UI_H);
       } else if (choose) {
-        const GameEntry &e = entries[rows[selected]];
-        request->kind = e.isSmart ? SWITCH_SMART : e.isPix ? SWITCH_PIX : (isRunning(e) ? SWITCH_RELOAD : SWITCH_ROM);
+        const BoardGame &e = entries[rows[selected]];
+        request->kind = e.app == BOARD_APP_SMART ? SWITCH_SMART : e.app == BOARD_APP_PIX ? SWITCH_PIX : (isRunning(e) ? SWITCH_RELOAD : SWITCH_ROM);
+        if (e.app == BOARD_APP_PIX && e.version != BOARD_PIX_AS_LEFT)
+          prefs.putUChar(PIX_GAME_KEY, e.version);  // which of its games the Pix app starts
         strlcpy(request->path, e.path, sizeof request->path);
         picked = done = true;
       }

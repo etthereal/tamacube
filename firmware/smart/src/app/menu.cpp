@@ -277,7 +277,7 @@ void switchToTamagotchiApp() {
 // the owner asked for the same feel in every emulator). The games come from TamaBoard's boardGamesList, the layout, colours and
 // keys from the Tamagotchi app's menus.cpp; the Pix app has the same. Nothing is saved or restarted until another game is chosen;
 // then it is as in the Tamagotchi app: a black panel while this game is saved, a restart, and the chosen game's own start.
-// The list as boardGamesList gives it and as it is shown: Meets, Classic and Digimon are one row each, opened like a folder
+// The list as boardGamesList gives it and as it is shown: a family with two or more games is one row, opened like a folder
 // (boardGamesView). All of it in PSRAM while the list is open: this app's internal RAM has no 1.4 KB to spare (the linker said so).
 struct GameList {
   BoardGame games[BOARD_GAMES_MAX];
@@ -315,7 +315,7 @@ static bool rowIsPlaying(int row) {
   const int16_t r = list->rows[row];
   if (r >= 0)
     return list->games[r].app == BOARD_APP_SMART;
-  return false;  // the Smart is never in a group
+  return false;  // the Smart is a family of one: never behind a folder's row
 }
 
 // Shows every game (BOARD_GROUP_NONE) or one group's; returns the row to select: the Smart's, else the first.
@@ -348,14 +348,8 @@ static void drawGameList(uint16_t *canvas, int selected, int scroll, const char 
   for (int r = 0; r < SWITCH_VISIBLE_ROWS && scroll + r < rowCount; r++) {
     const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H;
     const bool playing = rowIsPlaying(i);
-    char name[24], tag[16];
-    if (list->rows[i] >= 0) {
-      strlcpy(name, list->games[list->rows[i]].name, sizeof name);
-      strlcpy(tag, list->games[list->rows[i]].tag, sizeof tag);
-    } else {  // a group: its name, and how many games it holds
-      strlcpy(name, boardGroupName(-list->rows[i]), sizeof name);
-      snprintf(tag, sizeof tag, "%d games >", boardGroupSize(list->group, listedCount, -list->rows[i]));
-    }
+    char name[24], tag[20];  // a family and how many versions it holds, or a game (boardGamesRowText)
+    boardGamesRowText(list->games, listedCount, list->rows[i], list->open, name, sizeof name, tag, sizeof tag);
     if (i == selected)
       uiFillRound(48, top, 384, 40, 14, COLOUR_SELECTION, 16);
     uiText(UI_FONT_BODY, 76, top + 28, name, UI_WHITE);

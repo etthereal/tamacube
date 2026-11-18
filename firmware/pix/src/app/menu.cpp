@@ -184,7 +184,7 @@ static bool switchVersion() {
 // beside the Tamagotchi app's own instant list). The games come from TamaBoard's boardGamesList, the layout, colours and keys from
 // the Tamagotchi app's menus.cpp. Nothing is saved or restarted until another game is chosen; then it is as in that app: a black
 // panel while this game is saved, a restart, and the chosen game's own start.
-// The list as boardGamesList gives it and as it is shown: Meets, Classic and Digimon are one row each, opened like a folder
+// The list as boardGamesList gives it and as it is shown: a family with two or more games is one row, opened like a folder
 // (boardGamesView). In PSRAM while the list is open, as in the Smart app.
 struct GameList {
   BoardGame games[BOARD_GAMES_MAX];
@@ -220,12 +220,24 @@ static void forgetGames() {
   listedCount = 0;
 }
 
-static bool rowIsPlaying(int row) {
-  const int16_t r = list->rows[row];
-  return r >= 0 && list->games[r].app == BOARD_APP_PIX;  // the Pix is never in a group
+// The Pix game this app is running (a card without either file lists one "Pix": that is it).
+static bool gameIsPlaying(const BoardGame &g) {
+  return g.app == BOARD_APP_PIX && (g.version == BOARD_PIX_AS_LEFT || g.version == gameIndex());
 }
 
-// Shows every game (BOARD_GROUP_NONE) or one group's; returns the row to select: the Pix's, else the first.
+// A family's row is "playing" when the game being played is in it.
+static bool rowIsPlaying(int row) {
+  const int16_t r = list->rows[row];
+  if (r >= 0)
+    return gameIsPlaying(list->games[r]);
+  for (int i = 0; i < listedCount; i++) {
+    if (list->group[i] == -r && gameIsPlaying(list->games[i]))
+      return true;
+  }
+  return false;
+}
+
+// Shows the top level (BOARD_GROUP_NONE) or one family's games; returns the row to select: the playing one, else the first.
 static int openView(uint8_t group) {
   list->open = group;
   list->rowCount = boardGamesView(list->group, listedCount, group, list->rows, BOARD_GAMES_MAX);
@@ -259,14 +271,8 @@ static void drawGameList(uint16_t *canvas, int selected, int scroll, const char 
   for (int r = 0; r < SWITCH_VISIBLE_ROWS && scroll + r < rowCount; r++) {
     const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H;
     const bool playing = rowIsPlaying(i);
-    char name[24], tag[16];
-    if (list->rows[i] >= 0) {
-      strlcpy(name, list->games[list->rows[i]].name, sizeof name);
-      strlcpy(tag, list->games[list->rows[i]].tag, sizeof tag);
-    } else {  // a group: its name, and how many games it holds
-      strlcpy(name, boardGroupName(-list->rows[i]), sizeof name);
-      snprintf(tag, sizeof tag, "%d games >", boardGroupSize(list->group, listedCount, -list->rows[i]));
-    }
+    char name[24], tag[20];  // a family and how many versions it holds, or a game (boardGamesRowText)
+    boardGamesRowText(list->games, listedCount, list->rows[i], list->open, name, sizeof name, tag, sizeof tag);
     if (i == selected)
       uiFillRound(48, top, 384, 40, 14, COLOUR_SELECTION, 16);
     uiText(UI_FONT_BODY, 76, top + 28, name, UI_WHITE);
@@ -289,8 +295,21 @@ void menuPrintGames() {  // serial G: the list as "Game selection" would show it
   Serial.printf("[pix] game list: %d games, read in %u ms\n", listedCount, (unsigned)took);
   for (int i = 0; i < listedCount; i++) {
     const BoardGame &g = list->games[i];
-    Serial.printf("[pix]   %2d %-16s %-11s %-8s %s\n", i + 1, g.name, g.app == BOARD_APP_PIX ? "playing" : g.tag,
+    Serial.printf("[pix]   %2d %-18s %-14s %-11s %-10s %s\n", i + 1, g.full, g.name, gameIsPlaying(g) ? "playing" : g.tag,
                   g.group ? boardGroupName(g.group) : "-", g.path);
+  }
+  for (int view = 0; view < BOARD_GROUP_COUNT; view++) {  // what is shown: the top level, then each folder
+    const int count = boardGamesView(list->group, listedCount, (uint8_t)view, list->rows, BOARD_GAMES_MAX);
+    if (view && boardGroupSize(list->group, listedCount, (uint8_t)view) < 2)
+      continue;
+    Serial.printf("[pix] %s:\n", view ? boardGroupName((uint8_t)view) : "Switch Tamagotchi");
+    list->rowCount = count;
+    list->open = (uint8_t)view;
+    for (int r = 0; r < count; r++) {
+      char name[24], tag[20];
+      boardGamesRowText(list->games, listedCount, list->rows[r], (uint8_t)view, name, sizeof name, tag, sizeof tag);
+      Serial.printf("[pix]     %-18s %s\n", name, rowIsPlaying(r) ? "playing" : tag);
+    }
   }
   Serial.setTxTimeoutMs(0);
   forgetGames();
@@ -358,11 +377,11 @@ static bool runGameList(uint16_t *canvas) {
       uiPush(canvas, 0, UI_H);
     } else if (choose) {
       const BoardGame &g = list->games[list->rows[selected]];
-      if (g.app == BOARD_APP_PIX) {
+      if (gameIsPlaying(g)) {
         forgetGames();
         return true;
       }
-      startGame(g);  // returns only when its app is missing
+      startGame(g);  // returns only when its app is missing (the other Pix game: saved, chosen, and a restart into this app)
       uiSetTarget(canvas);
       drawPanel(canvas, listTitle());
       drawGameList(canvas, selected, scroll, g.app == BOARD_APP_SMART ? "Smart app not installed" : "Tamagotchi app not installed");

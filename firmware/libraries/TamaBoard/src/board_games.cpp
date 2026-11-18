@@ -14,7 +14,7 @@ struct KnownRom {
 static const KnownRom KNOWN_ROMS[] = {
     {"P's", 0x024FDFE6u, 0x400000},
     {"iD L", 0x024CA8FEu, 0x400000},
-    {"iD L", 0x024CAA72u, 0x400000},
+    {"iD L E", 0x024CAA72u, 0x400000},  // the English one
     {"iD L 15th", 0x024BD18Au, 0x400000},
     {"Spacey", 0x024C14F6u, 0x400000},
     {"iD", 0x00C907FAu, 0},
@@ -72,9 +72,65 @@ static const char *titleOfSmallRom(File &f, size_t size) {
   return "Classic";
 }
 
-uint8_t boardGameGroup(const char *title, const char *path, const uint8_t head[4]) {
-  if (!strcmp(title, "Meets"))
-    return BOARD_GROUP_MEETS;
+// The families of the Epson games, by the Tamagotchi app's title: the version's name in its folder and on a row of its own.
+struct Version {
+  const char *title;
+  uint8_t group;
+  const char *name, *full;
+};
+static const Version VERSIONS[] = {
+    {"iD L", BOARD_GROUP_IDL, "iD L", "iD L"},
+    {"iD L E", BOARD_GROUP_IDL, "iD L E", "iD L E"},
+    {"Spacey", BOARD_GROUP_IDL, "Spacey", "iD L Spacey"},
+    {"iD L 15th", BOARD_GROUP_IDL, "15th", "iD L 15th"},
+    {"iD", BOARD_GROUP_ID, "iD", "iD"},
+    {"iD Melody", BOARD_GROUP_ID, "Melody", "iD Melody"},
+    {"4U", BOARD_GROUP_4U, "4U", "4U"},
+    {"4U+", BOARD_GROUP_4U, "4U+", "4U+"},
+    {"Plus Color", BOARD_GROUP_PLUS_COLOR, "Plus Color", "Plus Color"},
+    {"Hexagontchi", BOARD_GROUP_PLUS_COLOR, "Hexagontchi", "Hexagontchi"},
+    {"P's", BOARD_GROUP_PS, "P's", "P's"},
+};
+
+// The Meets and On builds, by the word at BOARD_MEETS_BUILD_OFFSET (the same in the owner's translated copies of a build): the
+// twelve dumps the owner has. A build not listed here is a Meets called by its file's name.
+struct MeetsBuild {
+  uint32_t word;
+  uint8_t group;
+  const char *name, *full, *build;
+};
+static const MeetsBuild MEETS_BUILDS[] = {
+    {0x001DC8B0u, BOARD_GROUP_MEETS, "Fairy", "Meets Fairy", "v030"},
+    {0x001DE300u, BOARD_GROUP_MEETS, "Magic", "Meets Magic", "v031"},
+    {0x001DE64Cu, BOARD_GROUP_MEETS, "Magic", "Meets Magic", "v046"},
+    {0x001DE85Cu, BOARD_GROUP_MEETS, "Magic", "Meets Magic", "v061"},
+    {0x001E5C04u, BOARD_GROUP_MEETS, "Pastel", "Meets Pastel", "v055"},
+    {0x001E3EC4u, BOARD_GROUP_MEETS, "Pastel", "Meets Pastel", "v059"},
+    {0x001E3E44u, BOARD_GROUP_MEETS, "Sanrio", "Meets Sanrio", "v056"},
+    {0x001E50CCu, BOARD_GROUP_MEETS, "Fantasy", "Meets Fantasy", "v047"},
+    {0x001E4E44u, BOARD_GROUP_MEETS, "Sweets", "Meets Sweets", "v062"},
+    {0x001E41C4u, BOARD_GROUP_ON, "Magic", "ON Magic", "v058"},
+    {0x001E277Cu, BOARD_GROUP_ON, "Fairy", "ON Fairy", "v057"},
+    {0x001DF164u, BOARD_GROUP_ON, "Wonder Garden", "ON Wonder Garden", "v063"},
+};
+
+static const MeetsBuild *meetsBuild(uint32_t word) {
+  for (const MeetsBuild &b : MEETS_BUILDS) {
+    if (b.word == word)
+      return &b;
+  }
+  return nullptr;
+}
+
+uint8_t boardGameGroup(const char *title, const char *path, const uint8_t head[4], uint32_t build) {
+  if (!strcmp(title, "Meets")) {
+    const MeetsBuild *b = meetsBuild(build);
+    return b ? b->group : BOARD_GROUP_MEETS;
+  }
+  for (const Version &v : VERSIONS) {
+    if (!strcmp(title, v.title))
+      return v.group;
+  }
   if (strcmp(title, "Classic"))
     return BOARD_GROUP_NONE;
   static const uint8_t DIGIMON_HEAD[4] = {0x71, 0x0B, 0x87, 0x05};
@@ -87,8 +143,59 @@ uint8_t boardGameGroup(const char *title, const char *path, const uint8_t head[4
   return BOARD_GROUP_CLASSIC;
 }
 
+void boardGameFill(BoardGame *g, const char *title, const char *path, uint8_t group, uint32_t build) {
+  memset(g, 0, sizeof *g);
+  const char *base = strrchr(path, '/');  // "/roms/My Tama.bin" -> "My Tama"
+  base = base ? base + 1 : path;
+  size_t length = strlen(base);
+  if (length > 4 && !strcasecmp(base + length - 4, ".bin"))
+    length -= 4;
+  if (length >= LISTED_NAME)
+    length = LISTED_NAME - 1;
+  memcpy(g->file, base, length);
+  strlcpy(g->tag, group == BOARD_GROUP_DIGIMON ? "Digimon" : title, sizeof g->tag);  // the classics' chip, but not a Tamagotchi
+  strlcpy(g->path, path, sizeof g->path);
+  g->app = BOARD_APP_TAMA;
+  g->group = group;
+  g->version = BOARD_PIX_AS_LEFT;
+  g->order = BOARD_ORDER_LAST;
+  const char *name = nullptr, *full = nullptr;
+  const MeetsBuild *b = !strcmp(title, "Meets") ? meetsBuild(build) : nullptr;
+  if (b) {
+    name = b->name;
+    full = b->full;
+    strlcpy(g->build, b->build, sizeof g->build);
+    g->order = (uint8_t)(b - MEETS_BUILDS);
+  }
+  for (const Version &v : VERSIONS) {
+    if (!name && !strcmp(title, v.title)) {
+      name = v.name;
+      full = v.full;
+      g->order = (uint8_t)(&v - VERSIONS);
+    }
+  }
+  if (!name && group == BOARD_GROUP_NONE)  // Tama-Go, Friends: the handheld is the name
+    name = full = title;
+  if (!name)  // a classic, a Digimon, a Meets build without a name: the file's
+    name = full = g->file;
+  strlcpy(g->name, name, sizeof g->name);
+  strlcpy(g->full, full, sizeof g->full);
+}
+
+void boardGamesSort(BoardGame *games, int n) {
+  for (int i = 1; i < n; i++) {  // insertion sort: stable, and the list is short
+    const BoardGame moved = games[i];
+    int j = i;
+    while (j > 0 && games[j - 1].order > moved.order) {
+      games[j] = games[j - 1];
+      j--;
+    }
+    games[j] = moved;
+  }
+}
+
 const char *boardGroupName(uint8_t group) {
-  static const char *const NAMES[BOARD_GROUP_COUNT] = {"", "Meets", "Classic", "Digimon"};
+  static const char *const NAMES[BOARD_GROUP_COUNT] = {"", "iD L", "iD", "4U", "Plus Color", "P's", "Meets", "ON", "Classic", "Digimon", "Smart", "Pix"};
   return group < BOARD_GROUP_COUNT ? NAMES[group] : "";
 }
 
@@ -101,39 +208,63 @@ int boardGroupSize(const uint8_t *groupOf, int n, uint8_t group) {
 
 int boardGamesView(const uint8_t *groupOf, int n, uint8_t open, int16_t *rows, int max) {
   int count = 0;
-  bool shown[BOARD_GROUP_COUNT] = {};
-  for (int i = 0; i < n && count < max; i++) {
-    const uint8_t g = groupOf[i];
-    if (open != BOARD_GROUP_NONE) {
-      if (g == open)
+  if (open != BOARD_GROUP_NONE) {
+    for (int i = 0; i < n && count < max; i++) {
+      if (groupOf[i] == open)
         rows[count++] = (int16_t)i;
-    } else if (g == BOARD_GROUP_NONE || boardGroupSize(groupOf, n, g) < 2) {
-      rows[count++] = (int16_t)i;
-    } else if (!shown[g]) {
-      shown[g] = true;
+    }
+    return count;
+  }
+  for (uint8_t g = BOARD_GROUP_NONE + 1; g <= BOARD_GROUP_COUNT; g++) {
+    if (g == BOARD_GROUP_SMART || g == BOARD_GROUP_COUNT) {  // the games of no family: after the ROMs' families, before the apps
+      for (int i = 0; i < n && count < max; i++) {
+        if (g == BOARD_GROUP_SMART ? groupOf[i] == BOARD_GROUP_NONE : groupOf[i] >= BOARD_GROUP_COUNT)
+          rows[count++] = (int16_t)i;
+      }
+      if (g == BOARD_GROUP_COUNT)
+        break;
+    }
+    const int size = boardGroupSize(groupOf, n, g);
+    if (size >= 2 && count < max) {
       rows[count++] = (int16_t)-g;
+    } else if (size == 1) {
+      for (int i = 0; i < n && count < max; i++) {
+        if (groupOf[i] == g)
+          rows[count++] = (int16_t)i;
+      }
     }
   }
   return count;
 }
 
-static void add(BoardGame *out, int *count, const char *path, const char *title, const uint8_t head[4]) {
-  BoardGame &g = out[(*count)++];
-  memset(&g, 0, sizeof g);
-  const char *base = strrchr(path, '/');  // "/roms/My Tama.bin" -> "My Tama"
-  base = base ? base + 1 : path;
-  size_t length = strlen(base);
-  if (length > 4 && !strcasecmp(base + length - 4, ".bin"))
-    length -= 4;
-  if (length >= LISTED_NAME)
-    length = LISTED_NAME - 1;
-  memcpy(g.name, base, length);
-  strlcpy(g.tag, title, sizeof g.tag);
-  strlcpy(g.path, path, sizeof g.path);
-  g.app = BOARD_APP_TAMA;
-  g.group = boardGameGroup(title, path, head);
-  if (g.group == BOARD_GROUP_DIGIMON)
-    strlcpy(g.tag, "Digimon", sizeof g.tag);  // the same chip as the classics, but not a Tamagotchi
+void boardGamesRowText(const BoardGame *games, int n, int16_t row, uint8_t open, char *name, size_t nameSize, char *tag, size_t tagSize) {
+  if (row < 0) {
+    int size = 0;
+    for (int i = 0; i < n; i++)
+      size += games[i].group == -row;
+    strlcpy(name, boardGroupName((uint8_t)-row), nameSize);
+    snprintf(tag, tagSize, "%d versions >", size);
+    return;
+  }
+  const BoardGame &g = games[row];
+  strlcpy(name, open != BOARD_GROUP_NONE ? g.name : g.full, nameSize);
+  tag[0] = 0;
+  bool twin = false, sameBuild = false;  // another row reads the same: each says its firmware version, or (the same build) its file
+  for (int i = 0; i < n; i++) {
+    if (i != row && games[i].group == g.group && !strcmp(games[i].name, g.name)) {
+      twin = true;
+      if (!g.build[0] || !strcmp(games[i].build, g.build))
+        sameBuild = true;
+    }
+  }
+  if (twin)
+    strlcpy(tag, sameBuild ? g.file : g.build, tagSize);
+  if (!tag[0] && g.file[0] && !strcmp(g.name, g.file))  // called by its file: say what it is
+    strlcpy(tag, g.tag, tagSize);
+}
+
+static void add(BoardGame *out, int *count, const char *path, const char *title, const uint8_t head[4], uint32_t build) {
+  boardGameFill(&out[(*count)++], title, path, boardGameGroup(title, path, head, build), build);
 }
 
 static void scanDirectory(const char *dir, BoardGame *out, int *count, int max) {
@@ -162,8 +293,13 @@ static void scanDirectory(const char *dir, BoardGame *out, int *count, int max) 
       const char *title = titleOf(size, vectorAtStart, vectorAt4M);
       if (!title)
         title = titleOfSmallRom(f, size);
+      uint32_t build = 0;
+      if (title && !strcmp(title, "Meets") && size >= BOARD_MEETS_BUILD_OFFSET + 4) {
+        f.seek(BOARD_MEETS_BUILD_OFFSET);
+        f.read((uint8_t *)&build, 4);
+      }
       if (title)  // files that are not a ROM the Tamagotchi app knows are not listed
-        add(out, count, f.path(), title, (const uint8_t *)&vectorAtStart);
+        add(out, count, f.path(), title, (const uint8_t *)&vectorAtStart, build);
     }
     f.close();
   }
@@ -196,20 +332,55 @@ int boardGamesList(BoardGame *out, int max) {
       esp_partition_read(rom, 0x400000, &vectorAt4M, 4);
     const char *title = titleOf(rom->size, vectorAtStart, vectorAt4M);
     if (title)
-      add(out, &count, FLASH_ROM_PATH, title, (const uint8_t *)&vectorAtStart);
+      add(out, &count, FLASH_ROM_PATH, title, (const uint8_t *)&vectorAtStart, 0);
   }
   scanDirectory("/", out, &count, romsMax);
   scanDirectory("/roms", out, &count, romsMax);
-  for (const BoardApp app : {BOARD_APP_SMART, BOARD_APP_PIX}) {
-    if (count < max && appPartition(app)) {
-      BoardGame &g = out[count++];
-      memset(&g, 0, sizeof g);
-      strcpy(g.name, app == BOARD_APP_SMART ? "smart" : "pix");
-      strcpy(g.tag, app == BOARD_APP_SMART ? "Smart" : "Pix");
-      g.app = app;
-    }
-  }
+  boardGamesAddApps(out, &count, max, boardPixFiles());
+  boardGamesSort(out, count);
   return count;
+}
+
+// The Pix app's games, as its game.cpp has them: the "pxgame" choice is the index here.
+struct PixVersion {
+  const char *name, *path;
+};
+static const PixVersion PIX_VERSIONS[] = {{"Pix Party", "/pix_party.bin"}, {"Pix", "/pix_v3.bin"}};
+constexpr const char *PIX_GAME_KEY = "pxgame";
+
+uint8_t boardPixFiles() {
+  uint8_t files = 0;
+  for (int i = 0; i < 2; i++) {
+    if (SD.exists(PIX_VERSIONS[i].path))
+      files |= (uint8_t)(1 << i);
+  }
+  return files;
+}
+
+static void addApp(BoardGame *out, int *count, BoardApp app, const char *name, uint8_t version, const char *path) {
+  BoardGame &g = out[(*count)++];
+  memset(&g, 0, sizeof g);
+  strlcpy(g.name, name, sizeof g.name);
+  strlcpy(g.full, name, sizeof g.full);
+  strlcpy(g.tag, app == BOARD_APP_SMART ? "Smart" : "Pix", sizeof g.tag);
+  strlcpy(g.path, path, sizeof g.path);
+  g.app = app;
+  g.group = app == BOARD_APP_SMART ? BOARD_GROUP_SMART : BOARD_GROUP_PIX;
+  g.version = version;
+  g.order = version;  // Pix Party before Pix
+}
+
+void boardGamesAddApps(BoardGame *out, int *count, int max, uint8_t pixFiles) {
+  if (*count < max && appPartition(BOARD_APP_SMART))
+    addApp(out, count, BOARD_APP_SMART, "Smart", BOARD_PIX_AS_LEFT, "");
+  if (!appPartition(BOARD_APP_PIX))
+    return;
+  for (int i = 0; i < 2; i++) {
+    if ((pixFiles & (1 << i)) && *count < max)
+      addApp(out, count, BOARD_APP_PIX, PIX_VERSIONS[i].name, (uint8_t)i, PIX_VERSIONS[i].path);
+  }
+  if (!pixFiles && *count < max)  // no card to look at, or neither file: the app says so itself
+    addApp(out, count, BOARD_APP_PIX, "Pix", BOARD_PIX_AS_LEFT, "");
 }
 
 bool boardGamesInstalled(const BoardGame &game) {
@@ -223,6 +394,8 @@ bool boardGamesStart(const BoardGame &game, Preferences &prefs) {
   prefs.putBool("pickgame", false);  // straight into the game: the list has been shown here
   prefs.putBool("fromsmart", false);
   prefs.putBool("frompix", false);
+  if (game.app == BOARD_APP_PIX && game.version != BOARD_PIX_AS_LEFT)
+    prefs.putUChar(PIX_GAME_KEY, game.version);  // which of its games the Pix app starts (its game.cpp reads this)
   // A ROM other than the one the Tamagotchi app played last starts with a reset-button press, as when that app switches games
   // itself (its lifecycleBootPick); the one it played last goes on from where it was left.
   if (game.app == BOARD_APP_TAMA && prefs.getString("sdpath", "") != game.path) {

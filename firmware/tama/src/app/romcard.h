@@ -22,12 +22,14 @@ extern const int ROM_PROFILE_COUNT;
 struct CardRom {
   char path[48];
   int8_t profile;  // index into ROM_PROFILES
-  uint8_t group;   // BoardGroup (TamaBoard's board_games.h): the game list shows Meets, Classic and Digimon as one row each
+  uint8_t group;   // BoardGroup (TamaBoard's board_games.h): the game list shows a family of two or more games as one row
+  uint32_t build;  // a Meets / On image: the word that says which build it is (BOARD_MEETS_BUILD_OFFSET), else 0
 };
 constexpr int CARD_ROM_MAX = 32;
 constexpr const char *FLASH_ROM_PATH = "/flash/Built-in.bin";  // not a file: the name of the game held in flash ("rom" partition, or the devkit's fixed space)
 extern CardRom cardRoms[CARD_ROM_MAX];
 extern int cardRomCount;
+extern uint8_t cardPixFiles;  // which of the Pix app's game files the last cardScan saw (BOARD_PIX_* bits)
 
 // Mounting. The card is only kept mounted while a game runs from it (the FAT buffers cost internal RAM otherwise).
 bool cardMount();

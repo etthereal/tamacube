@@ -21,7 +21,7 @@
 const RomProfile ROM_PROFILES[] = {
     {"ps", "P's", 0x024FDFE6u, 0x400000, 2},
     {"idl", "iD L", 0x024CA8FEu, 0x400000, 1},  // Japanese
-    {"idl", "iD L", 0x024CAA72u, 0x400000, 1},  // English
+    {"idl", "iD L E", 0x024CAA72u, 0x400000, 1},  // English
     {"idl-15", "iD L 15th", 0x024BD18Au, 0x400000, 4},
     {"idl-spacey", "Spacey", 0x024C14F6u, 0x400000, 4},
     {"id", "iD", 0x00C907FAu, 0, 4},
@@ -44,6 +44,7 @@ const int ROM_PROFILE_COUNT = sizeof ROM_PROFILES / sizeof ROM_PROFILES[0];
 
 CardRom cardRoms[CARD_ROM_MAX];
 int cardRomCount = 0;
+uint8_t cardPixFiles = 0;
 
 static SPIClass cardSpi(HSPI);  // NOT FSPI: the display's quad-SPI bus is SPI2 (FSPI); ending it killed the screen
 constexpr uint32_t CARD_CLOCK_HZ = 20000000;
@@ -198,7 +199,12 @@ static void scanDirectory(const char *dir) {
         uint8_t head[4] = {0};
         f.seek(0);
         f.read(head, 4);
-        r.group = boardGameGroup(ROM_PROFILES[profile].title, r.path, head);
+        r.build = 0;
+        if (!strcmp(ROM_PROFILES[profile].device, "meets") && f.size() >= BOARD_MEETS_BUILD_OFFSET + 4) {  // which Meets or On it is
+          f.seek(BOARD_MEETS_BUILD_OFFSET);
+          f.read((uint8_t *)&r.build, 4);
+        }
+        r.group = boardGameGroup(ROM_PROFILES[profile].title, r.path, head, r.build);
       }
     }
     f.close();
@@ -217,6 +223,7 @@ bool cardScan() {
     CardRom &r = cardRoms[cardRomCount++];
     strcpy(r.path, FLASH_ROM_PATH);
     r.profile = (int8_t)flashProfile;
+    r.build = 0;
     r.group = boardGameGroup(ROM_PROFILES[flashProfile].title, r.path, nullptr);
   }
 #ifdef TAMA_BOARD_DEVKIT
@@ -228,6 +235,7 @@ bool cardScan() {
     return cardRomCount > 0;
   scanDirectory("/");
   scanDirectory("/roms");
+  cardPixFiles = boardPixFiles();  // the Pix app's games are files too: the list shows one row for each
   if (!alreadyMounted)
     cardUnmount();
   return true;
