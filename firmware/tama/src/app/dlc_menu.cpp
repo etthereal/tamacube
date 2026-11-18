@@ -29,7 +29,6 @@ constexpr int MEDIUM_THUMB = 46, MEDIUM_THUMB_SCALE = 2;  // the 4U's taller cha
 constexpr size_t JPEG_WORK_BYTES = 3100;
 constexpr int NAME_CHARS = 56;
 constexpr int MAX_ITEMS = 512;
-constexpr uint32_t REPEAT_AFTER_MS = 450, REPEAT_EVERY_MS = 90;  // holding A runs down a long list
 constexpr uint32_t PICTURE_AFTER_MS = 160;                       // the picture loads once the list has stopped moving
 constexpr uint32_t NOTE_SHOWN_MS = 2200;
 constexpr uint16_t COLOUR_SELECTION = uiRgb(110, 84, 214);
@@ -122,34 +121,6 @@ static const Category FOURU_CATEGORIES[] = {
 static const Category *categories = PS_CATEGORIES;
 static int categoryCount = 0;
 
-// ---- keys --------------------------------------------------------------------------------------------------------------------
-
-struct MenuKeys {
-  uint8_t previous;
-  uint32_t heldSince, repeatedAt;
-};
-
-static void keysBegin(MenuKeys *k) {
-  k->previous = buttonsNow();  // the key that got us here may still be held: no edge until it is released and pressed again
-  k->heldSince = k->repeatedAt = 0;
-}
-
-static uint8_t keysPressed(MenuKeys *k) {
-  const uint8_t keys = buttonsNow();
-  uint8_t pressed = keys & (uint8_t)~k->previous;
-  k->previous = keys;
-  const uint32_t ms = millis();
-  if (!(keys & KEY_A)) {
-    k->heldSince = 0;
-  } else if (pressed & KEY_A) {
-    k->heldSince = k->repeatedAt = ms;
-  } else if (k->heldSince && ms - k->heldSince > REPEAT_AFTER_MS && ms - k->repeatedAt > REPEAT_EVERY_MS) {
-    k->repeatedAt = ms;
-    pressed |= KEY_A;
-  }
-  return pressed;
-}
-
 // ---- drawing -----------------------------------------------------------------------------------------------------------------
 
 // Cuts the text to fit the width, with "..." when it had to.
@@ -179,8 +150,8 @@ static void drawRow(int top, bool selected, const char *label, const char *value
     uiTextRight(UI_FONT_BODY, ROW_VALUE_X, top + ROW_BASELINE, value, valueColour);
 }
 
-static void moveSelection(int *selected, int *scroll, int count, int rows) {
-  *selected = (*selected + 1) % count;
+static void moveSelection(int *selected, int *scroll, int count, int rows, uint8_t events) {  // one row down or up (menuStep)
+  *selected = menuStep(*selected, events, count);
   if (*selected < *scroll)
     *scroll = *selected;
   if (*selected >= *scroll + rows)
@@ -434,7 +405,7 @@ static void drawItems(uint16_t *canvas, const Category &category, int selected, 
     snprintf(status, sizeof status, "%d / %d      in the game %s", selected + 1, itemCount, usage);
     uiTextCentered(UI_FONT_SMALL, 240, NOTE_Y + 8, status, UI_DIM);
   }
-  uiTextCentered(UI_FONT_SMALL, 240, FOOTER_Y, "A  next        B  install        C  back", UI_DIM);
+  menuKeysHint(FOOTER_Y, "install");
 }
 
 static void runCategory(uint16_t *canvas, const Category &category) {
@@ -453,14 +424,14 @@ static void runCategory(uint16_t *canvas, const Category &category) {
   if (!itemCount)
     noteText = "No items on the card";
   MenuKeys keys;
-  keysBegin(&keys);
+  menuKeysBegin(&keys);
   for (;;) {
     menuServiceSerial(canvas);
-    const uint8_t pressed = keysPressed(&keys);
-    if (pressed & KEY_C)
+    const uint8_t pressed = menuKeysPoll(&keys);
+    if (pressed & MENU_BACK)
       return;
-    if (itemCount && (pressed & KEY_A)) {
-      moveSelection(&selected, &scroll, itemCount, category.layout->rows);
+    if (itemCount && (pressed & (MENU_DOWN | MENU_UP))) {
+      moveSelection(&selected, &scroll, itemCount, category.layout->rows, pressed);
       installed = false;
       pictureDue = true;
       thumbW = 0;
@@ -468,7 +439,7 @@ static void runCategory(uint16_t *canvas, const Category &category) {
       movedAt = millis();
       redraw = true;
     }
-    if (itemCount && (pressed & KEY_B)) {
+    if (itemCount && (pressed & MENU_CHOOSE)) {
       const int parts = itemFiles(category, itemNames[selected]);
       dlcInstallFiles(itemPathList, parts, note, sizeof note);
       Serial.printf("[dlc] %s: %s\n", itemNames[selected], note);
@@ -539,7 +510,7 @@ static void drawInstalled(uint16_t *canvas, int selected, int scroll, bool armed
     uiTextCentered(UI_FONT_SMALL, 240, NOTE_Y, "Not from the card: you can't put it back from here.", COLOUR_WARNING);
   else if (installedCount)
     uiTextCentered(UI_FONT_SMALL, 240, NOTE_Y, "Removes it from the game. You can install it again.", UI_DIM);
-  uiTextCentered(UI_FONT_SMALL, 240, FOOTER_Y, "A  next        B  remove        C  back", UI_DIM);
+  menuKeysHint(FOOTER_Y, "remove");
 }
 
 static void runRemove(uint16_t *canvas) {
@@ -550,18 +521,18 @@ static void runRemove(uint16_t *canvas) {
   int selected = 0, scroll = 0;
   bool armed = false, redraw = true, full = true;
   MenuKeys keys;
-  keysBegin(&keys);
+  menuKeysBegin(&keys);
   for (;;) {
     menuServiceSerial(canvas);
-    const uint8_t pressed = keysPressed(&keys);
-    if (pressed & KEY_C)
+    const uint8_t pressed = menuKeysPoll(&keys);
+    if (pressed & MENU_BACK)
       break;
-    if (installedCount && (pressed & KEY_A)) {
-      moveSelection(&selected, &scroll, installedCount, LIST_ROWS - 1);
+    if (installedCount && (pressed & (MENU_DOWN | MENU_UP))) {
+      moveSelection(&selected, &scroll, installedCount, LIST_ROWS - 1, pressed);
       armed = false;
       redraw = true;
     }
-    if (installedCount && (pressed & KEY_B)) {
+    if (installedCount && (pressed & MENU_CHOOSE)) {
       if (!armed) {
         armed = true;  // the first press asks, the second erases
       } else {
@@ -604,7 +575,7 @@ static void drawMain(uint16_t *canvas, int selected, int scroll, bool full) {
     drawRow(LIST_TOP + r * ROW_H, i == selected, i == rowRemove ? "Remove items" : categories[i].label, usage, COLOUR_VALUE);
   }
   uiTextCentered(UI_FONT_SMALL, 240, NOTE_Y, "In the game now / how many fit", UI_DIM);
-  uiTextCentered(UI_FONT_SMALL, 240, FOOTER_Y, "A  next        B  choose        C  back", UI_DIM);
+  menuKeysHint(FOOTER_Y, "choose");
 }
 
 void dlcMenuRun(uint16_t *given) {
@@ -626,22 +597,22 @@ void dlcMenuRun(uint16_t *given) {
     int selected = 0, scroll = 0;
     bool redraw = true, full = true;
     MenuKeys keys;
-    keysBegin(&keys);
+    menuKeysBegin(&keys);
     for (;;) {
       menuServiceSerial(canvas);
-      const uint8_t pressed = keysPressed(&keys);
-      if (pressed & KEY_C)
+      const uint8_t pressed = menuKeysPoll(&keys);
+      if (pressed & MENU_BACK)
         break;
-      if (pressed & KEY_A) {
-        moveSelection(&selected, &scroll, categoryCount + 1, LIST_ROWS);
+      if (pressed & (MENU_DOWN | MENU_UP)) {
+        moveSelection(&selected, &scroll, categoryCount + 1, LIST_ROWS, pressed);
         redraw = true;
       }
-      if (pressed & KEY_B) {
+      if (pressed & MENU_CHOOSE) {
         if (selected == categoryCount)
           runRemove(canvas);
         else
           runCategory(canvas, categories[selected]);
-        keysBegin(&keys);
+        menuKeysBegin(&keys);
         redraw = full = true;
       }
       if (redraw) {

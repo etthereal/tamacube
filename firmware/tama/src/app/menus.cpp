@@ -126,15 +126,60 @@ void menuPushPanel(uint16_t *canvas, bool full) {
   pushPanel(canvas, full);
 }
 
-// Serial test input inside a menu: a / b / c press that key, U dumps the canvas.
+// Serial test input inside a menu: a / b / c press that key, C holds C long enough to go back, U dumps the canvas.
 static void serviceSerial(const uint16_t *canvas) {
   while (Serial.available()) {
     const int ch = Serial.read();
     if (ch == 'a' || ch == 'b' || ch == 'c')
       buttonsInject(ch == 'a' ? KEY_A : ch == 'b' ? KEY_B : KEY_C, SERIAL_KEY_MS);
+    if (ch == 'C')
+      buttonsInject(KEY_C, MENU_BACK_HOLD_MS + 200);
     if (ch == 'U')
       uiDumpCanvas(canvas);
   }
+}
+
+// ---- keys ------------------------------------------------------------------------------------------------------------------
+
+constexpr uint32_t REPEAT_AFTER_MS = 450, REPEAT_EVERY_MS = 90;  // holding A runs down a long list
+
+void menuKeysBegin(MenuKeys *k) {
+  k->previous = buttonsNow();  // the key that got us here may still be held: no edge until it is released and pressed again
+  k->upArmed = false;
+  k->downSince = k->downRepeatedAt = k->upSince = 0;
+}
+
+uint8_t menuKeysPoll(MenuKeys *k) {
+  const uint8_t keys = buttonsNow(), pressed = keys & (uint8_t)~k->previous, released = k->previous & (uint8_t)~keys;
+  k->previous = keys;
+  const uint32_t ms = millis();
+  uint8_t events = (pressed & KEY_B) ? MENU_CHOOSE : 0;
+  if (!(keys & KEY_A)) {
+    k->downSince = 0;
+  } else if (pressed & KEY_A) {
+    k->downSince = k->downRepeatedAt = ms;
+    events |= MENU_DOWN;
+  } else if (k->downSince && ms - k->downSince > REPEAT_AFTER_MS && ms - k->downRepeatedAt > REPEAT_EVERY_MS) {
+    k->downRepeatedAt = ms;
+    events |= MENU_DOWN;
+  }
+  if (pressed & KEY_C) {
+    k->upArmed = true;
+    k->upSince = ms;
+  } else if (k->upArmed && (released & KEY_C)) {  // let go in time: one row up
+    k->upArmed = false;
+    events |= MENU_UP;
+  } else if (k->upArmed && ms - k->upSince >= MENU_BACK_HOLD_MS) {  // still held: back, and the release that follows means nothing
+    k->upArmed = false;
+    events |= MENU_BACK;
+  }
+  return events;
+}
+
+void menuKeysHint(int y, const char *choose, const char *back) {
+  char line[72];
+  snprintf(line, sizeof line, "A  down      B  %s      C  up      hold C  %s", choose, back);
+  uiTextCentered(UI_FONT_SMALL, 240, y, line, UI_DIM);
 }
 
 void menuServiceSerial(const uint16_t *canvas) {
@@ -261,8 +306,7 @@ static void drawGameList(uint16_t *canvas, int selected, int scroll, const char 
   if (note)
     uiTextCentered(UI_FONT_BODY, 240, 412, note, COLOUR_NOTE);
   else
-    uiTextCentered(UI_FONT_SMALL, 240, 414, openGroup ? "A  next        B  choose        C  all games" : "A  next        B  choose        C  back",
-                   UI_DIM);
+    menuKeysHint(414, "choose", openGroup ? "all games" : "back");
 }
 
 static int scrollFor(int selected, int scroll) {
@@ -291,26 +335,19 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request) {
   } else {
     int selected = openView(BOARD_GROUP_NONE);
     int scroll = scrollFor(selected, 0);
-    uint8_t previous =
-        buttonsNow();  // the opening key may still be held: no edge until it is released and pressed again
+    MenuKeys keys;
+    menuKeysBegin(&keys);
     drawGameList(canvas, selected, scroll, nullptr, true);
     uiPush(canvas, 0, UI_H);
     bool done = false;
     while (!done) {
       serviceSerial(canvas);
-      const uint8_t keys = buttonsNow(), pressed = keys & (uint8_t)~previous;
-      previous = keys;
+      const uint8_t events = menuKeysPoll(&keys);
       int tx = 0, ty = 0;
       const bool tapped = pollTap(&tx, &ty);
 
-      int next = selected;
-      bool choose = false, back = false;
-      if (pressed & KEY_A)
-        next = (next + 1) % rowCount;
-      if (pressed & KEY_C)
-        back = true;
-      if (pressed & KEY_B)
-        choose = true;
+      int next = menuStep(selected, events, rowCount);
+      bool choose = (events & MENU_CHOOSE) != 0, back = (events & MENU_BACK) != 0;
       if (tapped) {
         const int row = ty >= SWITCH_ROW_TOP ? (ty - SWITCH_ROW_TOP) / SWITCH_ROW_H : -1;
         if (row >= 0 && row < SWITCH_VISIBLE_ROWS && scroll + row < rowCount && tx >= 48 && tx < 432) {
@@ -336,6 +373,7 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request) {
         scroll = scrollFor(selected, 0);
         drawGameList(canvas, selected, scroll, nullptr, true);  // the title changes: the whole panel
         uiPush(canvas, 0, UI_H);
+        menuKeysBegin(&keys);  // C is still held
       } else if (back) {
         done = true;
       } else if (choose && rows[selected] < 0) {  // a group: its games
@@ -393,7 +431,7 @@ static void drawFigureList(uint16_t *canvas, int selected, int scroll, const cha
   if (note)
     uiTextCentered(UI_FONT_BODY, 240, 412, note, COLOUR_NOTE);
   else
-    uiTextCentered(UI_FONT_SMALL, 240, 414, "A  next        B  choose        C  back", UI_DIM);
+    menuKeysHint(414, "choose");
 }
 
 // Returns true when the stage changed (the menu then closes so the game can react).
@@ -414,25 +452,19 @@ static bool runFigureList() {
   }
   const int total = figureCount + 1;
   int scroll = selected >= SWITCH_VISIBLE_ROWS ? selected - SWITCH_VISIBLE_ROWS + 1 : 0;
-  uint8_t previous = buttonsNow();
+  MenuKeys keys;
+  menuKeysBegin(&keys);
   drawFigureList(canvas, selected, scroll, figureCount ? nullptr : "No figures in /figures on the card", true);
   uiPush(canvas, 0, UI_H);
   bool changed = false, done = false;
   while (!done) {
     serviceSerial(canvas);
-    const uint8_t keys = buttonsNow(), pressed = keys & (uint8_t)~previous;
-    previous = keys;
+    const uint8_t events = menuKeysPoll(&keys);
     int tx = 0, ty = 0;
     const bool tapped = pollTap(&tx, &ty);
 
-    int next = selected;
-    bool choose = false, back = false;
-    if (pressed & KEY_A)
-      next = (next + 1) % total;
-    if (pressed & KEY_C)
-      back = true;
-    if (pressed & KEY_B)
-      choose = true;
+    int next = menuStep(selected, events, total);
+    bool choose = (events & MENU_CHOOSE) != 0, back = (events & MENU_BACK) != 0;
     if (tapped) {
       const int row = ty >= SWITCH_ROW_TOP ? (ty - SWITCH_ROW_TOP) / SWITCH_ROW_H : -1;
       if (row >= 0 && row < SWITCH_VISIBLE_ROWS && scroll + row < total && tx >= 48 && tx < 432) {
@@ -636,7 +668,7 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
       uiTextCentered(UI_FONT_SMALL, 240, 388, "Saves the game and switches everything off.", UI_DIM);
       uiTextCentered(UI_FONT_SMALL, 240, 404, "Press B (the power key) to wake it.", UI_DIM);
   }
-  uiTextCentered(UI_FONT_SMALL, 240, FOOTER_Y, "A  next        B  change        C  back", UI_DIM);
+  menuKeysHint(FOOTER_Y, "change");
 }
 
 // Changes the setting of a row; returns true when the frame behind the panel has to be redrawn (the bezel preview).
@@ -719,26 +751,26 @@ static void drawEmulationSettings(uint16_t *canvas, int selected, bool full) {
     uiTextCentered(UI_FONT_SMALL, 240, 388, EMULATION_ROWS[selected].help1, UI_DIM);
     uiTextCentered(UI_FONT_SMALL, 240, 404, EMULATION_ROWS[selected].help2, UI_DIM);
   }
-  uiTextCentered(UI_FONT_SMALL, 240, FOOTER_Y, "A  next        B  change        C  back", UI_DIM);
+  menuKeysHint(FOOTER_Y, "change");
 }
 
 // Shares the menu's canvas and panel cache; the caller redraws everything afterwards.
 static void runEmulationSettings(uint16_t *canvas) {
   int selected = 0;
-  uint8_t previous = buttonsNow();
+  MenuKeys keys;
+  menuKeysBegin(&keys);
   drawEmulationSettings(canvas, selected, true);
   uiPush(canvas, 0, UI_H);
   bool done = false;
   while (!done) {
     serviceSerial(canvas);
-    const uint8_t keys = buttonsNow(), pressed = keys & (uint8_t)~previous;
-    previous = keys;
+    const uint8_t events = menuKeysPoll(&keys);
     int tx = 0, ty = 0;
     const bool tapped = pollTap(&tx, &ty);
 
-    bool change = (pressed & KEY_B) != 0, back = (pressed & KEY_C) != 0, redraw = false;
-    if (pressed & KEY_A) {
-      selected = (selected + 1) % (EMULATION_ROW_COUNT + 1);
+    bool change = (events & MENU_CHOOSE) != 0, back = (events & MENU_BACK) != 0, redraw = false;
+    if (events & (MENU_DOWN | MENU_UP)) {
+      selected = menuStep(selected, events, EMULATION_ROW_COUNT + 1);
       redraw = true;
     }
     if (tapped) {
@@ -799,19 +831,19 @@ bool menuRun(SwitchRequest *request) {
   int selected = 0;
   bool done = false, picked = false, redrawAll = false;
   const uint8_t screenModeBefore = gameSettings.screenMode;
-  uint8_t previous = buttonsNow();  // the opening key may still be held
+  MenuKeys keys;
+  menuKeysBegin(&keys);  // the opening key may still be held
   drawSettings(canvas, selected, true);
   uiPush(canvas, 0, UI_H);
   while (!done) {
     serviceSerial(canvas);
-    const uint8_t keys = buttonsNow(), pressed = keys & (uint8_t)~previous;
-    previous = keys;
+    const uint8_t events = menuKeysPoll(&keys);
     int tx = 0, ty = 0;
     const bool tapped = pollTap(&tx, &ty);
 
-    bool change = (pressed & KEY_B) != 0, back = (pressed & KEY_C) != 0, redraw = false;
-    if (pressed & KEY_A) {
-      selected = (selected + 1) % visibleCount;
+    bool change = (events & MENU_CHOOSE) != 0, back = (events & MENU_BACK) != 0, redraw = false;
+    if (events & (MENU_DOWN | MENU_UP)) {
+      selected = menuStep(selected, events, visibleCount);
       redraw = true;
       powerOffArmed = false;
     }
@@ -828,7 +860,7 @@ bool menuRun(SwitchRequest *request) {
       if (row == ROW_FIGURE) {
         if (runFigureList())
           done = true;  // the game goes on with the figure on the stage
-        previous = buttonsNow();
+        menuKeysBegin(&keys);
         redrawAll = true;
       } else if (row == ROW_TEST) {
         if (tamagoInTestMode())
@@ -840,7 +872,7 @@ bool menuRun(SwitchRequest *request) {
         picked = runGameList(canvas, request);  // backing out of the list returns here
         if (picked)
           done = true;
-        previous = buttonsNow();
+        menuKeysBegin(&keys);
         redrawAll = true;
       } else if (row == ROW_POWER_OFF) {
         if (!powerOffArmed)
@@ -850,21 +882,21 @@ bool menuRun(SwitchRequest *request) {
       } else if (row == ROW_TIME) {
         if (timeSetRun(canvas, false))
           boardTimeResyncRequest();
-        previous = buttonsNow();
+        menuKeysBegin(&keys);
         redrawAll = true;
       } else if (row == ROW_EMULATION) {
         runEmulationSettings(canvas);
-        previous = buttonsNow();
+        menuKeysBegin(&keys);
         redrawAll = true;
       } else if (row == ROW_DOWNLOADS) {
         dlcMenuRun(canvas);  // backing out returns here
-        previous = buttonsNow();
+        menuKeysBegin(&keys);
         redrawAll = true;
       } else if (row == ROW_SETUP) {
         setupWizardRun(canvas);  // takes over the panel
         buttonsReloadRotation();
         bezelDirty = true;
-        previous = buttonsNow();
+        menuKeysBegin(&keys);
         redrawAll = true;
       } else if (changeSetting(row)) {
         redrawAll = true;  // the bezel preview behind the panel changed
