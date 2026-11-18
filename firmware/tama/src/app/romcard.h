@@ -22,6 +22,7 @@ extern const int ROM_PROFILE_COUNT;
 struct CardRom {
   char path[48];
   int8_t profile;  // index into ROM_PROFILES
+  uint8_t group;   // BoardGroup (TamaBoard's board_games.h): the game list shows Meets, Classic and Digimon as one row each
 };
 constexpr int CARD_ROM_MAX = 32;
 constexpr const char *FLASH_ROM_PATH = "/flash/Built-in.bin";  // not a file: the name of the game held in flash ("rom" partition, or the devkit's fixed space)

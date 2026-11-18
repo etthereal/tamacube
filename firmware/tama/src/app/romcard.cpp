@@ -2,6 +2,7 @@
 
 #include <SD.h>
 #include <SPI.h>
+#include <board_games.h>
 #include <esp_heap_caps.h>
 #include <esp_partition.h>
 #include <esp_rom_crc.h>
@@ -194,6 +195,10 @@ static void scanDirectory(const char *dir) {
         CardRom &r = cardRoms[cardRomCount++];
         strcpy(r.path, f.path());
         r.profile = (int8_t)profile;
+        uint8_t head[4] = {0};
+        f.seek(0);
+        f.read(head, 4);
+        r.group = boardGameGroup(ROM_PROFILES[profile].title, r.path, head);
       }
     }
     f.close();
@@ -212,6 +217,7 @@ bool cardScan() {
     CardRom &r = cardRoms[cardRomCount++];
     strcpy(r.path, FLASH_ROM_PATH);
     r.profile = (int8_t)flashProfile;
+    r.group = boardGameGroup(ROM_PROFILES[flashProfile].title, r.path, nullptr);
   }
 #ifdef TAMA_BOARD_DEVKIT
   if (romInFlash && romOpened)  // playing from flash: the card is not mounted

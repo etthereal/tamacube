@@ -3,6 +3,7 @@
 #include <Preferences.h>
 #include <SD.h>
 #include <TamaBoard.h>
+#include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <esp_sleep.h>
@@ -183,43 +184,116 @@ static bool switchVersion() {
 // beside the Tamagotchi app's own instant list). The games come from TamaBoard's boardGamesList, the layout, colours and keys from
 // the Tamagotchi app's menus.cpp. Nothing is saved or restarted until another game is chosen; then it is as in that app: a black
 // panel while this game is saved, a restart, and the chosen game's own start.
-static BoardGame listed[BOARD_GAMES_MAX];
+// The list as boardGamesList gives it and as it is shown: Meets, Classic and Digimon are one row each, opened like a folder
+// (boardGamesView). In PSRAM while the list is open, as in the Smart app.
+struct GameList {
+  BoardGame games[BOARD_GAMES_MAX];
+  uint8_t group[BOARD_GAMES_MAX];
+  int16_t rows[BOARD_GAMES_MAX];  // a game's index, or -group for a group's row
+  int rowCount;
+  uint8_t open;  // the group whose games are shown, or BOARD_GROUP_NONE: every game
+};
+static GameList *list = nullptr;
 static int listedCount = 0;
+
+// False: no memory for the list.
+static bool listGames(uint32_t *took = nullptr) {
+  listedCount = 0;
+  if (!list)
+    list = (GameList *)heap_caps_malloc(sizeof(GameList), MALLOC_CAP_SPIRAM);
+  if (!list)
+    return false;
+  pixFlashLock();
+  const uint32_t t0 = millis();
+  listedCount = boardGamesList(list->games, BOARD_GAMES_MAX);
+  if (took)
+    *took = millis() - t0;
+  pixFlashUnlock();
+  for (int i = 0; i < listedCount; i++)
+    list->group[i] = list->games[i].group;
+  return true;
+}
+
+static void forgetGames() {
+  free(list);
+  list = nullptr;
+  listedCount = 0;
+}
+
+static bool rowIsPlaying(int row) {
+  const int16_t r = list->rows[row];
+  return r >= 0 && list->games[r].app == BOARD_APP_PIX;  // the Pix is never in a group
+}
+
+// Shows every game (BOARD_GROUP_NONE) or one group's; returns the row to select: the Pix's, else the first.
+static int openView(uint8_t group) {
+  list->open = group;
+  list->rowCount = boardGamesView(list->group, listedCount, group, list->rows, BOARD_GAMES_MAX);
+  for (int i = 0; i < list->rowCount; i++) {
+    if (rowIsPlaying(i))
+      return i;
+  }
+  return 0;
+}
+
+static int scrollFor(int selected, int scroll) {
+  if (selected < scroll)
+    return selected;
+  if (selected >= scroll + SWITCH_VISIBLE_ROWS)
+    return selected - SWITCH_VISIBLE_ROWS + 1;
+  return scroll;
+}
+
+static const char *listTitle() {
+  return list && list->open ? boardGroupName(list->open) : "Switch Tamagotchi";
+}
 
 static void drawGameList(uint16_t *canvas, int selected, int scroll, const char *note) {
   memcpy(canvas + (size_t)CACHE_Y0 * UI_W, panelCache, (size_t)(CACHE_Y1 - CACHE_Y0) * UI_W * 2);
-  if (listedCount > SWITCH_VISIBLE_ROWS) {
+  const int rowCount = list ? list->rowCount : 0;
+  if (rowCount > SWITCH_VISIBLE_ROWS) {
     char position[16];
-    snprintf(position, sizeof position, "%d / %d", selected + 1, listedCount);
+    snprintf(position, sizeof position, "%d / %d", selected + 1, rowCount);
     uiTextCentered(UI_FONT_SMALL, 240, 140, position, UI_DIM);
   }
-  for (int r = 0; r < SWITCH_VISIBLE_ROWS && scroll + r < listedCount; r++) {
+  for (int r = 0; r < SWITCH_VISIBLE_ROWS && scroll + r < rowCount; r++) {
     const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H;
-    const BoardGame &g = listed[i];
-    const bool playing = g.app == BOARD_APP_PIX;
+    const bool playing = rowIsPlaying(i);
+    char name[24], tag[16];
+    if (list->rows[i] >= 0) {
+      strlcpy(name, list->games[list->rows[i]].name, sizeof name);
+      strlcpy(tag, list->games[list->rows[i]].tag, sizeof tag);
+    } else {  // a group: its name, and how many games it holds
+      strlcpy(name, boardGroupName(-list->rows[i]), sizeof name);
+      snprintf(tag, sizeof tag, "%d games >", boardGroupSize(list->group, listedCount, -list->rows[i]));
+    }
     if (i == selected)
       uiFillRound(48, top, 384, 40, 14, COLOUR_SELECTION, 16);
-    uiText(UI_FONT_BODY, 76, top + 28, g.name, UI_WHITE);
-    uiTextRight(UI_FONT_SMALL, 412, top + 27, playing ? "playing" : g.tag, playing ? COLOUR_VALUE : COLOUR_TAG);
+    uiText(UI_FONT_BODY, 76, top + 28, name, UI_WHITE);
+    uiTextRight(UI_FONT_SMALL, 412, top + 27, playing ? "playing" : tag, playing ? COLOUR_VALUE : COLOUR_TAG);
   }
   if (note)
     uiTextCentered(UI_FONT_BODY, 240, 412, note, COLOUR_NOTE);
   else
-    uiTextCentered(UI_FONT_SMALL, 240, 414, "A  next        B  choose        C  back", UI_DIM);
+    uiTextCentered(UI_FONT_SMALL, 240, 414, list && list->open ? "A  next        B  choose        C  all games" : "A  next        B  choose        C  back",
+                   UI_DIM);
 }
 
 void menuPrintGames() {  // serial G: the list as "Game selection" would show it
-  pixFlashLock();
-  const uint32_t t0 = millis();
-  listedCount = boardGamesList(listed, BOARD_GAMES_MAX);
-  const uint32_t took = millis() - t0;
-  pixFlashUnlock();
+  uint32_t took = 0;
+  if (!listGames(&took)) {
+    Serial.println("[pix] no memory for the game list");
+    return;
+  }
   Serial.setTxTimeoutMs(50);  // asked for: every line, where the USB buffer would drop the second half of the list
   Serial.printf("[pix] game list: %d games, read in %u ms\n", listedCount, (unsigned)took);
-  for (int i = 0; i < listedCount; i++)
-    Serial.printf("[pix]   %2d %-16s %-11s %s\n", i + 1, listed[i].name, listed[i].app == BOARD_APP_PIX ? "playing" : listed[i].tag,
-                  listed[i].path);
+  for (int i = 0; i < listedCount; i++) {
+    const BoardGame &g = list->games[i];
+    Serial.printf("[pix]   %2d %-16s %-11s %-8s %s\n", i + 1, g.name, g.app == BOARD_APP_PIX ? "playing" : g.tag,
+                  g.group ? boardGroupName(g.group) : "-", g.path);
+  }
   Serial.setTxTimeoutMs(0);
+  forgetGames();
 }
 
 // Saves this game and starts the chosen one. Returns only when that could not be done (its app is not on the chip).
@@ -241,18 +315,12 @@ static void startGame(const BoardGame &g) {
 // The list, on the menu's canvas. True: the Pix itself was chosen, the menu closes and the game goes on. False: back to the menu.
 // Choosing any other game does not return.
 static bool runGameList(uint16_t *canvas) {
-  pixFlashLock();
-  listedCount = boardGamesList(listed, BOARD_GAMES_MAX);
-  pixFlashUnlock();
+  listGames();
   Serial.printf("[pix] game list: %d games\n", listedCount);
-  int selected = 0;
-  for (int i = 0; i < listedCount; i++) {
-    if (listed[i].app == BOARD_APP_PIX)
-      selected = i;
-  }
-  int scroll = selected >= SWITCH_VISIBLE_ROWS ? selected - SWITCH_VISIBLE_ROWS + 1 : 0;
+  int selected = list ? openView(BOARD_GROUP_NONE) : 0;
+  int scroll = scrollFor(selected, 0);
   uiSetTarget(canvas);
-  drawPanel(canvas, "Switch Tamagotchi");
+  drawPanel(canvas, listTitle());
   drawGameList(canvas, selected, scroll, nullptr);
   uiPush(canvas, 0, UI_H);
   RawKeys previous = inputKeys();  // B is still held from the menu: no edge until it is released and pressed again
@@ -260,24 +328,43 @@ static bool runGameList(uint16_t *canvas) {
     const RawKeys keys = inputKeys();
     const bool next = keys.a && !previous.a, choose = keys.b && !previous.b, back = keys.c && !previous.c;
     previous = keys;
-    if (back || !listedCount)
+    if (!listedCount || (back && !list->open)) {
+      forgetGames();
       return false;
+    }
+    if (back) {  // out of a group: back to every game, on the group's row
+      const int16_t groupRow = -(int16_t)list->open;
+      selected = openView(BOARD_GROUP_NONE);
+      for (int i = 0; i < list->rowCount; i++) {
+        if (list->rows[i] == groupRow)
+          selected = i;
+      }
+      scroll = scrollFor(selected, 0);
+      drawPanel(canvas, listTitle());
+      drawGameList(canvas, selected, scroll, nullptr);
+      uiPush(canvas, 0, UI_H);
+    }
     if (next) {
-      selected = (selected + 1) % listedCount;
-      if (selected < scroll)
-        scroll = selected;
-      if (selected >= scroll + SWITCH_VISIBLE_ROWS)
-        scroll = selected - SWITCH_VISIBLE_ROWS + 1;
+      selected = (selected + 1) % list->rowCount;
+      scroll = scrollFor(selected, scroll);
       drawGameList(canvas, selected, scroll, nullptr);
       uiPush(canvas, CACHE_Y0, CACHE_Y1 - CACHE_Y0);
     }
-    if (choose) {
-      const BoardGame &g = listed[selected];
-      if (g.app == BOARD_APP_PIX)
+    if (choose && list->rows[selected] < 0) {  // a group: its games
+      selected = openView((uint8_t)-list->rows[selected]);
+      scroll = scrollFor(selected, 0);
+      drawPanel(canvas, listTitle());
+      drawGameList(canvas, selected, scroll, nullptr);
+      uiPush(canvas, 0, UI_H);
+    } else if (choose) {
+      const BoardGame &g = list->games[list->rows[selected]];
+      if (g.app == BOARD_APP_PIX) {
+        forgetGames();
         return true;
+      }
       startGame(g);  // returns only when its app is missing
       uiSetTarget(canvas);
-      drawPanel(canvas, "Switch Tamagotchi");
+      drawPanel(canvas, listTitle());
       drawGameList(canvas, selected, scroll, g.app == BOARD_APP_SMART ? "Smart app not installed" : "Tamagotchi app not installed");
       uiPush(canvas, 0, UI_H);
       delay(NOTE_SHOWN_MS);
