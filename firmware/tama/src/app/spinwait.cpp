@@ -1,6 +1,8 @@
 #include "spinwait.h"
 
+#include "../core/delayloop.h"
 #include "app.h"
+#include "game.h"
 
 // How a loop waits.
 enum LoopKind : uint8_t {
@@ -37,6 +39,9 @@ constexpr uint32_t HEXAGONTCHI_LINK_CODE_LO = 0x00c40000, HEXAGONTCHI_LINK_CODE_
 constexpr uint32_t RAM_HELPER_A = 0x1e, RAM_HELPER_B = 0x28;
 constexpr uint32_t IDLE_CYCLES_FLAG = 1020;          // 340 iterations of 3 cycles
 constexpr uint32_t IDLE_CYCLES_KEY_OR_TIMER = 1008;  // 56 iterations of 18 cycles
+// The delay loop of nops that holds the iD L 15th's title screen (core/delayloop.h) sits 0x96 bytes after its main loop.
+constexpr uint32_t DELAY_LOOP_SEARCH_BYTES = 0x400;
+constexpr uint32_t DELAY_LOOP_CYCLES = 1020;  // per tick: 15 rounds of 68
 
 static void add(uint32_t head, uint8_t kind, uint32_t helper = 0) {
   loops[loopCount++] = {head, kind, helper};
@@ -103,8 +108,12 @@ void spinwaitInit() {
   } else {
     static const uint8_t mainLoop[8] = {0x54, 0x30, 0x04, 0x68, 0xfe, 0x18, 0x40, 0x06};
     const uint32_t head = vector == VECTOR_IDL_15 ? HEAD_IDL_15 : vector == VECTOR_SPACEY ? HEAD_SPACEY : vector == VECTOR_MELODY ? HEAD_MELODY : 0;
-    if (head && matches(head, mainLoop, 8))
+    if (head && matches(head, mainLoop, 8)) {
       add(head, LOOP_FLAG_R5);
+      // Only for games timed at one cycle per instruction: the skip counts a round as its number of instructions.
+      if (!GAME_CONFIGS[game.configRow].timing[0] && delayloop_find(E, head, head + DELAY_LOOP_SEARCH_BYTES))
+        Serial.printf("[spin] delay loop at %08x: %u cycles a round\n", (unsigned)delayloop.head, (unsigned)delayloop.round_cycles);
+    }
   }
 }
 
@@ -128,6 +137,8 @@ static bool skipKeyOrTimer(const SpinLoop &loop) {
 
 void spinwaitSkip(bool linkFast) {
   if (!loopCount || disabled)
+    return;
+  if (delayloop_tick(E, DELAY_LOOP_CYCLES))
     return;
   for (int i = 0; i < loopCount; i++) {
     const SpinLoop &loop = loops[i];
