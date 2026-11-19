@@ -26,11 +26,14 @@ static const uint32_t IDL_JP[] = {0x024d93ee, 0x024de1a4};
 static const uint32_t IDL_EN[] = {0x024d95c2, 0x024de336};
 // Plus Color v040 (builds 11-14, 10-20, 10-22).
 static const uint32_t PLUS_COLOR_HEADS[] = {0x00c3e052, 0x00c3dfc2, 0x00c3e002};
+// Hexagontchi: the same loops, its code about 0x13000 higher.
+static const uint32_t HEXAGONTCHI_HEADS[] = {0x00c515a8};
 
-constexpr uint32_t VECTOR_IDL_JP = 0x024CA8FE, VECTOR_IDL_EN = 0x024CAA72, VECTOR_PLUS_COLOR = 0x00C2F0EC;
+constexpr uint32_t VECTOR_IDL_JP = 0x024CA8FE, VECTOR_IDL_EN = 0x024CAA72, VECTOR_PLUS_COLOR = 0x00C2F0EC, VECTOR_HEXAGONTCHI = 0x00C4215E;
 constexpr uint32_t VECTOR_IDL_15 = 0x024BD18A, VECTOR_SPACEY = 0x024C14F6, VECTOR_MELODY = 0x00C939EA;
 constexpr uint32_t HEAD_IDL_15 = 0x024D0CD6, HEAD_SPACEY = 0x024D5AF0, HEAD_MELODY = 0x00CA007C;
 constexpr uint32_t PLUS_COLOR_LINK_CODE_LO = 0x00c30000, PLUS_COLOR_LINK_CODE_HI = 0x00c40000;
+constexpr uint32_t HEXAGONTCHI_LINK_CODE_LO = 0x00c40000, HEXAGONTCHI_LINK_CODE_HI = 0x00c50000;
 constexpr uint32_t RAM_HELPER_A = 0x1e, RAM_HELPER_B = 0x28;
 constexpr uint32_t IDLE_CYCLES_FLAG = 1020;          // 340 iterations of 3 cycles
 constexpr uint32_t IDLE_CYCLES_KEY_OR_TIMER = 1008;  // 56 iterations of 18 cycles
@@ -47,18 +50,19 @@ static bool matches(uint32_t address, const uint8_t *pattern, int length) {
   return true;
 }
 
-// The Plus Color loops are found by their code bytes in every build.
-static void findPlusColorLoops() {
+// The Plus Color loops are found by their code bytes in every build: the main loop among `heads`, the link driver's from `linkLo`
+// to `linkHi`. `ramHelpers`: the two link helpers the Plus Color runs from RAM (the Hexagontchi's have not been looked for).
+static void findPlusColorLoops(const uint32_t *heads, int headCount, uint32_t linkLo, uint32_t linkHi, bool ramHelpers) {
   static const uint8_t mainLoop[8] = {0x54, 0x30, 0x04, 0x68, 0xfe, 0x18, 0x40, 0x06};
   static const uint8_t flagLoop[6] = {0x84, 0x30, 0x04, 0x68, 0xfe, 0x18};
   static const uint8_t counterLoop[6] = {0x45, 0x30, 0x65, 0x2a, 0xfe, 0x16};
   static const uint16_t keyOrTimerLoop[6] = {0x2404, 0xA544, 0x6804, 0x1904, 0x6C04, 0x3404};
 
-  for (uint32_t head : PLUS_COLOR_HEADS) {
-    if (matches(head, mainLoop, 8))
-      add(head, LOOP_FLAG_R5);  // keep only the heads whose code really is that loop
+  for (int i = 0; i < headCount; i++) {
+    if (matches(heads[i], mainLoop, 8))
+      add(heads[i], LOOP_FLAG_R5);  // keep only the heads whose code really is that loop
   }
-  for (uint32_t a = PLUS_COLOR_LINK_CODE_LO; a < PLUS_COLOR_LINK_CODE_HI && loopCount < MAX_LOOPS; a += 2) {
+  for (uint32_t a = linkLo; a < linkHi && loopCount < MAX_LOOPS; a += 2) {
     if (matches(a, flagLoop, 6)) {
       add(a, LOOP_FLAG);
     } else if (matches(a, counterLoop, 6)) {
@@ -77,9 +81,9 @@ static void findPlusColorLoops() {
       add(a, LOOP_KEY_OR_TIMER, a + 16 + 2 * displacement);
     }
   }
-  if (loopCount < MAX_LOOPS - 1)
+  if (ramHelpers && loopCount < MAX_LOOPS - 1)
     add(RAM_HELPER_A, LOOP_RAM_COPY);
-  if (loopCount < MAX_LOOPS - 1)
+  if (ramHelpers && loopCount < MAX_LOOPS - 1)
     add(RAM_HELPER_B, LOOP_RAM_COPY);
 }
 
@@ -93,7 +97,9 @@ void spinwaitInit() {
     for (uint32_t head : IDL_EN)
       add(head, LOOP_FLAG_R5);
   } else if (vector == VECTOR_PLUS_COLOR) {
-    findPlusColorLoops();
+    findPlusColorLoops(PLUS_COLOR_HEADS, 3, PLUS_COLOR_LINK_CODE_LO, PLUS_COLOR_LINK_CODE_HI, true);
+  } else if (vector == VECTOR_HEXAGONTCHI) {
+    findPlusColorLoops(HEXAGONTCHI_HEADS, 1, HEXAGONTCHI_LINK_CODE_LO, HEXAGONTCHI_LINK_CODE_HI, false);
   } else {
     static const uint8_t mainLoop[8] = {0x54, 0x30, 0x04, 0x68, 0xfe, 0x18, 0x40, 0x06};
     const uint32_t head = vector == VECTOR_IDL_15 ? HEAD_IDL_15 : vector == VECTOR_SPACEY ? HEAD_SPACEY : vector == VECTOR_MELODY ? HEAD_MELODY : 0;

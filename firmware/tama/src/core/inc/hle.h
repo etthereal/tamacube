@@ -522,7 +522,9 @@ static int IRAM_ATTR hle_try_idl(Emu *e)
 /* e->hle: 1 = iD L renderer, 2 = Plus Color renderer */
 static inline int hle_pc_in_range(const Emu *e)
 {
-    return e->hle == 2 ? (e->pc == HLEPC_PICK_A || e->pc == HLEPC_FLUSH_A || e->pc == HLEPC_PICK_B || e->pc == HLEPC_FLUSH_B) : (e->pc - HLE_PC_LO <= hle_pc_hi - HLE_PC_LO);
+    if (e->hle != 2) return e->pc - HLE_PC_LO <= hle_pc_hi - HLE_PC_LO;
+    if (hlepc_is_hexa(e)) return e->pc == HLEPC_PICK_H || e->pc == HLEPC_FLUSH_H;
+    return e->pc == HLEPC_PICK_A || e->pc == HLEPC_FLUSH_A || e->pc == HLEPC_PICK_B || e->pc == HLEPC_FLUSH_B;
 }
 static int IRAM_ATTR hle_try(Emu *e)
 {

@@ -385,6 +385,11 @@ static bool romLoadFromCard(const char *path, int *profileOut) {
 
 // Reads `size` bytes of ROM image from the open file (or the flash) into 64 KB PSRAM granules.
 static bool romLoadGranules(const char *path, int profile, size_t size, int *profileOut) {
+  // A dump twice the size of the handheld's chip is the chip twice over (the 4 MB Plus Color and Hexagontchi as 8 MB files): the
+  // second copy is never read and would take 3.5 MB of memory.
+  const DeviceProfile *device = device_find(ROM_PROFILES[profile].device);
+  if (device && size > device->rom_size)
+    size = device->rom_size;
   rom_ff_page = (uint8_t *)heap_caps_malloc(ROM_GRAN_SIZE, MALLOC_CAP_SPIRAM);
   if (!rom_ff_page) {
     closeRomSource();
@@ -603,7 +608,7 @@ void cardSendFile() {
     Serial.printf("[sdget] usage: f/path (got '%s')\n", path.c_str());
     return;
   }
-  const bool alreadyMounted = romOpened;
+  const bool alreadyMounted = cardHeldByRom();  // not romOpened: the built-in game is open without the card
   if (!alreadyMounted && !cardMount()) {
     Serial.println("[sdget] no card");
     return;
@@ -669,7 +674,7 @@ void cardDeleteFile() {
     Serial.println("[sdrm] that ROM is the one running");
     return;
   }
-  const bool alreadyMounted = romOpened;
+  const bool alreadyMounted = cardHeldByRom();  // not romOpened: the built-in game is open without the card
   if (!alreadyMounted && !cardMount()) {
     Serial.println("[sdrm] no card");
     return;

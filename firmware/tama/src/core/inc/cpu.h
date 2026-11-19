@@ -730,7 +730,7 @@ static __attribute__((noinline)) void IRAM_ATTR exec_insn(Emu *e, uint16_t hw, u
 
 void IRAM_ATTR cpu_reset(Emu *e)
 {
-    hle_stall = 0; e->hle_stalled = 0;      /* a pending native-renderer wait belongs to the code that is being reset */
+    hle_stall = 0; e->hle_stalled = 0; hlepc_job.active = 0;      /* a pending native-renderer wait belongs to the code that is being reset */
     memset(e->r, 0, sizeof e->r);
     e->sp = 0; e->alr = e->ahr = 0;
     e->ttbr = e->dev.ttbr_reset;

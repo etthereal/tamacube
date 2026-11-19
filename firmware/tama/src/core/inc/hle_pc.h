@@ -11,8 +11,13 @@
  * Two code layouts are known (the 2008-11-14 build, and the 2008-10-20/22 builds whose code sits 4 bytes lower
  * with every RAM variable 4 bytes lower); the RAM addresses are decoded from the code itself.
  * Nothing is changed if A0RAM does not hold exactly the expected routines.
+ *
+ * The Hexagontchi has the same routines, instruction for instruction, 0x176 lower in RAM (compared 2026-11-19 on the English
+ * build). Three things differ: its object table is at RAM 4, an address its code loads without an ext prefix, so PICK starts
+ * two bytes later in the block and every object it looks at costs one halfword less; all its RAM variables are elsewhere;
+ * and the two blend limits FLUSH reads are 8 bytes lower.
  */
-typedef struct { uint32_t objcnt, objtab, buf, blendA, blendB, hi, lo; } HlePcCfg;
+typedef struct { uint32_t objcnt, objtab, buf, blendA, blendB, hi, lo, limits, perObject; } HlePcCfg;
 static HlePcCfg hlepc_cfg;
 uint32_t hle_big_cyc = 0; uint16_t hle_big_pct = 0;   /* while hle_big_cyc != 0, calls costing more than it are charged hle_big_pct */
 static int hlepc_ready;                       /* code base the config was decoded for (0 = none) */
@@ -27,6 +32,12 @@ static int hlepc_ready;                       /* code base the config was decode
 #define HLEPC_FLUSH_B HLEPC_FLUSH_AT(HLEPC_BASE_OLD)
 #define HLEPC_PICK    HLEPC_PICK_A
 #define HLEPC_FLUSH   HLEPC_FLUSH_A
+#define HLEPC_BASE_HEXA 0x3694u
+#define HLEPC_PICK_H  (HLEPC_BASE_HEXA + 0x96u)
+#define HLEPC_FLUSH_H HLEPC_FLUSH_AT(HLEPC_BASE_HEXA)
+
+/* The Hexagontchi's row of the device table: the two Plus Color rows are this strap apart (device.c). */
+static inline int hlepc_is_hexa(const Emu *e) { return !e->dev.debug_strap_high; }
 
 static inline uint32_t hlepc_imm1(const uint8_t *m, uint32_t pc)   /* "xld.w %rN, imm" with a single ext prefix */
 {
@@ -34,20 +45,23 @@ static inline uint32_t hlepc_imm1(const uint8_t *m, uint32_t pc)   /* "xld.w %rN
     return ((e0 & 0x1FFF) << 6) | ((ins >> 4) & 0x3F);
 }
 
-/* code identical apart from the ten RAM-address immediates that move between builds */
+/* code identical apart from the ten RAM-address immediates that move between builds; the Hexagontchi's one build, byte for byte */
 static int IRAM_ATTR hlepc_code_ok(const uint8_t *m, uint32_t base)
 {
     static const uint16_t mask[10] = {0x9E, 0xB4, 0x112, 0x114, 0x16C, 0x1F2, 0x23A, 0x260, 0x26C, 0x278};
+    const int hexa = base == HLEPC_BASE_HEXA;
     uint32_t h = 2166136261u;
     for (uint32_t i = 0; i < 0x2A6; i++) {
         uint8_t b = m[base + i];
-        for (int k = 0; k < 10; k++) if (i == mask[k]) b = 0;
+        for (int k = 0; k < 10 && !hexa; k++) if (i == mask[k]) b = 0;
         h = (h ^ b) * 16777619u;
     }
-    if (h != 0x9BC6F115u) return 0;
+    if (h != (hexa ? 0x9A269E2Fu : 0x9BC6F115u)) return 0;
     if (hlepc_ready != (int)base) {
-        hlepc_cfg.objcnt = hlepc_imm1(m, base + 0x9C);
-        hlepc_cfg.objtab = hlepc_imm1(m, base + 0xB2);
+        hlepc_cfg.objcnt = hlepc_imm1(m, base + (hexa ? 0x9E : 0x9C));
+        hlepc_cfg.objtab = hexa ? 0x4u : hlepc_imm1(m, base + 0xB2);
+        hlepc_cfg.limits = hexa ? 0x841C9u : 0x841D1u;
+        hlepc_cfg.perObject = hexa ? 8 : 9;
         hlepc_cfg.buf    = hlepc_imm1(m, base + 0x16A);
         hlepc_cfg.blendA = hlepc_imm1(m, base + 0x238);
         hlepc_cfg.blendB = hlepc_imm1(m, base + 0x25E);
@@ -116,7 +130,7 @@ static void IRAM_ATTR hlepc_pick(Emu *e, int32_t x, int32_t y, uint32_t *cycp, u
     if (i < 0) { cyc += 4; goto done; }
     for (;;) {
         uint32_t rec = hlepc_cfg.objtab + ((uint32_t)i << 4);
-        cyc += first ? 10 : 9; first = 0;
+        cyc += hlepc_cfg.perObject + first; first = 0;
         if (fr32(e, rec) == 0) goto next;
         int32_t dy = (int16_t)(y - fr16(e, rec + 6));
         cyc += 8; if (dy < 0) goto next;
@@ -142,6 +156,67 @@ static void IRAM_ATTR hlepc_pick(Emu *e, int32_t x, int32_t y, uint32_t *cycp, u
 done:
     *cycp += cyc; *res = result;
 }
+
+/* FLUSH asks PICK about every pixel, and PICK looks at every object; nearly all of them are not on the pixel's row. For FLUSH the
+ * objects are sorted once per row instead: the ones on the row, in the order PICK reaches them, each with the cycles PICK spends
+ * on the objects it passes over before it. Results and cycle counts are those of hlepc_pick (a PC build of this core on
+ * 2026-11-19 ran both against the game's own code). On the board, a redraw of the pet's 40 x 32 pixels with 22 object slots
+ * took 75 ms of the emulator's time before this. */
+typedef struct { uint32_t rec, dy, w, skipped; int32_t x; } HlePcOnRow;
+static HlePcOnRow hlepc_row[256];
+static int hlepc_rowN, hlepc_rowObjects;
+static uint32_t hlepc_rowTail;
+
+static void IRAM_ATTR hlepc_row_prepare(Emu *e, int32_t y)
+{
+    const int32_t n = fr8(e, hlepc_cfg.objcnt);
+    const uint32_t passed = hlepc_cfg.perObject + 5;   /* an object passed over: its loop head and the step to the next */
+    uint32_t skipped = 0;
+    hlepc_rowObjects = n; hlepc_rowN = 0;
+    for (int32_t i = n - 1; i >= 0; i--) {
+        const uint32_t rec = hlepc_cfg.objtab + ((uint32_t)i << 4);
+        if (fr32(e, rec) == 0) { skipped += passed; continue; }
+        const int32_t dy = (int16_t)(y - fr16(e, rec + 6));
+        if (dy < 0) { skipped += passed + 8; continue; }
+        if ((int32_t)fr8(e, rec + 9) <= dy) { skipped += passed + 13; continue; }
+        HlePcOnRow *r = &hlepc_row[hlepc_rowN++];
+        r->rec = rec; r->dy = (uint32_t)dy; r->x = fr16(e, rec + 4); r->w = fr8(e, rec + 8); r->skipped = skipped;
+        skipped = 0;
+    }
+    hlepc_rowTail = skipped;
+}
+
+/* hlepc_pick for a pixel of the row hlepc_row_prepare sorted */
+static inline __attribute__((always_inline)) void hlepc_pick_on_row(Emu *e, int32_t x, uint32_t *cycp, uint32_t *res)
+{
+    uint32_t cyc = 12, result = 0;
+    if (hlepc_rowObjects == 0) { cyc += 4; goto done; }
+    cyc += 1;                                              /* the first object's loop head is one halfword longer */
+    for (int k = 0; k < hlepc_rowN; k++) {
+        const HlePcOnRow *r = &hlepc_row[k];
+        cyc += r->skipped + hlepc_cfg.perObject + 13;      /* the objects before it, its loop head and the two row tests it passed */
+        const int32_t dx = (int16_t)(x - r->x);
+        cyc += 8; if (dx < 0) { cyc += 5; continue; }
+        cyc += 5; if ((int32_t)r->w <= dx) { cyc += 5; continue; }
+        cyc += 4;
+        uint32_t p = hlepc_pix(e, r->rec, (uint32_t)dx, r->dy, &cyc);
+        cyc += 8;
+        if (fr8(e, r->rec + 0xC) & 0x40) {
+            cyc += 7;
+            p = hlepc_umod((~p) & 0xFF, fr8(e, fr32(e, r->rec) + 2), &cyc) & 0xFF;
+        }
+        cyc += 2;
+        if (p != 0) { result = (p + fr8(e, r->rec + 0xB)) & 0xFF; cyc += 5 + 3; goto done; }
+        cyc += 1 + 5;
+    }
+    cyc += hlepc_rowTail + 4;
+done:
+    *cycp += cyc; *res = result;
+}
+
+/* A FLUSH that is part-way through its rows (see hlepc_do_flush). */
+static struct { int active; uint32_t sp, y0, y1, x0, x1, y, counter; } hlepc_job;
+#define HLEPC_SLICE 16000u   /* cycles of rows done before the game's time is let pass: under a millisecond of the handheld's time */
 
 static inline void hlepc_ret(Emu *e, uint32_t cyc)
 {
@@ -171,20 +246,37 @@ static int IRAM_ATTR hlepc_do_pick(Emu *e)
 #define PC_LCDC 0x600000u
 #define PC_LCDD 0x600001u
 
-static int IRAM_ATTR hlepc_do_flush(Emu *e)
+/* True while the FLUSH the CPU stands at is one hlepc_do_flush left part-way. */
+static inline int hlepc_job_here(const Emu *e)
+{
+    return hlepc_job.active && hlepc_job.sp == e->sp && hlepc_job.y0 == (e->r[6] & 0xFF) && hlepc_job.y1 == (e->r[7] & 0xFF) &&
+           hlepc_job.x0 == (e->r[8] & 0xFF) && hlepc_job.x1 == (e->r[9] & 0xFF);
+}
+
+/* The real routine takes up to a third of a second for a scene, and the handheld's interrupts (its sound) run all through it.
+ * Done in one go here, the whole of that work held the emulator's clock still for as long as the board needed for it (a note
+ * that was playing was held: the last note of the confirm jingle, 23 ms long, came out 56 to 70 ms long on 2026-11-19). So,
+ * unless `whole`, the rows are done a slice at a time: after each slice its cycles pass (hle_charge) with the CPU still at the
+ * routine's entry, and the next step carries on from the next row. The picture is written to the LCD at the end, as the real
+ * routine does. Anything that changes the stack pointer or the arguments in between starts the rows again. */
+static int IRAM_ATTR hlepc_do_flush(Emu *e, int whole)
 {
     uint32_t y0 = e->r[6] & 0xFF, y1 = e->r[7] & 0xFF, x0 = e->r[8] & 0xFF, x1 = e->r[9] & 0xFF;
-    uint32_t cyc = 14, counter = 0, res;
+    const int resumed = !whole && hlepc_job_here(e);
+    uint32_t cyc = resumed ? 0 : 14, counter = resumed ? hlepc_job.counter : 0, res;
     const uint32_t BUF = hlepc_cfg.buf;
+    const int parts = !whole && !e->hle_quick && !hle_big_cyc;   /* those two charge a whole call by its size */
+    if (!whole) hlepc_job.active = 0;
     if (!(y0 > y1)) {
-        for (uint32_t y = y0;;) {
+        for (uint32_t y = resumed ? hlepc_job.y : y0;;) {
             cyc += 4;
             if (!(x0 > x1)) {
+                hlepc_row_prepare(e, (int32_t)y);
                 for (uint32_t x = x0;;) {
                     uint32_t idx = counter;
                     counter = (counter + 1) & 0xFFFF;
                     cyc += 11;
-                    hlepc_pick(e, (int32_t)x, (int32_t)y, &cyc, &res);
+                    hlepc_pick_on_row(e, (int32_t)x, &cyc, &res);
                     fw8(e, BUF + idx, (uint8_t)res);
                     cyc += 7;
                     x = (x + 1) & 0xFF;
@@ -194,6 +286,15 @@ static int IRAM_ATTR hlepc_do_flush(Emu *e)
             cyc += 5;
             y = (y + 1) & 0xFF;
             if (!(y <= y1)) break;
+            if (parts && cyc >= HLEPC_SLICE) {
+                hlepc_job.active = 1; hlepc_job.sp = e->sp; hlepc_job.y = y; hlepc_job.counter = counter;
+                hlepc_job.y0 = y0; hlepc_job.y1 = y1; hlepc_job.x0 = x0; hlepc_job.x1 = x1;
+#ifdef HLE_DEBUG_HOOK
+                HLE_DEBUG_HOOK(e, cyc, e->hle_pct);
+#endif
+                hle_charge(e, e->hle_pct ? (uint32_t)((uint64_t)cyc * e->hle_pct / 100) : cyc);
+                return 1;
+            }
         }
     }
     uint32_t width = (x1 - x0 + 1) & 0xFFFF;
@@ -206,7 +307,7 @@ static int IRAM_ATTR hlepc_do_flush(Emu *e)
     mem_write8(e, PC_LCDD, 0); mem_write8(e, PC_LCDD, (uint8_t)x0); mem_write8(e, PC_LCDD, 0); mem_write8(e, PC_LCDD, (uint8_t)x1);
     mem_write8(e, PC_LCDC, 0x2C);
     {
-        uint32_t A = fr8(e, 0x841D1), B = fr8(e, 0x841D2);
+        uint32_t A = fr8(e, hlepc_cfg.limits), B = fr8(e, hlepc_cfg.limits + 1);
         uint32_t col = 0, y = y0;
         for (uint32_t k = 0; k < counter;) {
             uint32_t p = fr8(e, BUF + k);
@@ -252,17 +353,23 @@ out:
  * Everything the routine touches that belongs to the running program (pc, sp, registers, charged time) is put back. */
 void hlepc_repaint(Emu *e, int y0, int y1, int x0, int x1)
 {
-    uint32_t base = hlepc_code_ok(e->a0ram, HLEPC_BASE_NEW) ? HLEPC_BASE_NEW : hlepc_code_ok(e->a0ram, HLEPC_BASE_OLD) ? HLEPC_BASE_OLD : 0;
+    uint32_t base = hlepc_is_hexa(e) ? (hlepc_code_ok(e->a0ram, HLEPC_BASE_HEXA) ? HLEPC_BASE_HEXA : 0)
+                  : hlepc_code_ok(e->a0ram, HLEPC_BASE_NEW) ? HLEPC_BASE_NEW : hlepc_code_ok(e->a0ram, HLEPC_BASE_OLD) ? HLEPC_BASE_OLD : 0;
     if (!base) return;
     uint32_t spc = e->pc, ssp = e->sp, r6 = e->r[6], r7 = e->r[7], r8 = e->r[8], r9 = e->r[9], sst = hle_stall, sil = hle_stall_il, sq = e->hle_quick; uint64_t scy = e->cycles;
     e->r[6] = (uint32_t)y0; e->r[7] = (uint32_t)y1; e->r[8] = (uint32_t)x0; e->r[9] = (uint32_t)x1;
-    hlepc_do_flush(e);
+    hlepc_do_flush(e, 1);   /* in one go, and without touching a FLUSH of the game's own that is part-way */
     e->pc = spc; e->sp = ssp; e->r[6] = r6; e->r[7] = r7; e->r[8] = r8; e->r[9] = r9; hle_stall = sst; hle_stall_il = sil; e->hle_quick = (typeof(e->hle_quick))sq; e->cycles = scy;
 }
 
 static inline int hlepc_entry(const Emu *e, uint32_t *base, int *isFlush)
 {
     uint32_t pc = e->pc;
+    if (hlepc_is_hexa(e)) {
+        if (pc == HLEPC_PICK_H)  { *base = HLEPC_BASE_HEXA; *isFlush = 0; return 1; }
+        if (pc == HLEPC_FLUSH_H) { *base = HLEPC_BASE_HEXA; *isFlush = 1; return 1; }
+        return 0;
+    }
     if (pc == HLEPC_PICK_A)  { *base = HLEPC_BASE_NEW; *isFlush = 0; return 1; }
     if (pc == HLEPC_FLUSH_A) { *base = HLEPC_BASE_NEW; *isFlush = 1; return 1; }
     if (pc == HLEPC_PICK_B)  { *base = HLEPC_BASE_OLD; *isFlush = 0; return 1; }
@@ -274,6 +381,7 @@ static int IRAM_ATTR hle_try_pc(Emu *e)
 {
     uint32_t base; int isFlush;
     if (!hlepc_entry(e, &base, &isFlush)) return 0;
+    if (isFlush && hlepc_job_here(e)) return hlepc_do_flush(e, 0);   /* the next rows: the code was checked when it began */
     if (!hlepc_code_ok(e->a0ram, base)) return 0;
-    return isFlush ? hlepc_do_flush(e) : hlepc_do_pick(e);
+    return isFlush ? hlepc_do_flush(e, 0) : hlepc_do_pick(e);
 }
