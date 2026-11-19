@@ -72,6 +72,65 @@ static int IRAM_ATTR hlepc_code_ok(const uint8_t *m, uint32_t base)
     return 1;
 }
 
+static void hlepc_find_div(Emu *e, int hexa);
+/* hlepc_code_ok, and the first time for a ROM also whether its divide is the known one */
+static int IRAM_ATTR hlepc_code_and_div_ok(Emu *e, uint32_t base)
+{
+    const int was = hlepc_ready;
+    if (!hlepc_code_ok(e->a0ram, base)) return 0;
+    if (was != (int)base) hlepc_find_div(e, base == HLEPC_BASE_HEXA);
+    return 1;
+}
+
+/* The firmware's unsigned divide (r6 / r7: quotient in r4, remainder in r5 and r6), shift and subtract, 40 to 400 instructions a
+ * call. Some scenes open with a couple of thousand of them (one Plus Color attention call in fifteen: about 1,800 through the
+ * signed wrapper while the call's first notes play), more than the interpreter does in real time: on the board the game ran at
+ * 0.4 of real time for a quarter of a second and the note that was playing came out 231 ms long instead of 62 (2026-11-19).
+ * Done here with the registers, flags and cycles the routine itself leaves (the timing model's costs for code in ROM). */
+#define HLEPC_DIV_PC      0x00C41AA8u
+#define HLEPC_DIV_PC_HEXA 0x00C55348u
+static uint32_t hlepc_div_pc;   /* 0 until a renderer check has found this ROM's divide to be the known one */
+
+static void hlepc_find_div(Emu *e, int hexa)
+{
+    static const uint8_t code[42] = {0x15, 0x6c, 0x04, 0x6c, 0x67, 0x2a, 0x0e, 0x12, 0x05, 0x68, 0x0c, 0x18, 0x07, 0x68,
+                                     0x0a, 0x0c, 0x17, 0x8c, 0x15, 0x8c, 0xf8, 0x1e, 0x76, 0x2a, 0x03, 0x14, 0x76, 0x26,
+                                     0x54, 0x36, 0x15, 0x88, 0x17, 0x88, 0x05, 0x68, 0xf9, 0x1a, 0x65, 0x2e, 0x40, 0x06};
+    const uint32_t pc = hexa ? HLEPC_DIV_PC_HEXA : HLEPC_DIV_PC;
+    hlepc_div_pc = 0;
+    for (uint32_t i = 0; i < sizeof code; i++) if (*rom_ptr(e, pc - e->dev.rom_base + i) != code[i]) return;
+    hlepc_div_pc = pc;
+}
+
+static int IRAM_ATTR hlepc_do_div(Emu *e)
+{
+    const uint32_t F = 1 + (tm.on ? tm.romf : 0);            /* an instruction halfword fetched from ROM */
+    const uint32_t T = tm.on ? 2 : 0, N = tm.on ? 1 : 0;     /* a conditional branch taken / not taken; jp costs T too */
+    uint32_t r6 = e->r[6], r7 = e->r[7], r5 = 1, r4 = 0, c = 2 * F;
+    for (;;) {                                               /* the divisor up to the dividend */
+        c += 2 * F; if (r7 >= r6) { c += T; break; } c += N;
+        c += 2 * F; if (r5 == 0) { c += T; break; } c += N;
+        c += 2 * F; if ((int32_t)r7 < 0) { c += T; break; } c += N;
+        r7 <<= 1; r5 <<= 1; c += 3 * F + T;
+    }
+    for (;;) {                                               /* and back down, subtracting where it fits */
+        c += 2 * F; if (r5 == 0) { c += N; break; } c += T;
+        c += 2 * F;
+        if (r6 < r7) c += T; else { c += N + 2 * F; r6 -= r7; r4 |= r5; }
+        r5 >>= 1; r7 >>= 1; c += 2 * F;
+    }
+    c += 2 * F + (tm.on ? 3 + tm.ram : 0);                   /* ld.w %r5,%r6 and ret */
+    e->r[4] = r4; e->r[5] = r6; e->r[6] = r6; e->r[7] = r7;
+    e->f_n = 0; e->f_z = 1; e->f_v = 0; e->f_c = 0;          /* its last compare: r5 with 0, equal */
+    e->pc = fr32(e, e->sp);
+    e->sp += 4;
+#ifdef HLE_DEBUG_HOOK
+    HLE_DEBUG_HOOK(e, c, 100);
+#endif
+    e->cycles += c;
+    return 1;
+}
+
 /* object pixel routine: *cyc += cycles of the whole call including its ret */
 static uint32_t IRAM_ATTR hlepc_pix(Emu *e, uint32_t obj, uint32_t dx, uint32_t dy, uint32_t *cyc)
 {
@@ -380,8 +439,9 @@ static inline int hlepc_entry(const Emu *e, uint32_t *base, int *isFlush)
 static int IRAM_ATTR hle_try_pc(Emu *e)
 {
     uint32_t base; int isFlush;
+    if (hlepc_div_pc && e->pc == hlepc_div_pc) return hlepc_do_div(e);
     if (!hlepc_entry(e, &base, &isFlush)) return 0;
     if (isFlush && hlepc_job_here(e)) return hlepc_do_flush(e, 0);   /* the next rows: the code was checked when it began */
-    if (!hlepc_code_ok(e->a0ram, base)) return 0;
+    if (!hlepc_code_and_div_ok(e, base)) return 0;
     return isFlush ? hlepc_do_flush(e, 0) : hlepc_do_pick(e);
 }

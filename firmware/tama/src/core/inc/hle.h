@@ -523,6 +523,7 @@ static int IRAM_ATTR hle_try_idl(Emu *e)
 static inline int hle_pc_in_range(const Emu *e)
 {
     if (e->hle != 2) return e->pc - HLE_PC_LO <= hle_pc_hi - HLE_PC_LO;
+    if (e->pc == hlepc_div_pc) return 1;   /* (0 while the divide is not known: never a pc that gets here) */
     if (hlepc_is_hexa(e)) return e->pc == HLEPC_PICK_H || e->pc == HLEPC_FLUSH_H;
     return e->pc == HLEPC_PICK_A || e->pc == HLEPC_FLUSH_A || e->pc == HLEPC_PICK_B || e->pc == HLEPC_FLUSH_B;
 }
