@@ -20,6 +20,7 @@
 #include "meets.h"
 #include "petting.h"
 #include "power.h"
+#include "preview.h"
 #include "romcard.h"
 #include "snapshot.h"
 #include "e0c6.h"
@@ -166,41 +167,13 @@ static void cmdTouchCalibration(int) {
 // The picture as the handheld drew it, 128x128 RGB565 (plus the petting hearts for Plus Color).
 static void cmdScreenshot(int) {
   static uint16_t *image = nullptr;
-  static uint32_t *rgba = nullptr;
   if (!image)
     image = (uint16_t *)heap_caps_malloc(GRAM_W * GRAM_H * 2, MALLOC_CAP_8BIT);
-  if (!image) {
-    Serial.println("[lcd] no memory for a capture");
-    return;
-  }
-  if (game.isMeets) {
-    meetsCopyPicture(image);
-    sendImage("lcd", image, 128, 128);
-    return;
-  }
-  if (game.isTamago) {
-    tamagoCopyPicture(image);
-    sendImage("lcd", image, 128, 128);
-    return;
-  }
-  if (game.isE0c6) {
-    e0c6CopyPicture(image);
-    sendImage("lcd", image, 128, 128);
-    return;
-  }
-  if (!rgba)
-    rgba = (uint32_t *)heap_caps_malloc(GRAM_W * GRAM_H * 4, MALLOC_CAP_8BIT);
-  if (!rgba) {
-    Serial.println("[lcd] no memory for a capture");
-    return;
-  }
   int w = 0, h = 0;
-  lcd_render(E, rgba, &w, &h);
-  for (int i = 0; i < w * h; i++) {
-    const uint32_t p = rgba[i];
-    image[i] = ((p >> 8) & 0xF800) | ((p >> 5) & 0x07E0) | ((p >> 3) & 0x001F);
+  if (!image || !gameCopyPicture(image, &w, &h)) {
+    Serial.println("[lcd] no memory for a capture");
+    return;
   }
-  pettingPaintOnCapture(image, w, h);
   sendImage("lcd", image, w, h);
 }
 

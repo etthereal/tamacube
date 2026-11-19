@@ -20,6 +20,7 @@
 #include "src/app/menus.h"
 #include "src/app/petting.h"
 #include "src/app/power.h"
+#include "src/app/preview.h"
 #include "src/app/romcard.h"
 #include "src/app/setup_wizard.h"
 #include "src/app/snapshot.h"
@@ -57,15 +58,20 @@ static int loadRom() {
       }
       strlcpy(path, cardRoms[pick].path, sizeof path);
       prefs.putString("sdpath", path);
+    } else if (cardFindMoved(path, sizeof path)) {  // the owner moved it into a folder of /roms
+      prefs.putString("sdpath", path);
     }
     gameSelect(path);
     Serial.printf("[launcher] starting %s\n", path);
     int profile;
     if (romLoad(path, &profile)) {
-      if (strcmp(ROM_PROFILES[profile].device, "meets"))
+      if (strcmp(ROM_PROFILES[profile].device, "meets")) {
+        if (romIsOpen() && strcmp(path, FLASH_ROM_PATH))
+          cardFollowMovedSnapshot(path);
         snapshotSelectGame(game.hash);
-      else
+      } else {
         snapshotForgetGame(game.hash);  // the Meets keeps no snapshot: its place goes to a game that does
+      }
       return profile;
     }
     prefs.putString("sdpath", "");  // missing or not a ROM: look again
@@ -190,6 +196,7 @@ void setup() {
 void loop() {
   powerTestLogTick();
   powerTestAutoTick();
+  previewTick();  // the game's picture for the game list
   if (game.isMeets) {
     meetsLoop();
     consolePoll();

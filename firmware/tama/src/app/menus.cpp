@@ -10,8 +10,10 @@
 #include "dlc.h"
 #include "dlc_menu.h"
 #include "game.h"
+#include "preview.h"
 #include "romcard.h"
 #include "e0c6.h"
+#include <SD.h>
 #include "tamago.h"
 #include <TamaBoard.h>
 #include <board_games.h>
@@ -25,7 +27,9 @@ constexpr int CACHE_Y0 = 120, CACHE_Y1 = 436;  // the rows below the title: redr
 constexpr int TITLE_Y = 108;
 constexpr int FOOTER_Y = 430;
 
-constexpr int SWITCH_ROW_TOP = 166, SWITCH_ROW_H = 54, SWITCH_VISIBLE_ROWS = 4;
+// The game list: the chosen game's picture on the left, the rows on the right (the owner picked this layout, 18 November).
+constexpr int SWITCH_ROW_TOP = 150, SWITCH_ROW_H = 46, SWITCH_VISIBLE_ROWS = 5, SWITCH_ROW_X = 214, SWITCH_ROW_W = 218;
+constexpr int PREVIEW_X = 61, PREVIEW_Y = 150;  // BOARD_PREVIEW_SIZE square
 constexpr int SETTINGS_ROW_TOP = 138, SETTINGS_ROW_H = 34;
 
 constexpr uint16_t COLOUR_PANEL = uiRgb(18, 14, 38);
@@ -205,11 +209,14 @@ static bool tapOutsidePanel(int ty) {
 constexpr int MAX_ENTRIES = CARD_ROM_MAX + 3;  // the ROMs, the Smart, and the Pix app's two games
 constexpr const char *PIX_GAME_KEY = "pxgame";  // the Pix app's note of which of its games it plays
 static BoardGame entries[MAX_ENTRIES];
-static uint8_t entryGroup[MAX_ENTRIES];  // BoardGroup of each entry
+static uint8_t entryGroup[MAX_ENTRIES];  // where each entry is listed: its card folder's view, else its family (boardGameView)
 static int entryCount = 0;
-static int16_t rows[MAX_ENTRIES];        // what the list shows now: an entry's index, or -group for a group's row (boardGamesView)
+static int16_t rows[MAX_ENTRIES];        // what the list shows now: an entry's index, or -view for a family's or folder's row (boardGamesView)
 static int rowCount = 0;
-static uint8_t openGroup = BOARD_GROUP_NONE;  // the group whose games are shown, or none: the top level
+static uint8_t openGroup = BOARD_GROUP_NONE;  // the family or card folder whose games are shown, or none: the top level
+static uint16_t *previewImage = nullptr;  // the selected game's picture, BOARD_PREVIEW_SIZE square, in PSRAM
+static int previewShown = -2;              // the entry whose picture previewImage holds (-2: none read yet)
+static bool previewOk = false;
 
 static bool isRunning(const BoardGame &e) {
   return e.app == BOARD_APP_TAMA && !strcmp(e.path, game.path);
@@ -227,13 +234,13 @@ static bool isPlaying(const BoardGame &e) {
   return isRunning(e);
 }
 
-// A group's row is "playing" when the game being played is in it.
+// A group's row is "playing" when the game being played is in it (or in a folder inside it).
 static bool rowIsPlaying(int row) {
   const int16_t r = rows[row];
   if (r >= 0)
     return isPlaying(entries[r]);
   for (int i = 0; i < entryCount; i++) {
-    if (entryGroup[i] == -r && isPlaying(entries[i]))
+    if (boardViewHolds((uint8_t)-r, entryGroup[i]) && isPlaying(entries[i]))
       return true;
   }
   return false;
@@ -248,7 +255,8 @@ static void buildEntries() {
   boardGamesAddApps(entries, &entryCount, MAX_ENTRIES, cardPixFiles);  // the Smart, and the Pix app's games, where installed
   boardGamesSort(entries, entryCount);  // each family's versions in their own order, not the card's
   for (int i = 0; i < entryCount; i++)
-    entryGroup[i] = entries[i].group;
+    entryGroup[i] = boardGameView(entries[i]);
+  previewShown = -2;  // the entries are new: read the picture again
 }
 
 // Shows the top level (BOARD_GROUP_NONE) or one group's games; returns the row to select: the playing one, else the first.
@@ -262,29 +270,113 @@ static int openView(uint8_t group) {
   return 0;
 }
 
+// The game whose picture a row shows: its own; for a family's or folder's row the one being played in it, else its first.
+static int previewEntry(int row) {
+  const int16_t r = rows[row];
+  if (r >= 0)
+    return r;
+  int first = -1;
+  for (int i = 0; i < entryCount; i++) {
+    if (boardViewHolds((uint8_t)-r, entryGroup[i])) {
+      if (isPlaying(entries[i]))
+        return i;
+      if (first < 0)
+        first = i;
+    }
+  }
+  return first;
+}
+
+// The running game's picture as it is now, scaled to the preview's size. False: its screen is blank.
+static bool livePreview(uint16_t *out) {
+  static uint16_t *live = nullptr;
+  if (!live)
+    live = (uint16_t *)heap_caps_malloc(GRAM_W * GRAM_H * 2, MALLOC_CAP_SPIRAM);
+  int w = 0, h = 0;
+  if (!live || !gameCopyPicture(live, &w, &h))
+    return false;
+  bool blank = true;
+  for (int i = 1; i < w * h && blank; i++)
+    blank = live[i] == live[0];
+  for (int y = 0; y < BOARD_PREVIEW_SIZE; y++) {
+    for (int x = 0; x < BOARD_PREVIEW_SIZE; x++)
+      out[y * BOARD_PREVIEW_SIZE + x] = live[(y * h / BOARD_PREVIEW_SIZE) * w + x * w / BOARD_PREVIEW_SIZE];
+  }
+  return !blank;
+}
+
+// The picture of the selected row's game: the running game's own screen, any other's as it last saved it on the card.
+static void drawPreview(uint16_t *canvas, int selected) {
+  if (!previewImage)
+    previewImage = (uint16_t *)heap_caps_malloc(BOARD_PREVIEW_SIZE * BOARD_PREVIEW_SIZE * 2, MALLOC_CAP_SPIRAM);
+  const int e = rowCount ? previewEntry(selected) : -1;
+  if (e != previewShown) {
+    previewShown = e;
+    previewOk = false;
+    if (previewImage && e >= 0 && isRunning(entries[e]) && !listFromSmart && !listFromPix)
+      previewOk = livePreview(previewImage);
+    const bool mounted = SD.cardType() != CARD_NONE;  // the running game's card stays mounted; else it is mounted to look
+    if (previewImage && e >= 0 && !previewOk && (mounted || cardMount())) {
+      previewOk = boardPreviewLoad(entries[e], previewImage);
+      if (!mounted)
+        cardUnmount();
+    }
+  }
+  const uint16_t *image = previewImage;
+  const bool shownOk = previewOk;
+  constexpr int S = BOARD_PREVIEW_SIZE;
+  if (shownOk) {
+    for (int y = 0; y < S; y++)
+      memcpy(canvas + (size_t)(PREVIEW_Y + y) * UI_W + PREVIEW_X, image + (size_t)y * S, S * 2);
+  } else {  // never played here yet
+    uiFillRound(PREVIEW_X, PREVIEW_Y, S, S, 12, uiRgb(34, 30, 54), 16);
+    uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S / 2 - 4, "Launch to", UI_DIM);
+    uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S / 2 + 16, "preview", UI_DIM);
+  }
+  uiStrokeRound(PREVIEW_X - 3, PREVIEW_Y - 3, S + 6, S + 6, 12, 2, COLOUR_PANEL_EDGE, 12);
+  if (!rowCount)
+    return;
+  // Under it: what it is (a Meets build, the handheld, how many games a folder holds), and whether it is the one being played.
+  const int16_t r = rows[selected];
+  char what[24] = "";
+  if (r < 0)
+    snprintf(what, sizeof what, "%d games", boardGroupSize(entryGroup, entryCount, (uint8_t)-r));
+  else
+    strlcpy(what, entries[r].build[0] ? entries[r].build : entries[r].tag, sizeof what);
+  uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S + 26, what, COLOUR_TAG);
+  if (rowIsPlaying(selected))
+    uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S + 48, "playing", COLOUR_VALUE);
+}
+
 static void drawGameList(uint16_t *canvas, int selected, int scroll, const char *note, bool full) {
   uiSetTarget(canvas);
   drawPanel(canvas, full);
-  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, openGroup ? boardGroupName(openGroup) : "Switch Tamagotchi", UI_WHITE);
+  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, openGroup ? boardViewName(openGroup) : "Switch Tamagotchi", UI_WHITE);
   if (rowCount > SWITCH_VISIBLE_ROWS) {
     char position[16];
     snprintf(position, sizeof position, "%d / %d", selected + 1, rowCount);
-    uiTextCentered(UI_FONT_SMALL, 240, 140, position, UI_DIM);
+    uiTextCentered(UI_FONT_SMALL, 240, 136, position, UI_DIM);
   }
+  drawPreview(canvas, selected);
   for (int r = 0; r < SWITCH_VISIBLE_ROWS && scroll + r < rowCount; r++) {
     const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H;
-    const bool playing = rowIsPlaying(i);
-    char name[24], tag[20];  // a family and how many versions it holds, or a game (boardGamesRowText)
+    char name[24], tag[20];  // a family or folder and how many games it holds, or a game (boardGamesRowText)
     boardGamesRowText(entries, entryCount, rows[i], openGroup, name, sizeof name, tag, sizeof tag);
+    if (rows[i] < 0)
+      snprintf(tag, sizeof tag, "%d >", boardGroupSize(entryGroup, entryCount, (uint8_t)-rows[i]));
+    else if (!strcmp(tag, entries[rows[i]].tag))  // the handheld: said under the picture
+      tag[0] = 0;
     if (i == selected)
-      uiFillRound(48, top, 384, 40, 14, COLOUR_SELECTION, 16);
-    uiText(UI_FONT_BODY, 76, top + 28, name, UI_WHITE);
-    uiTextRight(UI_FONT_SMALL, 412, top + 27, playing ? "playing" : tag, playing ? COLOUR_VALUE : COLOUR_TAG);
+      uiFillRound(SWITCH_ROW_X, top, SWITCH_ROW_W, 38, 12, COLOUR_SELECTION, 16);
+    const int tagW = tag[0] ? uiTextWidth(UI_FONT_SMALL, tag) + 10 : 0;
+    const bool fits = uiTextWidth(UI_FONT_BODY, name) <= SWITCH_ROW_W - 26 - tagW;
+    uiText(fits ? UI_FONT_BODY : UI_FONT_SMALL, SWITCH_ROW_X + 14, top + 26, name, UI_WHITE);
+    uiTextRight(UI_FONT_SMALL, SWITCH_ROW_X + SWITCH_ROW_W - 12, top + 25, tag, COLOUR_TAG);
   }
   if (note)
     uiTextCentered(UI_FONT_BODY, 240, 412, note, COLOUR_NOTE);
   else
-    menuKeysHint(414, "choose", openGroup ? "all games" : "back");
+    menuKeysHint(414, "choose", openGroup && !boardViewParent(openGroup) ? "all games" : "back");
 }
 
 static int scrollFor(int selected, int scroll) {
@@ -328,7 +420,7 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request) {
       bool choose = (events & MENU_CHOOSE) != 0, back = (events & MENU_BACK) != 0;
       if (tapped) {
         const int row = ty >= SWITCH_ROW_TOP ? (ty - SWITCH_ROW_TOP) / SWITCH_ROW_H : -1;
-        if (row >= 0 && row < SWITCH_VISIBLE_ROWS && scroll + row < rowCount && tx >= 48 && tx < 432) {
+        if (row >= 0 && row < SWITCH_VISIBLE_ROWS && scroll + row < rowCount && tx >= SWITCH_ROW_X && tx < SWITCH_ROW_X + SWITCH_ROW_W) {
           next = scroll + row;
           choose = true;
         } else if (tapOutsidePanel(ty)) {
@@ -341,9 +433,9 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request) {
         drawGameList(canvas, selected, scroll, nullptr, false);
         pushPanel(canvas, false);
       }
-      if (back && openGroup) {  // out of a group: back to every game, on the group's row
+      if (back && openGroup) {  // out of a group: back to where its row is (every game, or the card folder it is in), on that row
         const int16_t groupRow = -(int16_t)openGroup;
-        selected = openView(BOARD_GROUP_NONE);
+        selected = openView(boardViewParent(openGroup));
         for (int i = 0; i < rowCount; i++) {
           if (rows[i] == groupRow)
             selected = i;
@@ -355,7 +447,7 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request) {
       } else if (back) {
         done = true;
       } else if (choose && rows[selected] < 0) {  // a group: its games
-        Serial.printf("[swap] %s: %d games\n", boardGroupName(-rows[selected]), boardGroupSize(entryGroup, entryCount, -rows[selected]));
+        Serial.printf("[swap] %s: %d games\n", boardViewName(-rows[selected]), boardGroupSize(entryGroup, entryCount, -rows[selected]));
         selected = openView((uint8_t)-rows[selected]);
         scroll = scrollFor(selected, 0);
         drawGameList(canvas, selected, scroll, nullptr, true);  // the title changes: the whole panel

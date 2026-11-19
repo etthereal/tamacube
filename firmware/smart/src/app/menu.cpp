@@ -35,7 +35,10 @@ constexpr uint16_t COLOUR_VALUE = uiRgb(150, 230, 160);
 constexpr uint16_t COLOUR_WARNING = uiRgb(255, 150, 150);
 constexpr uint16_t COLOUR_TAG = uiRgb(140, 190, 230);
 constexpr uint16_t COLOUR_NOTE = uiRgb(255, 140, 150);
-constexpr int SWITCH_ROW_TOP = 166, SWITCH_ROW_H = 54, SWITCH_VISIBLE_ROWS = 4;  // the game list's rows, as the Tamagotchi app's
+// The game list as the Tamagotchi app's: the chosen game's picture on the left, the rows on the right.
+constexpr int SWITCH_ROW_TOP = 150, SWITCH_ROW_H = 46, SWITCH_VISIBLE_ROWS = 5, SWITCH_ROW_X = 214, SWITCH_ROW_W = 218;
+constexpr int PREVIEW_X = 61, PREVIEW_Y = 150;  // BOARD_PREVIEW_SIZE square
+constexpr size_t SHORT_NAME = 12;  // longer names in the small font
 constexpr uint32_t NOTE_SHOWN_MS = 1800;
 constexpr uint8_t IMAGE_MAGIC = 0xE9;
 
@@ -282,12 +285,15 @@ void switchToTamagotchiApp() {
 struct GameList {
   BoardGame games[BOARD_GAMES_MAX];
   uint8_t group[BOARD_GAMES_MAX];
-  int16_t rows[BOARD_GAMES_MAX];  // a game's index, or -group for a group's row
+  int16_t rows[BOARD_GAMES_MAX];  // a game's index, or -view for a family's or card folder's row
   int rowCount;
-  uint8_t open;  // the group whose games are shown, or BOARD_GROUP_NONE: every game
+  uint8_t open;  // the family or card folder whose games are shown, or BOARD_GROUP_NONE: every game
 };
 static GameList *list = nullptr;
 static int listedCount = 0;
+static uint16_t *previewImage = nullptr;  // the selected game's picture (TamaBoard's board_games), in PSRAM
+static int previewShown = -2;              // the game whose picture it holds (-2: none read yet)
+static bool previewOk = false;
 
 static void listGames() {
   listedCount = 0;
@@ -302,13 +308,16 @@ static void listGames() {
   if (card)
     romCacheUnlock();
   for (int i = 0; i < listedCount; i++)
-    list->group[i] = list->games[i].group;
+    list->group[i] = boardGameView(list->games[i]);  // its card folder, else its family
+  previewShown = -2;
 }
 
 static void forgetGames() {
   free(list);
   list = nullptr;
   listedCount = 0;
+  free(previewImage);
+  previewImage = nullptr;
 }
 
 static bool rowIsPlaying(int row) {
@@ -337,33 +346,91 @@ static int scrollFor(int selected, int scroll) {
   return scroll;
 }
 
+// The game whose picture a row shows: its own; for a family's or folder's row the Smart if it is in it, else its first.
+static int previewGame(int row) {
+  const int16_t r = list->rows[row];
+  if (r >= 0)
+    return r;
+  int first = -1;
+  for (int i = 0; i < listedCount; i++) {
+    if (boardViewHolds((uint8_t)-r, list->group[i])) {
+      if (list->games[i].app == BOARD_APP_SMART)
+        return i;
+      if (first < 0)
+        first = i;
+    }
+  }
+  return first;
+}
+
+static void drawPreview(uint16_t *canvas, int selected) {
+  constexpr int S = BOARD_PREVIEW_SIZE;
+  const int rowCount = list ? list->rowCount : 0;
+  if (!previewImage)
+    previewImage = (uint16_t *)heap_caps_malloc(S * S * 2, MALLOC_CAP_SPIRAM);
+  const int g = rowCount ? previewGame(selected) : -1;
+  if (g != previewShown) {
+    previewShown = g;
+    previewOk = false;
+    if (previewImage && g >= 0 && romCacheOnCard()) {  // the pictures are on the card: mounted while the Smart plays from it
+      romCacheLock();
+      previewOk = boardPreviewLoad(list->games[g], previewImage);
+      romCacheUnlock();
+    }
+  }
+  if (previewOk) {
+    for (int y = 0; y < S; y++)
+      memcpy(canvas + (size_t)(PREVIEW_Y + y) * UI_W + PREVIEW_X, previewImage + (size_t)y * S, S * 2);
+  } else {  // never played here yet
+    uiFillRound(PREVIEW_X, PREVIEW_Y, S, S, 12, uiRgb(34, 30, 54), 16);
+    uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S / 2 - 4, "Launch to", UI_DIM);
+    uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S / 2 + 16, "preview", UI_DIM);
+  }
+  uiStrokeRound(PREVIEW_X - 3, PREVIEW_Y - 3, S + 6, S + 6, 12, 2, COLOUR_PANEL_EDGE, 12);
+  if (!rowCount)
+    return;
+  const int16_t r = list->rows[selected];
+  char what[24] = "";
+  if (r < 0)
+    snprintf(what, sizeof what, "%d games", boardGroupSize(list->group, listedCount, (uint8_t)-r));
+  else
+    strlcpy(what, list->games[r].build[0] ? list->games[r].build : list->games[r].tag, sizeof what);
+  uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S + 26, what, COLOUR_TAG);
+  if (rowIsPlaying(selected))
+    uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S + 48, "playing", COLOUR_VALUE);
+}
+
 static void drawGameList(uint16_t *canvas, int selected, int scroll, const char *note) {
   memcpy(canvas + (size_t)CACHE_Y0 * UI_W, panelCache, (size_t)(CACHE_Y1 - CACHE_Y0) * UI_W * 2);
   const int rowCount = list ? list->rowCount : 0;
   if (rowCount > SWITCH_VISIBLE_ROWS) {
     char position[16];
     snprintf(position, sizeof position, "%d / %d", selected + 1, rowCount);
-    uiTextCentered(UI_FONT_SMALL, 240, 140, position, UI_DIM);
+    uiTextCentered(UI_FONT_SMALL, 240, 136, position, UI_DIM);
   }
+  drawPreview(canvas, selected);
   for (int r = 0; r < SWITCH_VISIBLE_ROWS && scroll + r < rowCount; r++) {
     const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H;
-    const bool playing = rowIsPlaying(i);
-    char name[24], tag[20];  // a family and how many versions it holds, or a game (boardGamesRowText)
+    char name[24], tag[20];  // a family or folder and how many games it holds, or a game (boardGamesRowText)
     boardGamesRowText(list->games, listedCount, list->rows[i], list->open, name, sizeof name, tag, sizeof tag);
+    if (list->rows[i] < 0)
+      snprintf(tag, sizeof tag, "%d >", boardGroupSize(list->group, listedCount, (uint8_t)-list->rows[i]));
+    else if (!strcmp(tag, list->games[list->rows[i]].tag))  // the handheld: said under the picture
+      tag[0] = 0;
     if (i == selected)
-      uiFillRound(48, top, 384, 40, 14, COLOUR_SELECTION, 16);
-    uiText(UI_FONT_BODY, 76, top + 28, name, UI_WHITE);
-    uiTextRight(UI_FONT_SMALL, 412, top + 27, playing ? "playing" : tag, playing ? COLOUR_VALUE : COLOUR_TAG);
+      uiFillRound(SWITCH_ROW_X, top, SWITCH_ROW_W, 38, 12, COLOUR_SELECTION, 16);
+    uiText(strlen(name) + strlen(tag) / 2 > SHORT_NAME ? UI_FONT_SMALL : UI_FONT_BODY, SWITCH_ROW_X + 14, top + 26, name, UI_WHITE);
+    uiTextRight(UI_FONT_SMALL, SWITCH_ROW_X + SWITCH_ROW_W - 12, top + 25, tag, COLOUR_TAG);
   }
   if (note)
     uiTextCentered(UI_FONT_BODY, 240, 412, note, COLOUR_NOTE);
   else
-    uiTextCentered(UI_FONT_SMALL, 240, 414, list && list->open ? "A  next        B  choose        C  all games" : "A  next        B  choose        C  back",
+    uiTextCentered(UI_FONT_SMALL, 240, 414, list && list->open && !boardViewParent(list->open) ? "A  next        B  choose        C  all games" : "A  next        B  choose        C  back",
                    UI_DIM);
 }
 
 static const char *listTitle() {
-  return list && list->open ? boardGroupName(list->open) : "Switch Tamagotchi";
+  return list && list->open ? boardViewName(list->open) : "Switch Tamagotchi";
 }
 
 // Saves this game and starts the chosen one. Returns only when that could not be done (its app is not on the chip).
@@ -371,6 +438,12 @@ static void startGame(const BoardGame &g) {
   if (!boardGamesInstalled(g))
     return;
   Serial.printf("[smart] switching to %s (%s)\n", g.name, g.tag);
+  if (romCacheOnCard() && previewImage) {  // the Smart's picture in the game list: as it was left
+    screenCapturePicture(previewImage);
+    romCacheLock();
+    boardPreviewSave("/smart.bin", previewImage, BOARD_PREVIEW_SIZE, BOARD_PREVIEW_SIZE);
+    romCacheUnlock();
+  }
   gfx->fillScreen(RGB565_BLACK);  // black while it saves, as when the Tamagotchi app switches games
   if (!resumeSave())              // coming back, the Smart goes on where it was
     romCacheSaveAll();
@@ -413,9 +486,9 @@ static bool runGameList(uint16_t *canvas) {
       forgetGames();
       return false;
     }
-    if (back) {  // out of a group: back to every game, on the group's row
+    if (back) {  // out of a group: back to where its row is (every game, or the card folder it is in), on that row
       const int16_t groupRow = -(int16_t)list->open;
-      selected = openView(BOARD_GROUP_NONE);
+      selected = openView(boardViewParent(list->open));
       for (int i = 0; i < list->rowCount; i++) {
         if (list->rows[i] == groupRow)
           selected = i;

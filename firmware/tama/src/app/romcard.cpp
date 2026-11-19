@@ -15,6 +15,7 @@
 #include "display.h"
 #include "e0c6.h"
 #include "game.h"
+#include "snapshot.h"
 #include "tamago.h"
 
 // Which handheld a ROM file is: its reset vector, read from the file's vector table.
@@ -178,38 +179,46 @@ static int identifyFlashRom() {
 }
 #endif
 
-static void scanDirectory(const char *dir) {
-  File d = SD.open(dir);
-  if (!d)
+// A classic's or Tama-Go's saved game is a ".sav" beside its ROM (e0c6.cpp, tamago.cpp). A ROM moved from the card's top folder or
+// /roms into a folder of /roms takes its saved game with it the first time it is seen there.
+static void followSave(const char *path) {
+  char label[40], save[80], old[80];
+  romLabelOf(path, label, sizeof label);
+  snprintf(save, sizeof save, "%.*s.sav", (int)(strlen(path) - 4), path);
+  if (SD.exists(save))
     return;
-  if (!d.isDirectory()) {
-    d.close();
-    return;
-  }
-  for (File f = d.openNextFile(); f && cardRomCount < CARD_ROM_MAX; f = d.openNextFile()) {
-    const char *name = f.name();
-    const size_t length = strlen(name);
-    if (!f.isDirectory() && name[0] != '.' && length > 4 && !strcasecmp(name + length - 4, ".bin") &&
-        strlen(f.path()) < sizeof cardRoms[0].path) {
-      const int profile = identify(f);
-      if (profile >= 0) {  // files that are not a ROM we know are not listed
-        CardRom &r = cardRoms[cardRomCount++];
-        strcpy(r.path, f.path());
-        r.profile = (int8_t)profile;
-        uint8_t head[4] = {0};
-        f.seek(0);
-        f.read(head, 4);
-        r.build = 0;
-        if (!strcmp(ROM_PROFILES[profile].device, "meets") && f.size() >= BOARD_MEETS_BUILD_OFFSET + 4) {  // which Meets or On it is
-          f.seek(BOARD_MEETS_BUILD_OFFSET);
-          f.read((uint8_t *)&r.build, 4);
-        }
-        r.group = boardGameGroup(ROM_PROFILES[profile].title, r.path, head, r.build);
-      }
+  for (const char *dir : {"", "/roms"}) {
+    snprintf(old, sizeof old, "%s/%s.sav", dir, label);
+    if (strcmp(old, save) && SD.exists(old)) {
+      Serial.printf("[roms] %s moved: its saved game %s -> %s %s\n", label, old, save, SD.rename(old, save) ? "moved too" : "COULD NOT MOVE");
+      return;
     }
-    f.close();
   }
-  d.close();
+}
+
+static bool listRomFile(File &f, void *) {
+  const char *name = f.name();
+  const size_t length = strlen(name);
+  if (length > 4 && !strcasecmp(name + length - 4, ".bin") && strlen(f.path()) < sizeof cardRoms[0].path) {
+    const int profile = identify(f);
+    if (profile >= 0) {  // files that are not a ROM we know are not listed
+      CardRom &r = cardRoms[cardRomCount++];
+      strcpy(r.path, f.path());
+      r.profile = (int8_t)profile;
+      uint8_t head[4] = {0};
+      f.seek(0);
+      f.read(head, 4);
+      r.build = 0;
+      if (!strcmp(ROM_PROFILES[profile].device, "meets") && f.size() >= BOARD_MEETS_BUILD_OFFSET + 4) {  // which Meets or On it is
+        f.seek(BOARD_MEETS_BUILD_OFFSET);
+        f.read((uint8_t *)&r.build, 4);
+      }
+      r.group = boardGameGroup(ROM_PROFILES[profile].title, r.path, head, r.build);
+      if (boardFolderOf(r.path) && (!strcmp(ROM_PROFILES[profile].device, "e0c6") || ROM_PROFILES[profile].configRow == CONFIG_TAMAGO))
+        followSave(r.path);
+    }
+  }
+  return cardRomCount < CARD_ROM_MAX;
 }
 
 bool cardScan() {
@@ -233,8 +242,9 @@ bool cardScan() {
   const bool alreadyMounted = cardHeldByRom();
   if (!alreadyMounted && !cardMount())
     return cardRomCount > 0;
-  scanDirectory("/");
-  scanDirectory("/roms");
+  boardMakeRomFolders();  // a new card: /roms and a folder for each family, to drop ROMs into
+  if (cardRomCount < CARD_ROM_MAX)
+    boardScanCard(listRomFile, nullptr);  // the top folder, /roms and the folders in it (they are the list's own folders)
   cardPixFiles = boardPixFiles();  // the Pix app's games are files too: the list shows one row for each
   if (!alreadyMounted)
     cardUnmount();
@@ -245,21 +255,50 @@ void cardPrintFiles() {
   const bool alreadyMounted = cardHeldByRom();
   if (!alreadyMounted && !cardMount())
     return;
-  for (const char *dir : {"/", "/roms"}) {
-    File d = SD.open(dir);
-    if (!d)
-      continue;
-    if (d.isDirectory()) {
-      for (File f = d.openNextFile(); f; f = d.openNextFile()) {
-        if (!f.isDirectory())
-          Serial.printf("[card]   %s %u\n", f.path(), (unsigned)f.size());
-        f.close();
-      }
-    }
-    d.close();
-  }
+  boardScanCard([](File &f, void *) {
+    Serial.printf("[card]   %s %u\n", f.path(), (unsigned)f.size());
+    return true;
+  }, nullptr);
   if (!alreadyMounted)
     cardUnmount();
+}
+
+bool cardFindMoved(char *path, size_t size) {
+  if (!path[0] || !strcmp(path, FLASH_ROM_PATH))
+    return false;
+  const bool alreadyMounted = cardHeldByRom();
+  if (!alreadyMounted && !cardMount())
+    return false;
+  const bool there = SD.exists(path);
+  if (!alreadyMounted)
+    cardUnmount();
+  if (there || !cardScan())
+    return false;
+  const char *base = strrchr(path, '/');
+  base = base ? base + 1 : path;
+  for (int i = 0; i < cardRomCount; i++) {
+    const char *b = strrchr(cardRoms[i].path, '/');
+    if (b && !strcasecmp(b + 1, base) && strlen(cardRoms[i].path) < size) {
+      Serial.printf("[roms] %s is not on the card any more: %s is\n", path, cardRoms[i].path);
+      strlcpy(path, cardRoms[i].path, size);
+      return true;
+    }
+  }
+  return false;
+}
+
+void cardFollowMovedSnapshot(const char *path) {
+  const char *base = strrchr(path, '/');
+  if (strncasecmp(path, "/roms/", 6) || base == path + 5)  // not in a folder of /roms
+    return;
+  char old[80];
+  for (const char *dir : {"", "/roms"}) {
+    snprintf(old, sizeof old, "%s%s", dir, base);
+    if (!SD.exists(old) && snapshotRenameGame(romPathHash(old), romPathHash(path))) {
+      Serial.printf("[roms] %s moved to %s: its snapshot goes with it\n", old, path);
+      return;
+    }
+  }
 }
 
 static bool failWith(const char *line1, const char *line2) {
@@ -616,14 +655,14 @@ void cardSendFile() {
     cardUnmount();
 }
 
-// "E/path": deletes a file from the top folder or /roms (never the running ROM).
+// "E/path": deletes a file from the top folder, /roms or a folder in /roms (never the running ROM).
 void cardDeleteFile() {
   String path = Serial.readStringUntil('\n');
   path.trim();
   const int slash = path.lastIndexOf('/');
-  const bool inAllowedFolder = slash == 0 || (slash > 0 && path.substring(0, slash) == "/roms");
+  const bool inAllowedFolder = slash == 0 || (path.startsWith("/roms/") && path.indexOf("..") < 0);
   if (path.length() < 2 || path[0] != '/' || !inAllowedFolder) {
-    Serial.printf("[sdrm] usage: E/file or E/roms/file (got '%s')\n", path.c_str());
+    Serial.printf("[sdrm] usage: E/file or E/roms/[folder/]file (got '%s')\n", path.c_str());
     return;
   }
   if (romOpened && path == romOpenPath) {

@@ -1,7 +1,8 @@
 # ROMs
 
 The emulator plays firmware dumps of real handhelds. The Tamagotchi app recognises a file by what is inside it (the reset vector at the
-start of its vector table), not by its name, so any `.bin` in the top folder of the microSD card (or in `/roms`) works. The Smart app and
+start of its vector table), not by its name, so any `.bin` in the top folder of the microSD card (or in `/roms`, or a folder of `/roms`) works. Folders in `/roms` are folders in
+the game list (three deep); a game's picture for the list is kept beside it as `<name>.prv`. The Smart app and
 the Pix app each look for their own file by name, in the card's top folder.
 
 | File name | Handheld | Size | Played by | Notes |

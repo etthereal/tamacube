@@ -12,7 +12,7 @@ enum SwitchKind : uint8_t {
 };
 struct SwitchRequest {
   SwitchKind kind;
-  char path[48];
+  char path[64];
 };
 
 // Is the Smart app installed in the chip's second app slot (app1)?

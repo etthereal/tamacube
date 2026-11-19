@@ -1,6 +1,7 @@
 #include "board_games.h"
 
 #include <SD.h>
+#include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 
@@ -145,6 +146,7 @@ uint8_t boardGameGroup(const char *title, const char *path, const uint8_t head[4
 
 void boardGameFill(BoardGame *g, const char *title, const char *path, uint8_t group, uint32_t build) {
   memset(g, 0, sizeof *g);
+  g->folder = boardFolderOf(path);
   const char *base = strrchr(path, '/');  // "/roms/My Tama.bin" -> "My Tama"
   base = base ? base + 1 : path;
   size_t length = strlen(base);
@@ -199,15 +201,260 @@ const char *boardGroupName(uint8_t group) {
   return group < BOARD_GROUP_COUNT ? NAMES[group] : "";
 }
 
+// ---- the card's own folders ------------------------------------------------------------------------------------------------------
+
+struct BoardFolder {
+  char name[24];
+  uint8_t parent;  // the folder it is in, 0: /roms itself
+};
+static BoardFolder *folders = nullptr;  // in PSRAM where there is some: the Smart app has no internal RAM to spare
+static int folderCount = 0;
+
+// What boardMakeRomFolders puts in /roms: a folder for each family, in the list's order, and for the games of no family.
+static const char *const ROM_FOLDERS[] = {"iD L", "iD", "4U", "Plus Color", "P's", "Meets", "ON", "Classic", "Digimon", "Tama-Go", "Friends"};
+
+static bool isFolderView(uint8_t view) {
+  return view > BOARD_VIEW_FOLDER && view - BOARD_VIEW_FOLDER <= folderCount;
+}
+
+static int folderDepth(int folder) {
+  int depth = 0;
+  for (; folder; folder = folders[folder - 1].parent)
+    depth++;
+  return depth;
+}
+
+static void folderPath(int folder, char *out, size_t size) {
+  if (!folder) {
+    strlcpy(out, "/roms", size);
+    return;
+  }
+  folderPath(folders[folder - 1].parent, out, size);
+  strlcat(out, "/", size);
+  strlcat(out, folders[folder - 1].name, size);
+}
+
+// The folder called `name` (its first `length` characters) in folder `parent`, noted if it is new. 0: no room for it.
+static uint8_t noteFolder(uint8_t parent, const char *name, size_t length) {
+  if (!folders)
+    return 0;
+  if (length >= sizeof folders[0].name)
+    length = sizeof folders[0].name - 1;
+  for (int i = 0; i < folderCount; i++) {
+    if (folders[i].parent == parent && strlen(folders[i].name) == length && !strncasecmp(folders[i].name, name, length))
+      return (uint8_t)(i + 1);
+  }
+  if (folderCount >= BOARD_FOLDERS_MAX)
+    return 0;
+  BoardFolder &f = folders[folderCount++];
+  memcpy(f.name, name, length);
+  f.name[length] = 0;
+  f.parent = parent;
+  return (uint8_t)folderCount;
+}
+
+uint8_t boardFolderOf(const char *path) {
+  if (strncasecmp(path, "/roms/", 6))
+    return 0;
+  uint8_t folder = 0;
+  for (const char *p = path + 6, *slash; (slash = strchr(p, '/')); p = slash + 1) {
+    const uint8_t inner = noteFolder(folder, p, (size_t)(slash - p));
+    if (!inner)  // no room: its games count as the folder's it is in
+      break;
+    folder = inner;
+  }
+  return folder;
+}
+
+int boardFolderCount() {
+  return folderCount;
+}
+
+uint8_t boardGameView(const BoardGame &g) {
+  return g.folder ? (uint8_t)(BOARD_VIEW_FOLDER + g.folder) : g.group;
+}
+
+const char *boardViewName(uint8_t view) {
+  if (isFolderView(view))
+    return folders[view - BOARD_VIEW_FOLDER - 1].name;
+  return boardGroupName(view);
+}
+
+uint8_t boardViewParent(uint8_t view) {
+  if (!isFolderView(view))
+    return BOARD_GROUP_NONE;  // a family's games: back to the top level
+  const uint8_t parent = folders[view - BOARD_VIEW_FOLDER - 1].parent;
+  return parent ? (uint8_t)(BOARD_VIEW_FOLDER + parent) : BOARD_GROUP_NONE;
+}
+
+bool boardViewHolds(uint8_t view, uint8_t gameView) {
+  if (gameView == view)
+    return true;
+  if (!isFolderView(view))
+    return false;
+  for (uint8_t v = boardViewParent(gameView); v; v = boardViewParent(v)) {
+    if (v == view)
+      return true;
+  }
+  return false;
+}
+
+// One folder's files, noting the folders in it when `noteInner`. False: `onFile` asked to stop.
+static bool scanFolder(const char *dir, uint8_t folder, bool noteInner, bool (*onFile)(File &f, void *context), void *context) {
+  File d = SD.open(dir);
+  if (!d)
+    return true;
+  bool going = d.isDirectory();
+  for (File f = going ? d.openNextFile() : File(); f && going; f = d.openNextFile()) {
+    const char *name = f.name();
+    if (name[0] != '.') {  // hidden files, and a Mac's "._" shadows of the real ones
+      if (!f.isDirectory())
+        going = onFile(f, context);
+      else if (noteInner && strcasecmp(name, "System Volume Information"))
+        noteFolder(folder, name, strlen(name));
+    }
+    f.close();
+  }
+  d.close();
+  return going;
+}
+
+void boardScanCard(bool (*onFile)(File &f, void *context), void *context) {
+  if (!folders)
+    folders = (BoardFolder *)heap_caps_malloc(BOARD_FOLDERS_MAX * sizeof *folders, MALLOC_CAP_SPIRAM);
+  if (!folders)  // a board without PSRAM
+    folders = (BoardFolder *)malloc(BOARD_FOLDERS_MAX * sizeof *folders);
+  folderCount = 0;
+  if (!scanFolder("/", 0, false, onFile, context) || !scanFolder("/roms", 0, true, onFile, context))
+    return;
+  char path[96];
+  for (int i = 1; i <= folderCount; i++) {  // folderCount grows as the folders inside are noted: one level after another
+    folderPath(i, path, sizeof path);
+    if (!scanFolder(path, (uint8_t)i, folderDepth(i) < BOARD_FOLDER_DEPTH, onFile, context))
+      return;
+  }
+}
+
+void boardMakeRomFolders() {
+  File roms = SD.open("/roms");
+  if (roms && roms.isDirectory()) {  // the owner's folders are the owner's: only a /roms with none gets the starting set
+    for (File f = roms.openNextFile(); f; f = roms.openNextFile()) {
+      const bool folder = f.isDirectory() && f.name()[0] != '.';
+      f.close();
+      if (folder) {
+        roms.close();
+        return;
+      }
+    }
+  }
+  if (roms)
+    roms.close();
+  else if (!SD.mkdir("/roms"))
+    return;
+  char path[32];
+  for (const char *name : ROM_FOLDERS) {
+    snprintf(path, sizeof path, "/roms/%s", name);
+    SD.mkdir(path);
+  }
+  Serial.println("[roms] made /roms and a folder for each family");
+}
+
+// ---- game pictures -------------------------------------------------------------------------------------------------------------------
+
+static const uint8_t PREVIEW_MAGIC[4] = {'T', 'P', 'V', '1'};
+
+void boardPreviewPathOf(const char *romPath, char *out, size_t size) {
+  if (!strcmp(romPath, FLASH_ROM_PATH)) {
+    strlcpy(out, "/Built-in.prv", size);
+    return;
+  }
+  strlcpy(out, romPath, size);
+  const size_t length = strlen(out);
+  if (length > 4 && !strcasecmp(out + length - 4, ".bin"))
+    out[length - 4] = 0;
+  strlcat(out, ".prv", size);
+}
+
+void boardPreviewPath(const BoardGame &g, char *out, size_t size) {
+  if (g.path[0])
+    boardPreviewPathOf(g.path, out, size);
+  else
+    strlcpy(out, g.app == BOARD_APP_SMART ? "/smart.prv" : "/pix.prv", size);
+}
+
+bool boardPreviewSave(const char *romPath, const uint16_t *image, int w, int h) {
+  if (w <= 0 || h <= 0)
+    return false;
+  char path[80];
+  boardPreviewPathOf(romPath, path, sizeof path);
+  uint16_t row[BOARD_PREVIEW_SIZE];
+  File f = SD.open(path, FILE_WRITE);
+  if (!f)
+    return false;
+  const uint16_t size[2] = {BOARD_PREVIEW_SIZE, BOARD_PREVIEW_SIZE};
+  bool ok = f.write(PREVIEW_MAGIC, 4) == 4 && f.write((const uint8_t *)size, 4) == 4;
+  for (int y = 0; y < BOARD_PREVIEW_SIZE && ok; y++) {  // nearest pixel: the handheld's pixels stay sharp
+    const uint16_t *source = image + (size_t)(y * h / BOARD_PREVIEW_SIZE) * w;
+    for (int x = 0; x < BOARD_PREVIEW_SIZE; x++)
+      row[x] = source[x * w / BOARD_PREVIEW_SIZE];
+    ok = f.write((const uint8_t *)row, sizeof row) == sizeof row;
+  }
+  f.close();
+  return ok;
+}
+
+bool boardPreviewLoad(const BoardGame &g, uint16_t *image) {
+  char path[80];
+  boardPreviewPath(g, path, sizeof path);
+  File f = SD.open(path, FILE_READ);
+  if (!f)
+    return false;
+  uint8_t head[8];
+  const size_t bytes = (size_t)BOARD_PREVIEW_SIZE * BOARD_PREVIEW_SIZE * 2;
+  const bool ok = f.read(head, 8) == 8 && !memcmp(head, PREVIEW_MAGIC, 4) && head[4] == BOARD_PREVIEW_SIZE && head[6] == BOARD_PREVIEW_SIZE &&
+                  f.read((uint8_t *)image, bytes) == bytes;
+  f.close();
+  return ok;
+}
+
+// ---- what the list shows -----------------------------------------------------------------------------------------------------------
+
 int boardGroupSize(const uint8_t *groupOf, int n, uint8_t group) {
   int size = 0;
   for (int i = 0; i < n; i++)
-    size += groupOf[i] == group;
+    size += boardViewHolds(group, groupOf[i]);
   return size;
+}
+
+// A family's or folder's place in a view: its own row with two or more games, its one game's row, nothing when it is empty.
+static void addViewRow(const uint8_t *groupOf, int n, uint8_t view, int16_t *rows, int *count, int max) {
+  const int size = boardGroupSize(groupOf, n, view);
+  if (size >= 2 && *count < max) {
+    rows[(*count)++] = (int16_t)-view;
+  } else if (size == 1) {
+    for (int i = 0; i < n && *count < max; i++) {
+      if (boardViewHolds(view, groupOf[i]))
+        rows[(*count)++] = (int16_t)i;
+    }
+  }
+}
+
+static bool namedAsFamily(const char *name) {
+  for (uint8_t g = BOARD_GROUP_NONE + 1; g < BOARD_GROUP_COUNT; g++) {
+    if (!strcasecmp(name, boardGroupName(g)))
+      return true;
+  }
+  return false;
 }
 
 int boardGamesView(const uint8_t *groupOf, int n, uint8_t open, int16_t *rows, int max) {
   int count = 0;
+  if (isFolderView(open)) {  // a card folder: the folders in it, then its games
+    for (int f = 1; f <= folderCount; f++) {
+      if (folders[f - 1].parent == open - BOARD_VIEW_FOLDER)
+        addViewRow(groupOf, n, (uint8_t)(BOARD_VIEW_FOLDER + f), rows, &count, max);
+    }
+  }
   if (open != BOARD_GROUP_NONE) {
     for (int i = 0; i < n && count < max; i++) {
       if (groupOf[i] == open)
@@ -215,23 +462,21 @@ int boardGamesView(const uint8_t *groupOf, int n, uint8_t open, int16_t *rows, i
     }
     return count;
   }
-  for (uint8_t g = BOARD_GROUP_NONE + 1; g <= BOARD_GROUP_COUNT; g++) {
-    if (g == BOARD_GROUP_SMART || g == BOARD_GROUP_COUNT) {  // the games of no family: after the ROMs' families, before the apps
+  for (uint8_t g = BOARD_GROUP_NONE + 1; g < BOARD_GROUP_COUNT; g++) {
+    if (g == BOARD_GROUP_SMART) {  // after the ROMs' families: the card's other folders, then the games of no family; then the apps
+      for (int f = 1; f <= folderCount; f++) {
+        if (!folders[f - 1].parent && !namedAsFamily(folders[f - 1].name))
+          addViewRow(groupOf, n, (uint8_t)(BOARD_VIEW_FOLDER + f), rows, &count, max);
+      }
       for (int i = 0; i < n && count < max; i++) {
-        if (g == BOARD_GROUP_SMART ? groupOf[i] == BOARD_GROUP_NONE : groupOf[i] >= BOARD_GROUP_COUNT)
+        if (groupOf[i] == BOARD_GROUP_NONE)
           rows[count++] = (int16_t)i;
       }
-      if (g == BOARD_GROUP_COUNT)
-        break;
     }
-    const int size = boardGroupSize(groupOf, n, g);
-    if (size >= 2 && count < max) {
-      rows[count++] = (int16_t)-g;
-    } else if (size == 1) {
-      for (int i = 0; i < n && count < max; i++) {
-        if (groupOf[i] == g)
-          rows[count++] = (int16_t)i;
-      }
+    addViewRow(groupOf, n, g, rows, &count, max);
+    for (int f = 1; f <= folderCount; f++) {  // a folder named as the family stands beside it
+      if (!folders[f - 1].parent && !strcasecmp(folders[f - 1].name, boardGroupName(g)))
+        addViewRow(groupOf, n, (uint8_t)(BOARD_VIEW_FOLDER + f), rows, &count, max);
     }
   }
   return count;
@@ -239,19 +484,22 @@ int boardGamesView(const uint8_t *groupOf, int n, uint8_t open, int16_t *rows, i
 
 void boardGamesRowText(const BoardGame *games, int n, int16_t row, uint8_t open, char *name, size_t nameSize, char *tag, size_t tagSize) {
   if (row < 0) {
+    const uint8_t view = (uint8_t)-row;
     int size = 0;
     for (int i = 0; i < n; i++)
-      size += games[i].group == -row;
-    strlcpy(name, boardGroupName((uint8_t)-row), nameSize);
-    snprintf(tag, tagSize, "%d versions >", size);
+      size += boardViewHolds(view, boardGameView(games[i]));
+    strlcpy(name, boardViewName(view), nameSize);
+    snprintf(tag, tagSize, isFolderView(view) ? "%d games >" : "%d versions >", size);
     return;
   }
   const BoardGame &g = games[row];
-  strlcpy(name, open != BOARD_GROUP_NONE ? g.name : g.full, nameSize);
+  const bool inFamily = open != BOARD_GROUP_NONE && open < BOARD_GROUP_COUNT;  // its family's name is the title: the short name
+  const char *shown = inFamily ? g.name : g.full;
+  strlcpy(name, shown, nameSize);
   tag[0] = 0;
   bool twin = false, sameBuild = false;  // another row reads the same: each says its firmware version, or (the same build) its file
   for (int i = 0; i < n; i++) {
-    if (i != row && games[i].group == g.group && !strcmp(games[i].name, g.name)) {
+    if (i != row && boardGameView(games[i]) == boardGameView(g) && !strcmp(inFamily ? games[i].name : games[i].full, shown)) {
       twin = true;
       if (!g.build[0] || !strcmp(games[i].build, g.build))
         sameBuild = true;
@@ -267,43 +515,39 @@ static void add(BoardGame *out, int *count, const char *path, const char *title,
   boardGameFill(&out[(*count)++], title, path, boardGameGroup(title, path, head, build), build);
 }
 
-static void scanDirectory(const char *dir, BoardGame *out, int *count, int max) {
-  File d = SD.open(dir);
-  if (!d)
-    return;
-  if (!d.isDirectory()) {
-    d.close();
-    return;
-  }
-  for (File f = d.openNextFile(); f && *count < max; f = d.openNextFile()) {
-    const char *name = f.name();
-    const size_t length = strlen(name);
-    if (!f.isDirectory() && name[0] != '.' && length > 4 && !strcasecmp(name + length - 4, ".bin") &&
-        strlen(f.path()) < sizeof out[0].path) {
-      uint32_t vectorAtStart = 0, vectorAt4M = 0;
-      const size_t size = f.size();
-      if (size >= 4) {
-        f.seek(0);
-        f.read((uint8_t *)&vectorAtStart, 4);
-      }
-      if (size >= 0x400004) {
-        f.seek(0x400000);
-        f.read((uint8_t *)&vectorAt4M, 4);
-      }
-      const char *title = titleOf(size, vectorAtStart, vectorAt4M);
-      if (!title)
-        title = titleOfSmallRom(f, size);
-      uint32_t build = 0;
-      if (title && !strcmp(title, "Meets") && size >= BOARD_MEETS_BUILD_OFFSET + 4) {
-        f.seek(BOARD_MEETS_BUILD_OFFSET);
-        f.read((uint8_t *)&build, 4);
-      }
-      if (title)  // files that are not a ROM the Tamagotchi app knows are not listed
-        add(out, count, f.path(), title, (const uint8_t *)&vectorAtStart, build);
+struct ScanTarget {
+  BoardGame *out;
+  int *count;
+  int max;
+};
+
+static bool listRomFile(File &f, void *context) {
+  ScanTarget &t = *(ScanTarget *)context;
+  const char *name = f.name();
+  const size_t length = strlen(name);
+  if (length > 4 && !strcasecmp(name + length - 4, ".bin") && strlen(f.path()) < sizeof t.out[0].path) {
+    uint32_t vectorAtStart = 0, vectorAt4M = 0;
+    const size_t size = f.size();
+    if (size >= 4) {
+      f.seek(0);
+      f.read((uint8_t *)&vectorAtStart, 4);
     }
-    f.close();
+    if (size >= 0x400004) {
+      f.seek(0x400000);
+      f.read((uint8_t *)&vectorAt4M, 4);
+    }
+    const char *title = titleOf(size, vectorAtStart, vectorAt4M);
+    if (!title)
+      title = titleOfSmallRom(f, size);
+    uint32_t build = 0;
+    if (title && !strcmp(title, "Meets") && size >= BOARD_MEETS_BUILD_OFFSET + 4) {
+      f.seek(BOARD_MEETS_BUILD_OFFSET);
+      f.read((uint8_t *)&build, 4);
+    }
+    if (title)  // files that are not a ROM the Tamagotchi app knows are not listed
+      add(t.out, t.count, f.path(), title, (const uint8_t *)&vectorAtStart, build);
   }
-  d.close();
+  return *t.count < t.max;
 }
 
 // An app's slot, only if an app image is really in it. The Pix slot (app2) is the old end of app0 and may still hold the tail of an
@@ -334,8 +578,9 @@ int boardGamesList(BoardGame *out, int max) {
     if (title)
       add(out, &count, FLASH_ROM_PATH, title, (const uint8_t *)&vectorAtStart, 0);
   }
-  scanDirectory("/", out, &count, romsMax);
-  scanDirectory("/roms", out, &count, romsMax);
+  ScanTarget target = {out, &count, romsMax};
+  if (count < romsMax)
+    boardScanCard(listRomFile, &target);
   boardGamesAddApps(out, &count, max, boardPixFiles());
   boardGamesSort(out, count);
   return count;

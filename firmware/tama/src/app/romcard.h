@@ -20,7 +20,7 @@ extern const RomProfile ROM_PROFILES[];
 extern const int ROM_PROFILE_COUNT;
 
 struct CardRom {
-  char path[48];
+  char path[64];
   int8_t profile;  // index into ROM_PROFILES
   uint8_t group;   // BoardGroup (TamaBoard's board_games.h): the game list shows a family of two or more games as one row
   uint32_t build;  // a Meets / On image: the word that says which build it is (BOARD_MEETS_BUILD_OFFSET), else 0
@@ -38,8 +38,15 @@ void cardUnmount();
 // Fills cardRoms with the flash ROM (if any) and every recognised .bin in "/" and "/roms". False when the card could not be read.
 bool cardScan();
 
-// Prints every file in "/" and "/roms" as "[card]   path size" (serial J), recognised ROM or not.
+// Prints every file in "/", "/roms" and its folders as "[card]   path size" (serial J), recognised ROM or not.
 void cardPrintFiles();
+
+// The ROM at `path` is not there any more but one of the same file name is elsewhere on the card (moved into a folder of /roms,
+// or between them): `path` becomes that one and true is returned.
+bool cardFindMoved(char *path, size_t size);
+// The running ROM (`path`, its card mounted) was moved from the top folder or /roms into a folder: the snapshot of it made there
+// becomes its own, so it goes on exactly where it was.
+void cardFollowMovedSnapshot(const char *path);
 
 uint32_t romPathHash(const char *path);
 void romLabelOf(const char *path, char *out, size_t size);  // "/roms/My Tama.bin" -> "My Tama"

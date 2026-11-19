@@ -5,6 +5,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include <FS.h>
 #include <Preferences.h>
 
 enum BoardApp : uint8_t {
@@ -37,9 +38,10 @@ struct BoardGame {
   char file[20];    // the ROM file's name without ".bin" (16 characters at most); empty for an app
   char tag[12];     // the handheld's name as the Tamagotchi app titles it
   char build[8];    // a Meets / On image: its firmware version, "v046"; else empty
-  char path[48];    // a ROM's path on the card ("/flash/Built-in.bin": the one in the chip's own flash); for a Pix game its file
+  char path[64];    // a ROM's path on the card ("/flash/Built-in.bin": the one in the chip's own flash); for a Pix game its file
   BoardApp app;
   uint8_t group;    // BoardGroup
+  uint8_t folder;   // the card folder it is in (boardFolderOf), 0: the card's top folder or /roms itself
   uint8_t version;  // a Pix game: which one (the Pix app's "pxgame" choice), or BOARD_PIX_AS_LEFT
   uint8_t order;    // its place among its family's versions (boardGamesSort); BOARD_ORDER_LAST where the version has no name
 };
@@ -65,20 +67,65 @@ void boardGamesAddApps(BoardGame *out, int *count, int max, uint8_t pixFiles);
 void boardGamesSort(BoardGame *games, int n);
 // A family's name: "iD L", "Meets", "ON" ...
 const char *boardGroupName(uint8_t group);
-// The rows of one view of a game list whose games have the groups `groupOf[0..n-1]`. With `open` = BOARD_GROUP_NONE: the top level,
-// the families in BoardGroup's order, each as one row (a family with only one game lists that game instead), the games of no family
-// before the Smart. Otherwise the games of group `open`. A row is an index into the list, or -group for a family's row. Returns the count.
+// The rows of one view of a game list whose games are listed in the views `groupOf[0..n-1]` (boardGameView). With `open` = 0: the
+// top level, the families in BoardGroup's order, each as one row (a family with only one game lists that game instead), the card's
+// folders among them (see above), the games of no family before the Smart. A family: its games. A card folder: its folders, then
+// its games. A row is an index into the list, or -view for a family's or folder's row. Returns the count.
 int boardGamesView(const uint8_t *groupOf, int n, uint8_t open, int16_t *rows, int max);
-// How many games of the list are in `group` (as boardGamesView counts them).
+// How many games of the list are in view `group`, its folders' included (as boardGamesView counts them).
 int boardGroupSize(const uint8_t *groupOf, int n, uint8_t group);
-// What row `row` of a view says: a family's name and "3 versions >", or a game's name (short inside its folder, `open` set) and,
-// small, where another row reads the same, its firmware version (two Meets Magic: "v031", "v046") or, the same build twice, its
-// file; or its handheld where the version has no name of its own.
+// What row `row` of a view says: a family's name and "3 versions >", a folder's and "4 games >", or a game's name (short inside its
+// family's folder, its full name in a card folder) and, small, where another row reads the same, its firmware version (two Meets
+// Magic: "v031", "v046") or, the same build twice, its file; or its handheld where the version has no name of its own.
 void boardGamesRowText(const BoardGame *games, int n, int16_t row, uint8_t open, char *name, size_t nameSize, char *tag, size_t tagSize);
 
 // Fills `out` in the Tamagotchi app's order: the ROM in the chip's flash, the ROMs in / and /roms of the card, then the Smart and
 // the Pix app where installed. Each game's `group` is set; boardGamesView turns the list into what is shown. The card must be mounted as SD (and held, where the app has a lock for it). Returns the count.
 int boardGamesList(BoardGame *out, int max);
+
+// ---- the card's own folders ----------------------------------------------------------------------------------------------------
+// The owner, 18 November: "let the user choose their folder structure". Every folder in /roms (and in its folders, three deep) is a
+// row of the list, opened like a family: what is on the card is what is shown, the families above only sort the ROMs left loose in
+// / and /roms. An empty folder is not shown; a folder with one game shows that game, as a family of one does. A folder named as
+// a family ("Meets", "Plus Color") stands where that family would; any other comes after the families, in the card's order.
+//
+// A view is what the list shows: 0 the top level, a BoardGroup a family's games, BOARD_VIEW_FOLDER + n card folder n. A row
+// is a game's index, or -view for a family's or folder's row. boardGamesView and its friends take each game's view
+// (boardGameView) where they took its group.
+constexpr int BOARD_FOLDERS_MAX = 16;   // more folders than this: the games of the others count as their parent's
+constexpr int BOARD_FOLDER_DEPTH = 3;   // /roms/a/b/c; anything deeper is not looked into
+constexpr uint8_t BOARD_VIEW_FOLDER = 0x40;
+
+// Calls `onFile` for every file in the card's top folder, in /roms and in /roms's folders (BOARD_FOLDER_DEPTH deep), noting each
+// folder of /roms as it goes (the folders noted before are forgotten). `onFile` returns false to stop. The card must be mounted as SD.
+void boardScanCard(bool (*onFile)(File &f, void *context), void *context);
+// The card folder `path` is in: 1.. as boardScanCard noted them; 0 for the top folder, /roms, or a folder that is not noted.
+uint8_t boardFolderOf(const char *path);
+int boardFolderCount();
+// Where a game is listed: its card folder's view, else its family.
+uint8_t boardGameView(const BoardGame &g);
+// A view's title ("Plus Color", the folder's own name), the view that holds it (back), and whether a game listed in `gameView`
+// is inside view `view` (itself or one of its folders).
+const char *boardViewName(uint8_t view);
+uint8_t boardViewParent(uint8_t view);
+bool boardViewHolds(uint8_t view, uint8_t gameView);
+// A new card (no /roms yet): makes /roms and a folder for each family, ready for ROMs to be dropped in. The card must be mounted as SD.
+void boardMakeRomFolders();
+
+// ---- game pictures ---------------------------------------------------------------------------------------------------------------
+// The owner, 18 November: the game list shows the chosen game's picture beside the rows, "Launch to preview" where there is none,
+// and "once the game launches, when it saves a screenshot gets added here". Only real pictures: the game's own screen as the
+// emulator drew it (no drawn art: "no ai art in my cool ass app"). Kept on the card beside the game's file as "<file>.prv":
+// "TPV1", width and height (16 bits each), then that many RGB565 pixels.
+constexpr int BOARD_PREVIEW_SIZE = 128;  // stored and shown 128 x 128
+// Where `romPath`'s picture is kept ("/roms/Meets/on.bin" -> "/roms/Meets/on.prv"; the ROM in the chip's flash: "/Built-in.prv").
+void boardPreviewPathOf(const char *romPath, char *out, size_t size);
+// The same for a game of the list (the Smart: "/smart.prv"; a Pix game: beside its file).
+void boardPreviewPath(const BoardGame &g, char *out, size_t size);
+// Stores `image` (w x h RGB565, scaled to BOARD_PREVIEW_SIZE square) as `romPath`'s picture. The card must be mounted as SD.
+bool boardPreviewSave(const char *romPath, const uint16_t *image, int w, int h);
+// Reads game `g`'s picture into `image` (BOARD_PREVIEW_SIZE square). False: it has none yet. The card must be mounted as SD.
+bool boardPreviewLoad(const BoardGame &g, uint16_t *image);
 
 // Whether the app that plays `game` is on the chip.
 bool boardGamesInstalled(const BoardGame &game);

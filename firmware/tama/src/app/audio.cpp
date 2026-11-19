@@ -24,6 +24,12 @@ constexpr double GLITCH_SECONDS = 0.001;
 // this it is a drone, not a note: it goes quiet until the emulator catches up and the next event arrives.
 constexpr uint32_t HOLD_MUTE_SAMPLES = AUDIO_RATE / 16;  // 62 ms
 
+// After a hold the output is behind its target by however long it held, and at 1:1 it never got that back until the gap passed the
+// resync slack: Epson games played 151 ms (median) behind the emulator on 18 November where 40 ms is meant. Behind by more than
+// CATCH_UP_FROM, the output clock now runs fast (up to CATCH_UP_MAX) until it is back: the notes come a little closer together
+// for a second, their pitch is unchanged.
+constexpr double CATCH_UP_FROM = 0.005, CATCH_UP_GAIN = 0.8, CATCH_UP_MAX = 0.08;
+
 static I2SClass i2s;
 static bool codecOk = false;
 
@@ -222,6 +228,8 @@ static void audioTask(void *) {
     if (written - nextEvent > TONE_EV_N)
       nextEvent = written - TONE_EV_N / 2;
 
+    const double behind = target - clockSeconds;
+    const double step = (1.0 + (behind > CATCH_UP_FROM ? min(CATCH_UP_MAX, (behind - CATCH_UP_FROM) * CATCH_UP_GAIN) : 0.0)) / AUDIO_RATE;
     for (int i = 0; i < BLOCK_SAMPLES; i++) {
       applyToneEvents(written);
       if (jingleRequested) {
@@ -240,7 +248,7 @@ static void audioTask(void *) {
       stereo[2 * i] = stereo[2 * i + 1] = (int16_t)o;
 
       if (clockSeconds + 1.0 / AUDIO_RATE <= target) {
-        clockSeconds += 1.0 / AUDIO_RATE;
+        clockSeconds = min(clockSeconds + step, target);
         audioStats.holdRun = 0;
       } else {  // hold when the emulator is behind (a held tone = a stretched note)
         audioStats.holdSamples++;
