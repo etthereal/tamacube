@@ -181,7 +181,11 @@ void powerSaveTick() {
   const double behindS = (double)(nowUs - emuT0Us) / 1e6 - E->emu_secs;
   const uint32_t lastKeyMs = buttonsLastActivityMs();
   const bool keyRecent = lastKeyMs && ms - lastKeyMs < KEY_KEEPS_FAST_MS;
-  if (slow && (behindS > FAST_WHEN_BEHIND_S || keyRecent)) {
+  // A sound due is reason enough by itself: asleep, the game's clock runs up to half a second ahead of real time in lumps, so a call
+  // that starts with heavy work (a burst of the game's own arithmetic and a whole-scene redraw, one call in fifteen on the Plus
+  // Color) ran at the slow clock until that lead was used up, and the long second note of the call came out 825 ms long instead
+  // of 246 (2026-11-19).
+  if (slow && (behindS > FAST_WHEN_BEHIND_S || keyRecent || audioBusy())) {
     setCpuFrequencyMhz(FAST_CPU_MHZ);
     slow = false;
     windowStart = nowUs;  // the load measured at the slow clock no longer says anything
