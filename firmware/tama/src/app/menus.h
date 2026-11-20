@@ -1,5 +1,7 @@
 // The menu (hold C for 2 s): Game selection on top, then the per-game settings. Opens over the paused game.
 #pragma once
+#include <board_menu.h>
+
 #include "lifecycle.h"
 
 // Runs the menu until it is closed. Returns true when the owner picked another game (or the Smart app, or "reload");
@@ -19,23 +21,9 @@ void menuDrawPanel(uint16_t *canvas, bool full);
 void menuPushPanel(uint16_t *canvas, bool full);
 void menuServiceSerial(const uint16_t *canvas);  // serial a / b / c press that key, C holds C (back), U dumps the canvas
 
-// The keys of every list in the menus: A moves down (and repeats while it is held), a short press of C moves up, B chooses, and C held
-// for MENU_BACK_HOLD_MS goes back. A key still held from the screen before counts only once it has been let go and pressed again.
-enum : uint8_t { MENU_DOWN = 1, MENU_UP = 2, MENU_CHOOSE = 4, MENU_BACK = 8 };
-constexpr uint32_t MENU_BACK_HOLD_MS = 600;
-struct MenuKeys {
-  uint8_t previous;
-  bool upArmed;  // C went down in this list: letting go is "up", holding on is "back"
-  uint32_t downSince, downRepeatedAt, upSince;
-};
+// The keys of every list in the menus, the same in all three apps: TamaBoard's board_menu.h. These read this app's buttons.
 void menuKeysBegin(MenuKeys *k);
 uint8_t menuKeysPoll(MenuKeys *k);  // MENU_* bits: what the keys ask for on this pass
-// One row up or down in a list of `count` rows, wrapping at the ends.
-inline int menuStep(int selected, uint8_t events, int count) {
-  if (count <= 0)
-    return selected;
-  return (events & MENU_DOWN) ? (selected + 1) % count : (events & MENU_UP) ? (selected + count - 1) % count : selected;
-}
 // The line under a list; `choose` is what B does there ("choose", "change", "install" ...).
 void menuKeysHint(int y, const char *choose, const char *back = "back");
 

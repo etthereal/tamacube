@@ -126,6 +126,9 @@ void boardPreviewPath(const BoardGame &g, char *out, size_t size);
 bool boardPreviewSave(const char *romPath, const uint16_t *image, int w, int h);
 // Reads game `g`'s picture into `image` (BOARD_PREVIEW_SIZE square). False: it has none yet. The card must be mounted as SD.
 bool boardPreviewLoad(const BoardGame &g, uint16_t *image);
+// False when the last boardScanCard saw no picture for `g`: the list shows "Launch to preview" without opening a file. True when it
+// saw one, or cannot tell (no scan yet, or it stopped early).
+bool boardPreviewMaybe(const BoardGame &g);
 
 // Whether the app that plays `game` is on the chip.
 bool boardGamesInstalled(const BoardGame &game);

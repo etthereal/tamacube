@@ -299,6 +299,31 @@ bool boardViewHolds(uint8_t view, uint8_t gameView) {
   return false;
 }
 
+// The game pictures the last boardScanCard walked past, as hashes of their paths: a list tells a game without a picture without
+// opening a file for it (an SD open for every row moved over made the game list lag, 19 November).
+constexpr int KNOWN_PREVIEWS_MAX = 64;
+static uint32_t knownPreviews[KNOWN_PREVIEWS_MAX];
+static int knownPreviewCount = 0;
+static bool knownPreviewsComplete = false;  // false: no scan yet, one stopped early, or too many pictures: a picture not noted may exist
+
+static uint32_t pathHash(const char *path) {
+  uint32_t h = 2166136261u;
+  while (*path)
+    h = (h ^ (uint8_t)*path++) * 16777619u;
+  return h;
+}
+
+static void notePreview(File &f) {
+  const char *name = f.name();
+  const size_t length = strlen(name);
+  if (length <= 4 || strcasecmp(name + length - 4, ".prv"))
+    return;
+  if (knownPreviewCount < KNOWN_PREVIEWS_MAX)
+    knownPreviews[knownPreviewCount++] = pathHash(f.path());
+  else
+    knownPreviewsComplete = false;
+}
+
 // One folder's files, noting the folders in it when `noteInner`. False: `onFile` asked to stop.
 static bool scanFolder(const char *dir, uint8_t folder, bool noteInner, bool (*onFile)(File &f, void *context), void *context) {
   File d = SD.open(dir);
@@ -308,8 +333,10 @@ static bool scanFolder(const char *dir, uint8_t folder, bool noteInner, bool (*o
   for (File f = going ? d.openNextFile() : File(); f && going; f = d.openNextFile()) {
     const char *name = f.name();
     if (name[0] != '.') {  // hidden files, and a Mac's "._" shadows of the real ones
-      if (!f.isDirectory())
+      if (!f.isDirectory()) {
+        notePreview(f);
         going = onFile(f, context);
+      }
       else if (noteInner && strcasecmp(name, "System Volume Information"))
         noteFolder(folder, name, strlen(name));
     }
@@ -325,6 +352,8 @@ void boardScanCard(bool (*onFile)(File &f, void *context), void *context) {
   if (!folders)  // a board without PSRAM
     folders = (BoardFolder *)malloc(BOARD_FOLDERS_MAX * sizeof *folders);
   folderCount = 0;
+  knownPreviewCount = 0;
+  knownPreviewsComplete = false;
   if (!scanFolder("/", 0, false, onFile, context) || !scanFolder("/roms", 0, true, onFile, context))
     return;
   char path[96];
@@ -333,6 +362,20 @@ void boardScanCard(bool (*onFile)(File &f, void *context), void *context) {
     if (!scanFolder(path, (uint8_t)i, folderDepth(i) < BOARD_FOLDER_DEPTH, onFile, context))
       return;
   }
+  knownPreviewsComplete = knownPreviewCount < KNOWN_PREVIEWS_MAX;
+}
+
+bool boardPreviewMaybe(const BoardGame &g) {
+  if (!knownPreviewsComplete)
+    return true;
+  char path[80];
+  boardPreviewPath(g, path, sizeof path);
+  const uint32_t h = pathHash(path);
+  for (int i = 0; i < knownPreviewCount; i++) {
+    if (knownPreviews[i] == h)
+      return true;
+  }
+  return false;
 }
 
 void boardMakeRomFolders() {

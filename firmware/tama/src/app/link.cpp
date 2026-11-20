@@ -26,6 +26,7 @@ static const uint8_t BROADCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 static LinkMode mode = LINK_ESPNOW;
 static bool radioUp = false;
+static bool radioRestartDue = false;  // sends kept failing: linkRadioTick turns the radio off, outside the game's turn
 static uint8_t channel = FIRST_CHANNEL;
 
 // ---- receive side: records from the other board, read by the game --------------------------------------------------------
@@ -163,7 +164,7 @@ static void pumpSendQueue() {
       sendErrorRun = 0;
       Serial.printf("[link] send keeps failing (err 0x%x, internal heap free %u): restarting the radio\n",
                     (unsigned)err, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-      linkRadioStop();
+      radioRestartDue = true;  // not here: this can be inside the core's link_tx, which goes on using E->link
     }
     return;
   }
@@ -206,8 +207,12 @@ static void addPeerIfNeeded() {
                 peerAdded ? "" : " (add failed, staying on broadcast)");
 }
 
-static void dropQuietPeer(uint32_t ms) {
-  if (!peerSeen || ms - peerHeardMs <= PEER_QUIET_MS)
+static void dropQuietPeer() {
+  // Signed, and the clock read after peerHeardMs: a beacon arriving during this tick (receive callback, other core) stamps a time
+  // later than one read at the top of the tick, and the unsigned difference wrapped to ~49 days: the peer was dropped with the
+  // records queued for it, every few seconds, cutting IR messages short (2026-11-20).
+  const uint32_t heard = peerHeardMs;
+  if (!peerSeen || (int32_t)(millis() - heard) <= (int32_t)PEER_QUIET_MS)
     return;
   if (peerAdded)
     esp_now_del_peer(peerMac);
@@ -233,6 +238,11 @@ static void reportHealth(uint32_t ms) {
 void linkRadioTick() {
   if (!radioUp || mode != LINK_ESPNOW)
     return;
+  if (radioRestartDue) {
+    radioRestartDue = false;
+    linkRadioStop();  // the game's link code starts it again when it next uses the IR port
+    return;
+  }
   pumpSendQueue();
   const uint32_t ms = millis();
   if (ms - beaconSentMs >= BEACON_INTERVAL_MS) {
@@ -241,7 +251,7 @@ void linkRadioTick() {
   }
   followBeacon();
   addPeerIfNeeded();
-  dropQuietPeer(ms);
+  dropQuietPeer();
   reportHealth(ms);
 }
 
@@ -291,7 +301,14 @@ extern "C" int linkxport_start(void) {
   if (!txRing)
     txRing = (uint8_t (*)[RECORD_SIZE])heap_caps_calloc(TX_QUEUE, RECORD_SIZE, MALLOC_CAP_SPIRAM);
   if (mode == LINK_ESPNOW) {
-    WiFi.mode(WIFI_STA);
+    const unsigned freeBefore = heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                   largestBefore = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const bool started = WiFi.mode(WIFI_STA);
+    wifi_mode_t wifiMode = WIFI_MODE_NULL;
+    esp_wifi_get_mode(&wifiMode);
+    Serial.printf("[link] Wi-Fi %s (mode %d), internal heap %u free / %u largest before, %u after\n",
+                  started ? "started" : "FAILED to start", (int)wifiMode, freeBefore, largestBefore,
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     esp_wifi_set_channel(FIRST_CHANNEL, WIFI_SECOND_CHAN_NONE);
     channel = FIRST_CHANNEL;
     if (esp_now_init() != ESP_OK) {

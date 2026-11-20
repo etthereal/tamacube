@@ -457,7 +457,10 @@ void meetsLoop() {
 
 // Speed test: tight loops running from SRAM (Thumb, then ARM).
 static void speedTest() {
-  static MeetsCore saved;
+  MeetsCore *copy = (MeetsCore *)heap_caps_malloc(sizeof(MeetsCore), MALLOC_CAP_SPIRAM);  // only during the test
+  if (!copy)
+    return;
+  MeetsCore &saved = *copy;
   memcpy(&saved, core, sizeof saved);
   const uint32_t savedWords[2] = {meets_rd32(core, 0xF8000100u), meets_rd32(core, 0xF8000104u)};
   for (int arm = 0; arm < 2; arm++) {
@@ -482,6 +485,7 @@ static void speedTest() {
   meets_wr32(core, 0xF8000100u, savedWords[0]);
   meets_wr32(core, 0xF8000104u, savedWords[1]);
   memcpy(core, &saved, sizeof saved);
+  heap_caps_free(copy);
   core->hle = 1;
   core->idle_passes = 1;
 }

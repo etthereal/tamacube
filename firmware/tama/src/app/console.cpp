@@ -84,7 +84,7 @@ static void cmdInjectKey(int key) {
   Serial.printf("[inject] button %c\n", key);
 }
 static void cmdInjectHoldC(int) {
-  buttonsInject(KEY_C, 3500);
+  buttonsInject(KEY_C, MENU_SERIAL_OPEN_MS);
   Serial.println("[inject] C held 3.5 s (opens the menu)");
 }
 static void cmdToneLog(int) {
@@ -392,8 +392,10 @@ static void cmdDlcWrite(int) {
   const int comma = line.indexOf(',');
   const uint32_t offset = strtoul(line.c_str(), 0, 16);
   const uint32_t length = comma > 0 ? (uint32_t)atoi(line.c_str() + comma + 1) : 0;
-  static uint8_t page[4096];
-  if (!gameIsIdl()) {
+  uint8_t *page = (uint8_t *)malloc(4096);  // only while the command runs: internal RAM is short when the radio starts
+  if (!page) {
+    Serial.println("[dlc] no memory");
+  } else if (!gameIsIdl()) {
     Serial.println("[dlc] iD L only: switch to an iD L ROM first");
   } else if (comma <= 0 || length == 0 || length > 4096 || offset < DLC_BASE || offset + length > DLC_END ||
              (offset >> 12) != ((offset + length - 1) >> 12)) {
@@ -410,6 +412,7 @@ static void cmdDlcWrite(int) {
       Serial.printf("[dlc] write failed (got %u of %u bytes)\n", (unsigned)got, (unsigned)length);
     }
   }
+  free(page);
 }
 
 static void cmdDlcInstall(int) {
@@ -423,19 +426,22 @@ static void cmdCardSend(int) {
   String path = Serial.readStringUntil('\n');
   path.trim();
   File f = SD.open(path.c_str(), FILE_READ);
-  static uint8_t buffer[4096];
-  if (!f) {
+  constexpr size_t BUFFER_BYTES = 4096;
+  uint8_t *buffer = f ? (uint8_t *)malloc(BUFFER_BYTES) : nullptr;  // only while the command runs
+  if (!buffer) {
     Serial.printf("[sdget] can't open %s\n", path.c_str());
+    f.close();
     return;
   }
   uint32_t crc = 0;
-  for (size_t got; (got = f.read(buffer, sizeof buffer)) > 0;)
+  for (size_t got; (got = f.read(buffer, BUFFER_BYTES)) > 0;)
     crc = esp_rom_crc32_le(crc, buffer, got);
   f.seek(0);
   Serial.printf("[sdget] %u %08x#", (unsigned)f.size(), (unsigned)crc);
-  for (size_t got; (got = f.read(buffer, sizeof buffer)) > 0;)
+  for (size_t got; (got = f.read(buffer, BUFFER_BYTES)) > 0;)
     writeBinary(buffer, got);
   f.close();
+  free(buffer);
   Serial.println();
 }
 
@@ -464,6 +470,7 @@ static const struct Command {
     {'b', ANY, cmdInjectKey, ""},
     {'c', ANY, cmdInjectKey, ""},
     {'Z', ANY, cmdInjectHoldC, "hold C for 3.5 s: opens the menu"},
+    {'~', ANY, cmdInjectHoldC, "the same: opens the menu (the same key in every app)"},
     {'L', ANY, cmdScreenshot, "screenshot of the handheld's picture (128x128 RGB565 after a '[lcd] w h#' line)"},
     {'$', ANY, [](int) { pettingCapturePanel(); }, "screenshot of the panel's picture area, 384x384 (shows the pixel grid)"},
     {'J', ANY, cmdRomList, "list the ROMs on the card"},

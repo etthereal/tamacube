@@ -272,7 +272,7 @@ static void tickPeripherals(bool *hold) {
 constexpr uint32_t NFC_DRIVER_4UP = 0x0252C400, NFC_DRIVER_4U = 0x024F4250, NFC_DRIVER_BYTES = 0x2000;
 constexpr uint32_t NFC_DRIVER_EXTRA_CYCLES = 63;  // more doesn't help: 400 stayed under 20%, and the driver's own delay loops kept its start-up after a boot that slow for over 10 s
 constexpr double NFC_DRIVER_QUIET_SECONDS = 0.25;
-static uint32_t nfcDriverLo = 0xFFFFFFFF;  // nothing but the 4U family has it: E->pc - this is never below NFC_DRIVER_BYTES then
+static uint32_t nfcDriverLo = 0xFFFFFFFF;  // nothing but the 4U family has it (checked by value: E->pc - 0xFFFFFFFF is E->pc + 1, so every pc below 0x1FFF matched it)
 
 // Each wake-up restarts the NFC chip through plain delay loops ("nop ; add r4,1 ; cmp r4,rN ; jrule back", up to 50,000 rounds): milliseconds at 30 MHz,
 // seconds here, with the note that was playing held all that time (the attention call). They jump ahead with the same emulated time; the last rounds run.
@@ -795,7 +795,7 @@ static void stepOnce(bool traced) {
       fastForwards++;
   }
   // Not while a sound plays: the game steps its sound between calls to this driver, and the extra time stretched a 135 ms chime into a slow tune.
-  if (E->pc - nfcDriverLo < NFC_DRIVER_BYTES) {
+  if (nfcDriverLo != 0xFFFFFFFF && E->pc - nfcDriverLo < NFC_DRIVER_BYTES) {  // (the Plus Color's IR code in RAM at 0x00-0x5c ran 63 cycles an instruction slow: links failed, 2026-11-20)
     const bool charged = E->emu_secs - E->tone_ev[(E->tone_ev_w - 1) % TONE_EV_N].t > NFC_DRIVER_QUIET_SECONDS;
     if (charged)
       E->cycles += NFC_DRIVER_EXTRA_CYCLES;
@@ -812,8 +812,18 @@ static void stepOnce(bool traced) {
 // Runs the CPU until emulated time catches up with the wall clock, or the slice is used up.
 static void runCpu(double wall, uint32_t tickCycles, uint64_t sliceEnd) {
   bool hold = linkShouldHold();  // check BEFORE running: a held board must not run even one tick per loop() call
+  if (lw.fast)
+    tickCycles = TICK_CYCLES_LINK;  // switched on below by an earlier call in this pass
   while (!E->stopped && E->emu_secs < wall && !hold) {
     for (int i = 0; i < STEPS_PER_TIME_CHECK; i++) {
+      // The fast IR ticks from the step a pulse starts, not from the next pass: lw.fast is worked out once per pass, which on
+      // the link screen (0.2x) is milliseconds of game time, and the starter's first pulse came out at the slow tick, 1.6 ms
+      // instead of 0.45. Its game dropped the message and tried again 0.3 s later, for ever (2026-11-20). Stays on until the
+      // next pass decides.
+      if (!lw.fast && E->link && (E->irg_tx_burst || E->irg_rx_have)) {
+        lw.fast = true;
+        tickCycles = TICK_CYCLES_LINK;
+      }
       if (E->halted) {
         E->cycles += tickCycles - 16;  // idle: wake checks only need to happen once per tick
       } else {

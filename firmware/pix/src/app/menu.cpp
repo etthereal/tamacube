@@ -26,6 +26,8 @@ void clocksSave();         // pix.ino
 // TamaBoard would have meant changing the two working apps.
 constexpr int MENU_X = 30, MENU_Y = 62, MENU_W = 420, MENU_H = 372, MENU_RADIUS = 30;
 constexpr int CACHE_Y0 = 120, CACHE_Y1 = 436;  // the rows below the title: redrawn on every key press
+constexpr int TITLE_TOP = 70;  // the kept panel starts here, so a new title (another page, the game list) needs no slow full redraw
+constexpr size_t CACHE_BYTES = (size_t)(CACHE_Y1 - TITLE_TOP) * UI_W * 2;
 constexpr int TITLE_Y = 108, FOOTER_Y = 430, HINT_Y = 388, HINT2_Y = 404;
 constexpr int ROW_TOP = 138, ROW_H = 34;
 constexpr int BRIGHTNESS_MIN = 1, BRIGHTNESS_MAX = 5, BRIGHTNESS_DEFAULT = 3, BRIGHTNESS_STEP = 51;
@@ -40,11 +42,65 @@ constexpr uint16_t COLOUR_NOTE = uiRgb(255, 140, 150);
 // The game list as the Tamagotchi app's: the chosen game's picture on the left, the rows on the right.
 constexpr int SWITCH_ROW_TOP = 150, SWITCH_ROW_H = 46, SWITCH_VISIBLE_ROWS = 5, SWITCH_ROW_X = 214, SWITCH_ROW_W = 218;
 constexpr int PREVIEW_X = 61, PREVIEW_Y = 150;  // BOARD_PREVIEW_SIZE square
+constexpr int LIST_MOVE_BOTTOM = SWITCH_ROW_TOP + SWITCH_VISIBLE_ROWS * SWITCH_ROW_H;  // below the last row: only the key hint
 constexpr size_t SHORT_NAME = 12;  // longer names in the small font
 constexpr uint32_t NOTE_SHOWN_MS = 1800;
 
-enum Row { ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_BRIGHTNESS, ROW_VOLUME, ROW_POWER_OFF, ROW_COUNT };
-static const char *const LABELS[ROW_COUNT] = {"Game selection", "Pix version", "Camera picture", "Brightness", "Volume", "Power off"};
+// The menu as the Tamagotchi app's (the owner's layout, 19 November): Game selection, the game's own things (its version and camera
+// picture), Settings (a page of its own), Power off. No Emulation settings: the Pix has none yet.
+enum Row { ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_SETTINGS, ROW_POWER_OFF, ROW_BRIGHTNESS, ROW_VOLUME, ROW_BACK, ROW_COUNT };
+static const char *const LABELS[ROW_COUNT] = {"Game selection", "Pix version", "Camera picture", "Settings", "Power off",
+                                              "Brightness", "Volume", "Back"};
+enum Page { PAGE_MENU, PAGE_SETTINGS, PAGE_COUNT };
+constexpr int PAGE_ROWS_MAX = 6;
+static const int8_t PAGE_ROWS[PAGE_COUNT][PAGE_ROWS_MAX] = {
+    {ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_SETTINGS, ROW_POWER_OFF, -1},
+    {ROW_BRIGHTNESS, ROW_VOLUME, ROW_BACK, -1},
+};
+static const char *const PAGE_TITLES[PAGE_COUNT] = {"Menu", "Settings"};
+static int page = PAGE_MENU;
+
+static int pageRowCount() {
+  int n = 0;
+  while (n < PAGE_ROWS_MAX && PAGE_ROWS[page][n] >= 0)
+    n++;
+  return n;
+}
+
+// The keys down now as TamaBoard's board_menu.h counts them: every menu here goes through menuKeysPollWith, as in the other apps.
+static uint8_t keyBits() {
+  const RawKeys k = inputKeys();
+  return (k.a ? MENU_KEY_A : 0) | (k.b ? MENU_KEY_B : 0) | (k.c ? MENU_KEY_C : 0);
+}
+
+static void keysHint(int y, const char *choose, const char *back = "back") {
+  char line[72];
+  menuKeysHintText(line, sizeof line, choose, back);
+  uiTextCentered(UI_FONT_SMALL, 240, y, line, UI_DIM);
+}
+
+// Testing: serial 'U' inside the menu sends "[ui]#" + the 480 x 480 RGB565 canvas, as in the other apps.
+static void dumpCanvas(const uint16_t *canvas) {
+  Serial.print("[ui]#");
+  const uint8_t *q = (const uint8_t *)canvas;
+  for (size_t o = 0; o < (size_t)UI_W * UI_H * 2; o += 64) {
+    while (Serial.availableForWrite() < 64)
+      delay(1);
+    Serial.write(q + o, 64);
+  }
+}
+
+// Serial input inside the menu, as in every app (TamaBoard's board_menu.h): a / b / c / C are keys, U sends the canvas. The toy is
+// paused while the menu is open, so its console waits: other bytes are dropped.
+static void serviceSerial(const uint16_t *canvas) {
+  while (Serial.available()) {
+    const int ch = Serial.read();
+    if (ch == 'U')
+      dumpCanvas(canvas);
+    else
+      menuSerialKey(ch);
+  }
+}
 static bool versionMissing = false;    // "Pix version" was pressed and the other game's file is not on the card
 
 static int brightness = BRIGHTNESS_DEFAULT;
@@ -76,34 +132,54 @@ static void drawPanel(uint16_t *canvas, const char *title) {
   }
   uiFillRound(MENU_X, MENU_Y, MENU_W, MENU_H, MENU_RADIUS, COLOUR_PANEL, 14);
   uiStrokeRound(MENU_X, MENU_Y, MENU_W, MENU_H, MENU_RADIUS, 2, COLOUR_PANEL_EDGE, 12);
+  memcpy(panelCache, canvas + (size_t)TITLE_TOP * UI_W, CACHE_BYTES);  // kept without the title: pages and the list draw their own
   uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, title, UI_WHITE);
-  memcpy(panelCache, canvas + (size_t)CACHE_Y0 * UI_W, (size_t)(CACHE_Y1 - CACHE_Y0) * UI_W * 2);
+}
+
+// As the Tamagotchi app's menu: a key redraws and pushes only the rows it changed, and a new title goes on the kept panel.
+static int bandTop = 0, bandBottom = UI_H;  // the rows being drawn now (uiClipRows): the kept panel is put back only there
+static void setBand(int y0, int y1) {
+  bandTop = y0;
+  bandBottom = y1;
+  uiClipRows(y0, y1);
+}
+
+static void restorePanel(uint16_t *canvas, const char *title) {
+  const int y0 = max(TITLE_TOP, bandTop), y1 = min(CACHE_Y1, bandBottom);
+  if (y1 > y0)
+    memcpy(canvas + (size_t)y0 * UI_W, panelCache + (size_t)(y0 - TITLE_TOP) * UI_W, (size_t)(y1 - y0) * UI_W * 2);
+  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, title, UI_WHITE);
+}
+
+static void pushWithTitle(const uint16_t *canvas) {
+  uiPush(canvas, TITLE_TOP, CACHE_Y1 - TITLE_TOP);
 }
 
 static void drawRows(uint16_t *canvas, int selected) {
-  memcpy(canvas + (size_t)CACHE_Y0 * UI_W, panelCache, (size_t)(CACHE_Y1 - CACHE_Y0) * UI_W * 2);
+  restorePanel(canvas, PAGE_TITLES[page]);
   uiTextCentered(UI_FONT_SMALL, 240, 134, "Tamagotchi Pix", UI_DIM);
-  for (int i = 0; i < ROW_COUNT; i++) {
+  for (int i = 0; i < pageRowCount(); i++) {
+    const int row = PAGE_ROWS[page][i];
     const int top = ROW_TOP + i * ROW_H, baseline = top + 22;
     if (i == selected)
       uiFillRound(48, top, 384, 30, 12, COLOUR_SELECTION, 16);
     char value[32] = "";
-    if (i == ROW_GAME)
+    if (row == ROW_GAME)
       snprintf(value, sizeof value, "Pix");
-    else if (i == ROW_VERSION)
+    else if (row == ROW_VERSION)
       snprintf(value, sizeof value, "%s", game().name);
-    else if (i == ROW_CAMERA)
+    else if (row == ROW_CAMERA)
       snprintf(value, sizeof value, "%.14s", cameraRandom() ? "random" : *cameraName() ? cameraName() : "none");
-    else if (i == ROW_BRIGHTNESS)
+    else if (row == ROW_BRIGHTNESS)
       snprintf(value, sizeof value, "%d / 5", brightness);
-    else if (i == ROW_VOLUME)
+    else if (row == ROW_VOLUME)
       snprintf(value, sizeof value, "%s", soundVolumeName());
-    else if (powerOffArmed)
+    else if (row == ROW_POWER_OFF && powerOffArmed)
       snprintf(value, sizeof value, "B to confirm");
-    uiText(UI_FONT_BODY, 76, baseline, LABELS[i], UI_WHITE);
-    uiTextRight(UI_FONT_BODY, 412, baseline, value, i == ROW_POWER_OFF ? COLOUR_WARNING : COLOUR_VALUE);
+    uiText(UI_FONT_BODY, 76, baseline, LABELS[row], UI_WHITE);
+    uiTextRight(UI_FONT_BODY, 412, baseline, value, row == ROW_POWER_OFF ? COLOUR_WARNING : COLOUR_VALUE);
   }
-  switch (selected) {
+  switch (PAGE_ROWS[page][selected]) {
     case ROW_GAME:
       uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Switch to another Tamagotchi.", UI_DIM);  // the Tamagotchi app's words
       break;
@@ -130,11 +206,17 @@ static void drawRows(uint16_t *canvas, int selected) {
     case ROW_VOLUME:
       uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "How loud this game is.", UI_DIM);
       break;
+    case ROW_SETTINGS:
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Brightness and volume.", UI_DIM);
+      break;
+    case ROW_BACK:
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Back to the menu.", UI_DIM);
+      break;
     default:
       uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Saves the game and switches everything off.", UI_DIM);
       uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "Press B (the power key) to wake it.", UI_DIM);
   }
-  uiTextCentered(UI_FONT_SMALL, 240, FOOTER_Y, "A  next        B  change        C  back", UI_DIM);
+  keysHint(FOOTER_Y, "change");
 }
 
 // Before the board leaves the toy: every page it changed goes into /pix_party.bin, then its state into /pix.sav (it goes on from there
@@ -295,7 +377,7 @@ static void drawPreview(uint16_t *canvas, int selected) {
   if (g != previewShown) {
     previewShown = g;
     previewOk = false;
-    if (previewImage && g >= 0) {
+    if (previewImage && g >= 0 && boardPreviewMaybe(list->games[g])) {
       pixFlashLock();
       previewOk = boardPreviewLoad(list->games[g], previewImage);
       pixFlashUnlock();
@@ -323,8 +405,10 @@ static void drawPreview(uint16_t *canvas, int selected) {
     uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S + 48, "playing", COLOUR_VALUE);
 }
 
+static const char *listTitle();
+
 static void drawGameList(uint16_t *canvas, int selected, int scroll, const char *note) {
-  memcpy(canvas + (size_t)CACHE_Y0 * UI_W, panelCache, (size_t)(CACHE_Y1 - CACHE_Y0) * UI_W * 2);
+  restorePanel(canvas, listTitle());
   const int rowCount = list ? list->rowCount : 0;
   if (rowCount > SWITCH_VISIBLE_ROWS) {
     char position[16];
@@ -348,8 +432,7 @@ static void drawGameList(uint16_t *canvas, int selected, int scroll, const char 
   if (note)
     uiTextCentered(UI_FONT_BODY, 240, 412, note, COLOUR_NOTE);
   else
-    uiTextCentered(UI_FONT_SMALL, 240, 414, list && list->open && !boardViewParent(list->open) ? "A  next        B  choose        C  all games" : "A  next        B  choose        C  back",
-                   UI_DIM);
+    keysHint(414, "choose", list && list->open && !boardViewParent(list->open) ? "all games" : "back");
 }
 
 void menuPrintGames() {  // serial G: the list as "Game selection" would show it
@@ -407,14 +490,14 @@ static bool runGameList(uint16_t *canvas) {
   int selected = list ? openView(BOARD_GROUP_NONE) : 0;
   int scroll = scrollFor(selected, 0);
   uiSetTarget(canvas);
-  drawPanel(canvas, listTitle());
-  drawGameList(canvas, selected, scroll, nullptr);
-  uiPush(canvas, 0, UI_H);
-  RawKeys previous = inputKeys();  // B is still held from the menu: no edge until it is released and pressed again
+  drawGameList(canvas, selected, scroll, nullptr);  // on the menu's kept panel, with the list's title
+  pushWithTitle(canvas);
+  MenuKeys keys;
+  menuKeysBeginWith(&keys, keyBits());  // B is still held from the menu: no edge until it is released and pressed again
   for (;;) {
-    const RawKeys keys = inputKeys();
-    const bool next = keys.a && !previous.a, choose = keys.b && !previous.b, back = keys.c && !previous.c;
-    previous = keys;
+    serviceSerial(canvas);
+    const uint8_t events = menuKeysPollWith(&keys, keyBits());
+    const bool move = (events & (MENU_DOWN | MENU_UP)) != 0, choose = (events & MENU_CHOOSE) != 0, back = (events & MENU_BACK) != 0;
     if (!listedCount || (back && !list->open)) {
       forgetGames();
       return false;
@@ -427,22 +510,22 @@ static bool runGameList(uint16_t *canvas) {
           selected = i;
       }
       scroll = scrollFor(selected, 0);
-      drawPanel(canvas, listTitle());
-      drawGameList(canvas, selected, scroll, nullptr);
-      uiPush(canvas, 0, UI_H);
+      drawGameList(canvas, selected, scroll, nullptr);  // a new title on the kept panel
+      pushWithTitle(canvas);
     }
-    if (next) {
-      selected = (selected + 1) % list->rowCount;
+    if (move) {
+      selected = menuStep(selected, events, list->rowCount);
       scroll = scrollFor(selected, scroll);
+      setBand(CACHE_Y0, LIST_MOVE_BOTTOM);  // a move changes nothing below the rows: the key hint stays
       drawGameList(canvas, selected, scroll, nullptr);
-      uiPush(canvas, CACHE_Y0, CACHE_Y1 - CACHE_Y0);
+      setBand(0, UI_H);
+      uiPush(canvas, CACHE_Y0, LIST_MOVE_BOTTOM - CACHE_Y0);
     }
     if (choose && list->rows[selected] < 0) {  // a group: its games
       selected = openView((uint8_t)-list->rows[selected]);
       scroll = scrollFor(selected, 0);
-      drawPanel(canvas, listTitle());
-      drawGameList(canvas, selected, scroll, nullptr);
-      uiPush(canvas, 0, UI_H);
+      drawGameList(canvas, selected, scroll, nullptr);  // a new title on the kept panel
+      pushWithTitle(canvas);
     } else if (choose) {
       const BoardGame &g = list->games[list->rows[selected]];
       if (gameIsPlaying(g)) {
@@ -457,17 +540,35 @@ static bool runGameList(uint16_t *canvas) {
       delay(NOTE_SHOWN_MS);
       drawGameList(canvas, selected, scroll, nullptr);
       uiPush(canvas, CACHE_Y0, CACHE_Y1 - CACHE_Y0);
-      previous = inputKeys();
+      menuKeysBeginWith(&keys, keyBits());
     }
     delay(15);
   }
+}
+
+// A key that moves the selection or changes a value: only the row left, the row selected and the help text are drawn and pushed.
+static void redrawChangedRows(uint16_t *canvas, int before, int selected) {
+  constexpr int HELP_TOP = 370, HELP_BOTTOM = 414;  // the help lines at HINT_Y and HINT2_Y; the key hint under them never changes
+  const int bands[3][2] = {
+      {ROW_TOP + before * ROW_H, ROW_TOP + (before + 1) * ROW_H},
+      {ROW_TOP + selected * ROW_H, ROW_TOP + (selected + 1) * ROW_H},
+      {HELP_TOP, HELP_BOTTOM},
+  };
+  for (int k = 0; k < 3; k++) {
+    if (k == 1 && selected == before)
+      continue;
+    setBand(bands[k][0], bands[k][1]);
+    drawRows(canvas, selected);
+    uiPush(canvas, bands[k][0], bands[k][1] - bands[k][0]);
+  }
+  setBand(0, UI_H);
 }
 
 void menuRun() {
   screenSetMenuOpen(true);
   delay(60);
   uint16_t *canvas = uiCanvasAlloc();
-  panelCache = (uint16_t *)heap_caps_malloc((size_t)(CACHE_Y1 - CACHE_Y0) * UI_W * 2, MALLOC_CAP_SPIRAM);
+  panelCache = (uint16_t *)heap_caps_malloc(CACHE_BYTES, MALLOC_CAP_SPIRAM);
   if (!canvas || !panelCache) {
     Serial.println("[pix] no memory for the menu");
     uiCanvasFree(canvas);
@@ -480,40 +581,59 @@ void menuRun() {
   uiSetTarget(canvas);
   int selected = 0;
   powerOffArmed = false;
+  page = PAGE_MENU;
+  // Shows another page; back on the menu, "Settings" is selected.
+  auto showPage = [&](int newPage) {
+    page = newPage;
+    selected = 0;
+    for (int i = 0; i < pageRowCount() && newPage == PAGE_MENU; i++) {
+      if (PAGE_ROWS[page][i] == ROW_SETTINGS)
+        selected = i;
+    }
+    powerOffArmed = false;
+    drawRows(canvas, selected);  // the kept panel has room for the page's title
+    pushWithTitle(canvas);
+  };
   drawPanel(canvas, "Menu");
   drawRows(canvas, selected);
   uiPush(canvas, 0, UI_H);
-  RawKeys previous = inputKeys();  // the opening key may still be held: no edge until it is released and pressed again
+  MenuKeys keys;
+  menuKeysBeginWith(&keys, keyBits());  // the opening key may still be held: no edge until it is released and pressed again
   for (bool done = false; !done;) {
-    const RawKeys keys = inputKeys();
-    bool redraw = false;
-    if (keys.a && !previous.a) {
-      selected = (selected + 1) % ROW_COUNT;
+    serviceSerial(canvas);
+    const uint8_t events = menuKeysPollWith(&keys, keyBits());
+    const int before = selected;
+    bool redraw = false, whole = false;  // whole: something drew over the rows (the card list)
+    if (events & (MENU_DOWN | MENU_UP)) {
+      selected = menuStep(selected, events, pageRowCount());
       powerOffArmed = false;
       versionMissing = false;
       redraw = true;
     }
-    if (keys.b && !previous.b) {
+    const int row = PAGE_ROWS[page][selected];
+    if (events & MENU_CHOOSE) {
       redraw = true;
-      if (selected == ROW_GAME) {
+      if (row == ROW_SETTINGS || row == ROW_BACK) {
+        showPage(row == ROW_SETTINGS ? PAGE_SETTINGS : PAGE_MENU);
+        redraw = false;
+      } else if (row == ROW_GAME) {
         if (runGameList(canvas))  // the Pix itself was chosen: on with the game
           break;
-        uiSetTarget(canvas);  // C: back to this menu
-        drawPanel(canvas, "Menu");
+        uiSetTarget(canvas);  // back out of the list: back to this menu, on the kept panel
         drawRows(canvas, selected);
-        uiPush(canvas, 0, UI_H);
-        previous = inputKeys();  // C is still held from the list: not this menu's "back"
+        pushWithTitle(canvas);
+        menuKeysBeginWith(&keys, keyBits());  // C is still held from the list: not this menu's "back"
         delay(15);
         continue;
-      } else if (selected == ROW_VERSION) {
+      } else if (row == ROW_VERSION) {
         versionMissing = !switchVersion();  // returns only when the other file is missing
-      } else if (selected == ROW_CAMERA) {
+      } else if (row == ROW_CAMERA) {
         cameraNext();
-      } else if (selected == ROW_BRIGHTNESS) {
+      } else if (row == ROW_BRIGHTNESS) {
         brightness = brightness >= BRIGHTNESS_MAX ? BRIGHTNESS_MIN : brightness + 1;
         gfx->setBrightness((uint8_t)(brightness * BRIGHTNESS_STEP));
         prefs.putUChar(BRIGHTNESS_KEY, (uint8_t)brightness);
-      } else if (selected == ROW_VOLUME) {
+      } else if (row == ROW_VOLUME) {
         soundNextVolume();
       } else if (!powerOffArmed) {
         powerOffArmed = true;  // the first press asks, the second switches off
@@ -521,12 +641,17 @@ void menuRun() {
         powerOff();
       }
     }
-    if (keys.c && !previous.c)
-      done = true;
-    previous = keys;
-    if (redraw) {
+    if (events & MENU_BACK) {
+      if (page != PAGE_MENU)  // back from the settings page goes to the menu, not out of it
+        showPage(PAGE_MENU);
+      else
+        done = true;
+    }
+    if (redraw && whole) {
       drawRows(canvas, selected);
       uiPush(canvas, CACHE_Y0, CACHE_Y1 - CACHE_Y0);
+    } else if (redraw) {
+      redrawChangedRows(canvas, before, selected);
     }
     delay(15);
   }

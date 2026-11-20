@@ -13,6 +13,7 @@
 #include "app.h"
 #include "core_exports.h"
 #include "display.h"
+#include "dlc_menu.h"
 #include "e0c6.h"
 #include "game.h"
 #include "snapshot.h"
@@ -243,6 +244,7 @@ bool cardScan() {
   if (!alreadyMounted && !cardMount())
     return cardRomCount > 0;
   boardMakeRomFolders();  // a new card: /roms and a folder for each family, to drop ROMs into
+  dlcMakeFolders();       // and the folders downloads, cards, figures and camera pictures go in
   if (cardRomCount < CARD_ROM_MAX)
     boardScanCard(listRomFile, nullptr);  // the top folder, /roms and the folders in it (they are the list's own folders)
   cardPixFiles = boardPixFiles();  // the Pix app's games are files too: the list shows one row for each
@@ -556,14 +558,15 @@ void cardReceiveFile() {
   if (!f) {
     Serial.println("[sdput] can't create the file");
   } else {
-    static uint8_t buffer[4096];
+    constexpr size_t BUFFER_BYTES = 4096;
+    uint8_t *buffer = (uint8_t *)malloc(BUFFER_BYTES);  // only while it runs: internal RAM is short when the radio starts
     uint32_t left = size, crc = 0;
     const uint32_t t0 = millis();
-    bool ok = true;
-    Serial.println("[sdput] ready");
+    bool ok = buffer != nullptr;
+    Serial.println(ok ? "[sdput] ready" : "[sdput] no memory");
     Serial.setTimeout(5000);
-    while (left) {
-      const size_t chunk = min<size_t>(left, sizeof buffer);
+    while (ok && left) {
+      const size_t chunk = min<size_t>(left, BUFFER_BYTES);
       const size_t got = Serial.readBytes(buffer, chunk);
       if (got != chunk) {
         ok = false;
@@ -582,6 +585,7 @@ void cardReceiveFile() {
     }
     Serial.setTimeout(1000);
     f.close();
+    free(buffer);
     Serial.printf("[sdput] %s %s: %u of %u bytes, crc %08x, %u ms\n", ok ? "done" : "FAILED", path.c_str(),
                   (unsigned)(size - left), (unsigned)size, (unsigned)crc, (unsigned)(millis() - t0));
   }
@@ -622,12 +626,16 @@ void cardSendFile() {
   if (!f || f.isDirectory()) {
     Serial.printf("[sdget] can't open %s\n", path.c_str());
   } else {
-    static uint8_t buffer[4096];
+    constexpr size_t BUFFER_BYTES = 4096;
+    uint8_t *buffer = (uint8_t *)malloc(BUFFER_BYTES);  // only while it runs
     const uint32_t size = f.size();
     uint32_t left = size, crc = 0;
-    bool ok = true;
-    Serial.printf("[sdget] ready %u\n", (unsigned)size);
-    while (left) {
+    bool ok = buffer != nullptr;
+    if (ok)
+      Serial.printf("[sdget] ready %u\n", (unsigned)size);
+    else
+      Serial.println("[sdget] no memory");
+    while (ok && left) {
       uint32_t waited = millis();
       int credit = -1;
       while (credit < 0 && millis() - waited < 5000) {
@@ -642,7 +650,7 @@ void cardSendFile() {
       }
       if (credit != 'n')
         continue;
-      const size_t chunk = min<size_t>(left, sizeof buffer);
+      const size_t chunk = min<size_t>(left, BUFFER_BYTES);
       if (f.read(buffer, chunk) != chunk) {
         ok = false;
         Serial.println("[sdget] SD read failed");
@@ -654,6 +662,7 @@ void cardSendFile() {
     }
     Serial.printf("\n[sdget] %s %s: %u of %u bytes, crc %08x\n", ok ? "done" : "FAILED", path.c_str(),
                   (unsigned)(size - left), (unsigned)size, (unsigned)crc);
+    free(buffer);
   }
   f.close();
   if (!alreadyMounted)

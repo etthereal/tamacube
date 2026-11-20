@@ -1218,6 +1218,11 @@ static void console() {
       receivePicture(Serial.readStringUntil('\n'));
       continue;
     }
+    if (c == '~' && running) {  // holds C long enough to open the menu, as '~' does in every app (TamaBoard's board_menu.h)
+      menuSerialInject(MENU_KEY_C, MENU_SERIAL_OPEN_MS);
+      Serial.println("[inject] C held 3.5 s (opens the menu)");
+      continue;
+    }
     if (c == 'Q' && (!running || stopped)) {
       Serial.println("[pix] restart asked for");
       delay(100);

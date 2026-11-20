@@ -31,10 +31,11 @@ int inputTakeColourTap() {
 }
 
 RawKeys inputKeys() {
+  const uint8_t serial = menuSerialKeys();  // keys sent over serial for testing (TamaBoard's board_menu.h): the menus only
   RawKeys keys;
-  keys.a = keyA;
-  keys.b = keyB;
-  keys.c = keyC;
+  keys.a = keyA || (serial & MENU_KEY_A);
+  keys.b = keyB || (serial & MENU_KEY_B);
+  keys.c = keyC || (serial & MENU_KEY_C);
   return keys;
 }
 

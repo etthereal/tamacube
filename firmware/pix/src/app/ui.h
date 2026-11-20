@@ -25,6 +25,8 @@ void uiSetTarget(uint16_t *canvas, int height = UI_H);
 
 // Pushes rows [y0, y0+h) of a canvas to the panel.
 void uiPush(const uint16_t *canvas, int y0, int h);
+// Drawing touches only rows [y0, y1) until uiClipRows(0, UI_H): a menu redraws just the rows a key changed (as the Tamagotchi app's).
+void uiClipRows(int y0, int y1);
 // Pushes the h rows of a strip to the panel from row panelY on (panelY and h even: the panel ignores odd windows).
 void uiPushAt(const uint16_t *strip, int panelY, int h);
 

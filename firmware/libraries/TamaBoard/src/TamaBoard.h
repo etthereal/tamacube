@@ -5,6 +5,7 @@
 #include <ESP_I2S.h>
 
 #include "board_games.h"
+#include "board_menu.h"
 #include "board_pins.h"
 #include "board_rtc.h"
 #include "board_touch.h"

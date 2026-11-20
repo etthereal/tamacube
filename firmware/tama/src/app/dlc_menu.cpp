@@ -121,6 +121,33 @@ static const Category FOURU_CATEGORIES[] = {
 static const Category *categories = PS_CATEGORIES;
 static int categoryCount = 0;
 
+// ---- the folders on the card -------------------------------------------------------------------------------------------------------
+
+static void makeFolder(const char *path) {
+  if (!SD.exists(path) && SD.mkdir(path))
+    Serial.printf("[dlc] made %s\n", path);
+}
+
+static void makeCategoryFolders(const char *root, const Category *list, int count) {
+  makeFolder(root);
+  for (int i = 0; i < count; i++)
+    makeFolder(list[i].folder);
+}
+
+void dlcMakeFolders() {
+  static bool made = false;  // once a boot: the game list scans the card each time it opens
+  if (made)
+    return;
+  made = true;
+  makeCategoryFolders("/dlc", PS_CATEGORIES, sizeof PS_CATEGORIES / sizeof PS_CATEGORIES[0]);
+  makeCategoryFolders("/dlc_idl", IDL_CATEGORIES, sizeof IDL_CATEGORIES / sizeof IDL_CATEGORIES[0]);
+  makeCategoryFolders("/dlc_id", ID_CATEGORIES, sizeof ID_CATEGORIES / sizeof ID_CATEGORIES[0]);
+  makeCategoryFolders("/dlc_4u", FOURU_CATEGORIES, sizeof FOURU_CATEGORIES / sizeof FOURU_CATEGORIES[0]);
+  makeFolder("/dlc_smart");
+  makeFolder("/figures");
+  makeFolder("/pix_camera");
+}
+
 // ---- drawing -----------------------------------------------------------------------------------------------------------------
 
 // Cuts the text to fit the width, with "..." when it had to.
