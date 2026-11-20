@@ -344,7 +344,7 @@ void setup() {
 // Holding C alone for 2 s opens the menu, as in the other two apps; the toy is paused while it is open.
 static void checkMenuHold() {
   static uint32_t heldSince = 0;
-  static bool waitRelease = false;  // the menu closed while C was held (hold C closes it at 2 s): holding on must not reopen it
+  static bool waitRelease = false;  // the menu closed while C was held (a held C closes it): holding on must not reopen it
   const RawKeys keys = inputKeys();
   if (waitRelease && !keys.c)
     waitRelease = false;

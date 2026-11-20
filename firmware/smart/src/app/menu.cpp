@@ -159,41 +159,38 @@ static void drawRows(uint16_t *canvas, int selected) {
   }
   switch (PAGE_ROWS[page][selected]) {
     case ROW_GAME:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Switch to another Tamagotchi.", UI_DIM);  // the Tamagotchi app's words
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Pick another Tamagotchi.", UI_DIM);  // the Tamagotchi app's words
       break;
     case ROW_CARD:
       if (cardNote[0]) {
         uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, cardNote, COLOUR_WARNING);
       } else if (*cardSlotName()) {
-        uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "The card is in. In the game: Connect,", UI_DIM);
-        uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "TamaSma Card, Download. B: another card.", UI_DIM);
+        uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Card's in. In the game: Connect,", UI_DIM);
+        uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "TamaSma Card, Download. B: next card.", UI_DIM);
       } else {
-        uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Puts a card from /dlc_smart on the microSD", UI_DIM);
-        uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "card into the game, to download from.", UI_DIM);
+        uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Put in a card from /dlc_smart.", UI_DIM);
       }
       break;
     case ROW_SPEED:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, fast ? "Quicker animations and taps; the pet's" : "As fast as the real toy. Fast: quicker", UI_DIM);
-      uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, fast ? "needs and the clock keep real time." : "animations and taps, same pet timing.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, fast ? "Faster animations. The clock stays real." : "Same speed as the real toy.", UI_DIM);
       break;
     case ROW_BRIGHTNESS:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Panel brightness for this game.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Screen brightness.", UI_DIM);
       break;
     case ROW_VOLUME:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "How loud this game is.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Volume.", UI_DIM);
       break;
     case ROW_SETTINGS:
       uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Brightness and volume.", UI_DIM);
       break;
     case ROW_EMULATION:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "How the game runs: its speed for now.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Speed options.", UI_DIM);
       break;
     case ROW_BACK:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Back to the menu.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Go back.", UI_DIM);
       break;
     default:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Saves the game and switches everything off.", UI_DIM);
-      uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "Press B (the power key) to wake it.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Save and turn off. B turns it back on.", UI_DIM);
   }
   keysHint(FOOTER_Y, "change");
 }
@@ -247,8 +244,8 @@ static void drawCardList(uint16_t *canvas, char (*names)[CARD_SLOT_NAME_BYTES], 
       uiTextRight(UI_FONT_SMALL, 412, baseline, i ? "in" : "empty", COLOUR_VALUE);
   }
   if (!count) {
-    uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "No cards in /dlc_smart on the microSD card:", UI_DIM);
-    uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "tools/smart_cards.py copies them there.", UI_DIM);
+    uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "No cards in /dlc_smart.", UI_DIM);
+    uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "tools/smart_cards.py adds them.", UI_DIM);
   }
   keysHint(FOOTER_Y, "select");
 }

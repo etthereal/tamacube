@@ -10,7 +10,7 @@
 
 enum : uint8_t { MENU_KEY_A = 1, MENU_KEY_B = 2, MENU_KEY_C = 4 };              // the keys, as bits
 enum : uint8_t { MENU_DOWN = 1, MENU_UP = 2, MENU_CHOOSE = 4, MENU_BACK = 8 };  // what they ask for
-constexpr uint32_t MENU_BACK_HOLD_MS = 2000;  // as long as the hold that opens the menu (the owner, 20 November); it acts the moment 2 s is reached
+constexpr uint32_t MENU_BACK_HOLD_MS = 1200;  // the owner, 20 November (2 s first, then 1.2); it acts the moment it is reached, C still held
 constexpr uint32_t MENU_SERIAL_KEY_MS = 150;   // a serial a / b / c
 constexpr uint32_t MENU_SERIAL_OPEN_MS = 3500;  // a serial '~': longer than the 2 s hold that opens the menu
 

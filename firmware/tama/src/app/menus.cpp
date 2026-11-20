@@ -375,7 +375,7 @@ static int scrollFor(int selected, int scroll) {
 // full of downloads leaves too little PSRAM for a second one.
 // While the card is scanned: a bar, so a slow scan (the first after starting, or after new files) shows it is working. Only
 // once the scan has taken LOADING_AFTER_MS: a quick one goes straight to the list.
-constexpr uint32_t LOADING_AFTER_MS = 150, LOADING_EVERY_MS = 200;  // each update redraws and pushes only the bar's band
+constexpr uint32_t LOADING_AFTER_MS = 150, LOADING_EVERY_MS = 50;  // each update redraws and pushes only the bar's band (~8 ms)
 constexpr int LOADING_BAR_X = 100, LOADING_BAR_Y = 262, LOADING_BAR_W = 280, LOADING_BAR_H = 14;
 constexpr int LOADING_BAND_TOP = 256, LOADING_BAND_BOTTOM = 314;  // the bar and the count under it
 static struct {
@@ -402,8 +402,8 @@ static void drawLoading(int filesSeen, int romsFound) {
     const int w = LOADING_BAR_W * min(filesSeen, loading.expected) / loading.expected;
     if (w >= LOADING_BAR_H)
       uiFillRound(LOADING_BAR_X, LOADING_BAR_Y, w, LOADING_BAR_H, LOADING_BAR_H / 2, COLOUR_SELECTION, 8);
-  } else {  // no count yet (the first scan): a block that moves along with every file
-    const int w = LOADING_BAR_W / 4, x = LOADING_BAR_X + (filesSeen * 14) % (LOADING_BAR_W - w);
+  } else {  // no count yet (the first scan): a block that slides along with the time
+    const int w = LOADING_BAR_W / 4, x = LOADING_BAR_X + (int)((ms - loading.startMs) / 4) % (LOADING_BAR_W - w);
     uiFillRound(x, LOADING_BAR_Y, w, LOADING_BAR_H, LOADING_BAR_H / 2, COLOUR_SELECTION, 8);
   }
   char found[32];
@@ -791,58 +791,46 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
 
   switch (visibleRows[selected]) {
     case ROW_FIGURE:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Put a figure on the stage. Figures are .bin", UI_DIM);
-      uiTextCentered(UI_FONT_SMALL, 240, 404, "files in a /figures folder on the card.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "Pick a figure from /figures.", UI_DIM);
       break;
     case ROW_GAME:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Switch to another Tamagotchi.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "Pick another Tamagotchi.", UI_DIM);
       break;
     case ROW_TEST:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "The toy's factory test (A+B+C at power-on).", UI_DIM);
-      uiTextCentered(UI_FONT_SMALL, 240, 404, "Your game is saved and comes back when you leave.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "Factory test mode. Your game is saved.", UI_DIM);
       break;
     case ROW_SCREEN:
-      if (gameSettings.screenMode == SCREEN_ALWAYS_ON) {
-        uiTextCentered(UI_FONT_SMALL, 240, 388, "The Tamagotchi's screen never sleeps.", UI_DIM);
-      } else {
-        uiTextCentered(UI_FONT_SMALL, 240, 388, "The Tamagotchi's screen sleeps by itself and wakes", UI_DIM);
-        uiTextCentered(UI_FONT_SMALL, 240, 404, "for an attention call.", UI_DIM);
-      }
+      uiTextCentered(UI_FONT_SMALL, 240, 388, gameSettings.screenMode == SCREEN_ALWAYS_ON ? "Screen stays on." : "Screen turns off on its own.", UI_DIM);
       break;
     case ROW_BRIGHTNESS:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Panel brightness for this game.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "Screen brightness.", UI_DIM);
       break;
     case ROW_BEZEL:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Decoration around the picture.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "The frame around the screen.", UI_DIM);
       break;
     case ROW_BEZEL_LEVEL:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "How bright the bezel is: 60, 80 or 100%.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "Frame brightness.", UI_DIM);
       break;
     case ROW_TIME:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "The board's clock. Games that follow it show this time.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "Set the clock.", UI_DIM);
       break;
     case ROW_EMULATION:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "How the game runs: the clock for now.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "Clock options.", UI_DIM);
       break;
     case ROW_SETUP:
-      uiTextCentered(UI_FONT_SMALL, 240, 388,
-                     TOUCH_FEATURE ? "Screen direction, then four crosses to tap for touch." : "Which way up the picture is.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, TOUCH_FEATURE ? "Screen direction and touch." : "Flip the screen.", UI_DIM);
       break;
     case ROW_DOWNLOADS:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, downloadsHavePierces() ? "Install VDP pierces and other downloads" : "Install downloads from the card.", UI_DIM);
-      if (downloadsHavePierces())
-        uiTextCentered(UI_FONT_SMALL, 240, 404, "from the card.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, downloadsHavePierces() ? "Add pierces and downloads." : "Add downloads.", UI_DIM);
       break;
     case ROW_SETTINGS:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Screen, brightness, bezel, time", UI_DIM);
-      uiTextCentered(UI_FONT_SMALL, 240, 404, "and which way up the picture is.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "Screen, frame and clock.", UI_DIM);
       break;
     case ROW_BACK:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Back to the menu.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "Go back.", UI_DIM);
       break;
     default:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Saves the game and switches everything off.", UI_DIM);
-      uiTextCentered(UI_FONT_SMALL, 240, 404, "Press B (the power key) to wake it.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "Save and turn off. B turns it back on.", UI_DIM);
   }
   menuKeysHint(FOOTER_Y, "change");
 }
@@ -919,8 +907,7 @@ static void manualTimeToggle() {
 }
 
 static const EmulationRow EMULATION_ROWS[] = {
-    {"Manually select time", manualTimeOn, manualTimeToggle, "Off: the game's clock is set from the board's clock.",
-     "On: you set it in the game and the board leaves it."},
+    {"Manually select time", manualTimeOn, manualTimeToggle, "Off: uses the board's clock.", "On: set the time in the game."},
 };
 constexpr int EMULATION_ROW_COUNT = sizeof EMULATION_ROWS / sizeof EMULATION_ROWS[0];  // the Back row follows them
 

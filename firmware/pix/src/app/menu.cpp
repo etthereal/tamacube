@@ -181,7 +181,7 @@ static void drawRows(uint16_t *canvas, int selected) {
   }
   switch (PAGE_ROWS[page][selected]) {
     case ROW_GAME:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Switch to another Tamagotchi.", UI_DIM);  // the Tamagotchi app's words
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Pick another Tamagotchi.", UI_DIM);  // the Tamagotchi app's words
       break;
     case ROW_VERSION: {
       const PixGame &other = gameAt((gameIndex() + 1) % gameCount());
@@ -190,31 +190,31 @@ static void drawRows(uint16_t *canvas, int selected) {
         snprintf(hint, sizeof hint, "%s is not on the card.", other.romPath);
         uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, hint, COLOUR_WARNING);
       } else {
-        snprintf(hint, sizeof hint, "B: saves this game and starts %s,", other.name);
+        snprintf(hint, sizeof hint, "B: switch to %s.", other.name);
         uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, hint, UI_DIM);
-        uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "a game of its own with its own save.", UI_DIM);
+        uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "Each one has its own save.", UI_DIM);
       }
       break;
     }
     case ROW_CAMERA:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "What the toy's camera sees: a picture from", UI_DIM);
-      uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, cameraCount() ? "the card, a random one, or a flat colour. B: next." : "/pix_camera (empty), or a flat colour. B: next.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "What the camera sees. B: next.", UI_DIM);
+      if (!cameraCount())
+        uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "Add pictures to /pix_camera.", UI_DIM);
       break;
     case ROW_BRIGHTNESS:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Panel brightness for this game.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Screen brightness.", UI_DIM);
       break;
     case ROW_VOLUME:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "How loud this game is.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Volume.", UI_DIM);
       break;
     case ROW_SETTINGS:
       uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Brightness and volume.", UI_DIM);
       break;
     case ROW_BACK:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Back to the menu.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Go back.", UI_DIM);
       break;
     default:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Saves the game and switches everything off.", UI_DIM);
-      uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "Press B (the power key) to wake it.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Save and turn off. B turns it back on.", UI_DIM);
   }
   keysHint(FOOTER_Y, "change");
 }
