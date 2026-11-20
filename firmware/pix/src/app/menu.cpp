@@ -171,7 +171,7 @@ static void drawRows(uint16_t *canvas, int selected) {
     else if (row == ROW_CAMERA)
       snprintf(value, sizeof value, "%.14s", cameraRandom() ? "random" : *cameraName() ? cameraName() : "none");
     else if (row == ROW_BRIGHTNESS)
-      snprintf(value, sizeof value, "%d / 5", brightness);
+      snprintf(value, sizeof value, "%d%%", brightness * 20);  // 20..100%, as in the Tamagotchi app
     else if (row == ROW_VOLUME)
       snprintf(value, sizeof value, "%s", soundVolumeName());
     else if (row == ROW_POWER_OFF && powerOffArmed)

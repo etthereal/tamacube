@@ -102,9 +102,11 @@ void gameApplyConfig() {
   if (bezelTheme >= BEZEL_COUNT)
     bezelTheme = 0;
   bezelDirty = true;
-  bezelLevel = prefs.getUChar(settingKey("bzd"), 1);
+  // "bzl": index into the five levels (20..100%). The older "bzd" counted from 60% (60, 80, 100): taken over as it was.
+  const uint8_t oldLevel = prefs.getUChar(settingKey("bzd"), 1);  // (settingKey's text is overwritten by its next call)
+  bezelLevel = prefs.getUChar(settingKey("bzl"), oldLevel + 2);
   if (bezelLevel >= BEZEL_LEVEL_COUNT)
-    bezelLevel = 1;
+    bezelLevel = 3;
   gameSettings.brightness = prefs.getUChar(settingKey("brt"), 3);
   if (gameSettings.brightness < BRIGHTNESS_MIN || gameSettings.brightness > BRIGHTNESS_MAX)
     gameSettings.brightness = 3;

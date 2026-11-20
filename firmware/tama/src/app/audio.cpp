@@ -11,7 +11,14 @@ constexpr float PIEZO_HIGH_PASS_HZ =
     1500.0f;  // a piezo disc barely moves air below ~1 kHz: this low-cut makes low notes thin
 constexpr float PIEZO_GAIN = 2.25f;
 constexpr float AMPLITUDE = 4200;  // a plain 50% square wave, like tamaemu (which uses 4500 of 32767 at full volume)
-constexpr uint8_t CODEC_VOLUME = 60;
+// Volume: the Smart and Pix apps' steps (each about 10 dB, about half as loud). Medium is how loud this app always was. "Off" silences
+// the samples and leaves the codec running, so turning it back on is instant.
+constexpr int VOLUME_LEVELS = 4, VOLUME_DEFAULT = 2;
+constexpr const char *VOLUME_NAMES[VOLUME_LEVELS] = {"Off", "Low", "Medium", "High"};
+constexpr uint8_t CODEC_VOLUMES[VOLUME_LEVELS] = {52, 52, 60, 68};
+constexpr const char *VOLUME_KEY = "vol";
+static int volumeLevel = VOLUME_DEFAULT;
+static volatile bool volumeOff = false;
 constexpr int BLOCK_SAMPLES = 256;  // samples per I2S write: 5.3 ms
 constexpr float MIN_AUDIBLE_HZ = 20.0f, MAX_AUDIBLE_HZ = 20000.0f;
 constexpr float PI_F = 3.14159265f;
@@ -59,6 +66,20 @@ void audioPlayJingle(const JingleNote *notes, int count, bool force) {
   jingleNotes = notes;
   jingleLength = count;
   jingleRequested = true;
+}
+
+const char *audioVolumeName() {
+  return VOLUME_NAMES[volumeLevel];
+}
+
+void audioNextVolume() {
+  volumeLevel = (volumeLevel + 1) % VOLUME_LEVELS;
+  volumeOff = volumeLevel == 0;
+  const int codecNow = codecOk ? boardAudioSetVolume(CODEC_VOLUMES[volumeLevel]) : -1;
+  prefs.putUChar(VOLUME_KEY, (uint8_t)volumeLevel);
+  static const JingleNote beep[] = {{2048.0f, 90}};  // how loud it is now
+  audioPlayJingle(beep, 1, true);
+  Serial.printf("[audio] volume %s (codec %d)\n", VOLUME_NAMES[volumeLevel], codecNow);
 }
 
 void audioSetClock(double (*clock)()) {
@@ -244,7 +265,7 @@ static void audioTask(void *) {
 
       hpOut = highPassCoef * (hpOut + x - hpIn);  // the piezo-like high-pass
       hpIn = x;
-      const float o = constrain(hpOut * AMPLITUDE * PIEZO_GAIN, -30000.0f, 30000.0f);
+      const float o = volumeOff ? 0.0f : constrain(hpOut * AMPLITUDE * PIEZO_GAIN, -30000.0f, 30000.0f);
       stereo[2 * i] = stereo[2 * i + 1] = (int16_t)o;
 
       if (clockSeconds + 1.0 / AUDIO_RATE <= target) {
@@ -307,7 +328,11 @@ static void audioTask(void *) {
 }
 
 bool audioBegin() {
-  codecOk = boardAudioBegin(i2s, AUDIO_RATE, CODEC_VOLUME, "audio");
+  volumeLevel = prefs.getUChar(VOLUME_KEY, VOLUME_DEFAULT);
+  if (volumeLevel >= VOLUME_LEVELS)
+    volumeLevel = VOLUME_DEFAULT;
+  volumeOff = volumeLevel == 0;
+  codecOk = boardAudioBegin(i2s, AUDIO_RATE, CODEC_VOLUMES[volumeLevel], "audio");
   if (!codecOk)
     return false;
   xTaskCreatePinnedToCore(audioTask, "audio", 4096, NULL, 2, NULL, 0);

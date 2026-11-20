@@ -654,6 +654,7 @@ enum SettingsRow {
   // the settings page
   ROW_SCREEN,  // not the Tama-Go or the first-generation handhelds: no screen sleep to set
   ROW_BRIGHTNESS,
+  ROW_VOLUME,  // for every game (one setting for the board, as in the Smart and Pix apps)
   ROW_BEZEL,
   ROW_BEZEL_LEVEL,
   ROW_TIME,  // every game: the board's clock (the RTC), set here
@@ -727,7 +728,7 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
 
   static const char *const LABELS[ROW_COUNT] = {
       "Game selection", "Downloads", "Load figure", "Test mode", "Settings", "Emulation settings", "Power off",
-      "Screen", "Brightness", "Bezel", "Bezel brightness", "Time", TOUCH_FEATURE ? "Screen & touch setup" : "Screen direction", "Back"};
+      "Screen", "Brightness", "Volume", "Border", "Border brightness", "Time", TOUCH_FEATURE ? "Screen & touch setup" : "Screen direction", "Back"};
   keepSelectionShown(selected);
   for (int i = scrollTop; i < scrollTop + shownRows(); i++) {
     const int row = visibleRows[i];
@@ -758,7 +759,10 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
         snprintf(value, sizeof value, "%s", gameSettings.screenMode == SCREEN_ALWAYS_ON ? "Always on" : "Timer");
         break;
       case ROW_BRIGHTNESS:
-        snprintf(value, sizeof value, "%d / 5", gameSettings.brightness);
+        snprintf(value, sizeof value, "%d%%", gameSettings.brightness * 20);
+        break;
+      case ROW_VOLUME:
+        snprintf(value, sizeof value, "%s", audioVolumeName());
         break;
       case ROW_BEZEL:
         snprintf(value, sizeof value, "%s", BEZEL_NAMES[bezelTheme]);
@@ -805,11 +809,14 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
     case ROW_BRIGHTNESS:
       uiTextCentered(UI_FONT_SMALL, 240, 388, "Screen brightness.", UI_DIM);
       break;
+    case ROW_VOLUME:
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "Volume.", UI_DIM);
+      break;
     case ROW_BEZEL:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "The frame around the screen.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "The border around the screen.", UI_DIM);
       break;
     case ROW_BEZEL_LEVEL:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Frame brightness.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "Border brightness.", UI_DIM);
       break;
     case ROW_TIME:
       uiTextCentered(UI_FONT_SMALL, 240, 388, "Set the clock.", UI_DIM);
@@ -824,7 +831,7 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
       uiTextCentered(UI_FONT_SMALL, 240, 388, downloadsHavePierces() ? "Add pierces and downloads." : "Add downloads.", UI_DIM);
       break;
     case ROW_SETTINGS:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Screen, frame and clock.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388, "Screen, volume, border and clock.", UI_DIM);
       break;
     case ROW_BACK:
       uiTextCentered(UI_FONT_SMALL, 240, 388, "Go back.", UI_DIM);
@@ -849,19 +856,22 @@ static bool changeSetting(int row) {
           gameSettings.brightness >= BRIGHTNESS_MAX ? BRIGHTNESS_MIN : gameSettings.brightness + 1;
       gfx->setBrightness((uint8_t)(gameSettings.brightness * 51));
       gameSaveSetting("brt", gameSettings.brightness);
-      Serial.printf("[settings] brightness: %d / 5\n", gameSettings.brightness);
+      Serial.printf("[settings] brightness: %d%%\n", gameSettings.brightness * 20);
+      return false;
+    case ROW_VOLUME:
+      audioNextVolume();
       return false;
     case ROW_BEZEL:
       bezelTheme = (uint8_t)((bezelTheme + 1) % BEZEL_COUNT);
       bezelDirty = true;
       gameSaveSetting("bez", bezelTheme);
-      Serial.printf("[settings] bezel: %s\n", BEZEL_NAMES[bezelTheme]);
+      Serial.printf("[settings] border: %s\n", BEZEL_NAMES[bezelTheme]);
       return true;
     case ROW_BEZEL_LEVEL:
       bezelLevel = (uint8_t)((bezelLevel + 1) % BEZEL_LEVEL_COUNT);
       bezelDirty = true;
-      gameSaveSetting("bzd", bezelLevel);
-      Serial.printf("[settings] bezel brightness: %d%%\n", BEZEL_LEVELS[bezelLevel]);
+      gameSaveSetting("bzl", bezelLevel);
+      Serial.printf("[settings] border brightness: %d%%\n", BEZEL_LEVELS[bezelLevel]);
       return true;
     default:
       return false;

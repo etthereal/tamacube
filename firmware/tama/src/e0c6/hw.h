@@ -44,6 +44,7 @@ typedef enum {
 
 bool_t hw_init(void);
 void hw_select_device(const u12_t *program); /* picks the icon wiring from the ROM's first words */
+u8_t hw_is_digimon(void); /* the Digital Monster's own LCD wiring (and its icons, which are not the P1's) */
 void hw_release(void);
 
 void hw_set_lcd_pin(u8_t seg, u8_t com, u8_t val);
