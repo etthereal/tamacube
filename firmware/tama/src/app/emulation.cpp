@@ -38,6 +38,7 @@ constexpr double RESYNC_LAG_S = 0.5;        // further behind than this: drop th
 constexpr double LINK_RESYNC_LAG_S = 0.06;  // ... or this far while a link window is open but no data moves
 constexpr uint64_t INPUT_POLL_US = 12000;
 constexpr uint64_t RENDER_INTERVAL_US = 33000;
+constexpr uint64_t PUSH_WAIT_SLICE_US = 2000;  // the game's turns while the rest of a pass waits for the panel
 constexpr uint32_t ROM_WRITE_QUIET_MS =
     2000;  // game saves go to the card once its flash writes have been quiet this long
 constexpr uint32_t SNAPSHOT_INTERVAL_MS = 300000;
@@ -940,13 +941,18 @@ static void printStats(uint32_t ms, uint64_t nowUs) {
   lastMs = ms;
 }
 
+// The status line's maxgap: the longest stretch in which the game was not given the CPU.
+static void noteGameTurn(uint64_t nowUs) {
+  static uint64_t last = 0;
+  if (last && nowUs - last > maxLoopGapUs)
+    maxLoopGapUs = nowUs - last;
+  last = nowUs;
+}
+
 void emulationLoop() {
   static uint64_t lastInputUs = 0, lastRenderUs = 0;
   uint64_t nowUs = esp_timer_get_time();
-  static uint64_t lastLoopUs = 0;
-  if (lastLoopUs && nowUs - lastLoopUs > maxLoopGapUs)
-    maxLoopGapUs = nowUs - lastLoopUs;
-  lastLoopUs = nowUs;
+  noteGameTurn(nowUs);
 
   // pace: emulated time follows wall time
   double wall = (nowUs - emuT0Us) / 1e6;
@@ -964,7 +970,33 @@ void emulationLoop() {
   stopRadioWhenIdle(millis());
   traceLink(millis());
 
-  runCpu(wall, lw.fast ? TICK_CYCLES_LINK : TICK_CYCLES, sliceEnd);
+  // The picture goes to the panel on the other core while the game runs on (display.cpp). Nothing else may draw until it is out, so
+  // the rest of this pass (keys, menus, the battery meter, the console) waits for it; the game does not. With a link window open
+  // the game is not run past what this pass was allowed.
+  if (nowUs - lastRenderUs > RENDER_INTERVAL_US) {
+    lastRenderUs = nowUs;
+    displayPushStart(pettingNeedsFullRedraw());
+  }
+  const uint32_t tickCycles = lw.fast ? TICK_CYCLES_LINK : TICK_CYCLES;
+  runCpu(wall, tickCycles, sliceEnd);
+  uint64_t waitedUs = 0;
+  while (displayPushBusy()) {
+    const uint64_t t = esp_timer_get_time();
+    noteGameTurn(t);
+    const double wallNow = lw.open ? wall : (t - emuT0Us) / 1e6, before = E->emu_secs;
+    if (!E->stopped && before < wallNow)
+      runCpu(wallNow, tickCycles, t + PUSH_WAIT_SLICE_US);
+    if (E->emu_secs == before) {  // caught up, or held for the link partner: nothing to run
+      delay(1);
+      waitedUs += esp_timer_get_time() - t;
+    }
+  }
+  {
+    uint32_t longest;
+    renderUs += displayPushTakeUs(&longest);
+    if (longest > renderMaxUs)
+      renderMaxUs = longest;
+  }
 
   recordStalls(millis());
   if (queuedCall && E->halted && !E->pending_irq) {  // serial 'k'
@@ -978,7 +1010,7 @@ void emulationLoop() {
     queuedCall = 0;
   }
   nowUs = esp_timer_get_time();
-  emuUs += nowUs - emulationStart;
+  emuUs += nowUs - emulationStart - waitedUs;
 
   if (nowUs - lastInputUs > INPUT_POLL_US) {
     batteryMeterTick();
@@ -1003,15 +1035,6 @@ void emulationLoop() {
   wakeScreenOnAttentionCall();
   displayUpdateWakePolicy();
   pettingPoll();
-  if (nowUs - lastRenderUs > RENDER_INTERVAL_US) {
-    lastRenderUs = nowUs;
-    renderLcd(pettingNeedsFullRedraw());
-    const uint32_t took = (uint32_t)(esp_timer_get_time() - nowUs);
-    renderUs += took;
-    if (took > renderMaxUs)
-      renderMaxUs = took;
-  }
-
   const uint32_t ms = millis();
   saveWhenDue(ms);
   printStats(ms, nowUs);

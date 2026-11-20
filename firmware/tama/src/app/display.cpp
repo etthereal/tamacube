@@ -402,7 +402,8 @@ void renderLcd(bool force) {
     memcpy(&prevFrame[y0][0], &lcd->gram[y0][0], BAND_SRC * GRAM_W * 2);
 
     for (int r = 0; r < BAND_SRC; r++) {
-      scaleRow(displayBand + (size_t)r * SCALE * LCD_PX, &lcd->gram[y0 + r][0], lit, inverted, bgr);
+      // from the copy just taken, not from the game's picture: the game may be drawing on its core at this moment
+      scaleRow(displayBand + (size_t)r * SCALE * LCD_PX, &prevFrame[y0 + r][0], lit, inverted, bgr);
     }
     if (overlay && overlayActive && *overlayActive && lit)
       overlay(displayBand, LCD_Y0 + g * BAND_DST);
@@ -413,4 +414,52 @@ void renderLcd(bool force) {
     }
     gfx->draw16bitRGBBitmap(LCD_X0, LCD_Y0 + g * BAND_DST, displayBand, LCD_PX, BAND_DST);
   }
+}
+
+// ---- the picture on the other core ---------------------------------------------------------------------------------------------
+
+static TaskHandle_t pushTask = nullptr;
+static volatile bool pushBusy = false, pushForce = false;
+static volatile uint32_t pushUs = 0, pushLongestUs = 0;
+
+static void pushTimed(bool force) {
+  const uint64_t t0 = esp_timer_get_time();
+  renderLcd(force);
+  const uint32_t took = (uint32_t)(esp_timer_get_time() - t0);
+  pushUs = pushUs + took;
+  if (took > pushLongestUs)
+    pushLongestUs = took;
+}
+
+static void pushTaskMain(void *) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    pushTimed(pushForce);
+    pushBusy = false;
+  }
+}
+
+void displayPushStart(bool force) {
+  constexpr BaseType_t OTHER_CORE = 0;  // the Arduino loop (the emulator) is on core 1; the sound task shares core 0 and has priority
+  if (!pushTask && xTaskCreatePinnedToCore(pushTaskMain, "panel", 8192, NULL, 1, &pushTask, OTHER_CORE) != pdPASS)
+    pushTask = nullptr;
+  if (!pushTask) {  // no memory for the task: on this core, as it always was
+    pushTimed(force);
+    return;
+  }
+  pushForce = force;
+  pushBusy = true;
+  xTaskNotifyGive(pushTask);
+}
+
+bool displayPushBusy() {
+  return pushBusy;
+}
+
+uint32_t displayPushTakeUs(uint32_t *longest) {
+  const uint32_t us = pushUs;
+  *longest = pushLongestUs;
+  pushUs = 0;
+  pushLongestUs = 0;
+  return us;
 }
