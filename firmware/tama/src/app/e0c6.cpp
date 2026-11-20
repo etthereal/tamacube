@@ -11,6 +11,7 @@
 #include "buttons.h"
 #include "core_exports.h"
 #include "display.h"
+#include "power.h"
 #include "game.h"
 #include "layout.h"
 #include "menus.h"
@@ -317,6 +318,17 @@ void e0c6Start() {
   prefillActive = true;
   prefillWritten = false;
   prefillMinute = -1;
+  // A saved game's RAM is in place now: its clock goes to the board time here, behind the loading screen, instead of once the game had
+  // been seen running (it showed the old time first, then jumped; the owner, 20 November). A new game waits for its start-up code
+  // (PREFILL_AFTER_US) as before.
+  BoardTime t;
+  int h, m, s;
+  if (resumed && boardTimeFollowed() && e0c6g_clock_known() && e0c6g_clock_get(&h, &m, &s) && boardRtcRead(&t)) {
+    e0c6g_clock_set(t.hour, t.minute, t.second);
+    prefillWritten = true;  // the setting-screen prefill counts this as its first write
+    prefillMinute = t.minute;
+    Serial.printf("[e0c6] game clock %02d:%02d:%02d set to the board time %02d:%02d:%02d at start\n", h, m, s, t.hour, t.minute, t.second);
+  }
   Lcd *lcd = &E->lcd;  // the panel code looks at these
   lcd->sleep_out = true;
   lcd->disp_on = true;
@@ -429,6 +441,7 @@ void e0c6Loop() {
     ticksOwed = maxOwed;
 
   const uint32_t ms = millis();
+  const bool dark = displayMonoScreenTick();  // before the keys: a key that wakes the screen is not the game's
   const uint8_t tapped = buttonsForGame();  // held now, or tapped since the last pass
   if (tapped && prefillWritten)
     prefillActive = false;  // the player has started: the fields are theirs from here
@@ -485,5 +498,5 @@ void e0c6Loop() {
     lastSaveMs = ms;
     e0c6Save();
   }
-  delay(1);  // let the other tasks (and the CPU) rest: a sleeping game leaves almost nothing to do
+  powerMonoStep(dark, ticksOwed <= 0);  // rests (delay(1)); with the screen dark, a slower clock and on battery light sleep
 }

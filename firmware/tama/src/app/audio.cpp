@@ -5,6 +5,7 @@
 
 #include "app.h"
 #include "display.h"
+#include "game.h"
 
 constexpr uint32_t AUDIO_RATE = 48000;
 constexpr float PIEZO_HIGH_PASS_HZ =
@@ -148,13 +149,21 @@ static double syncClock(double *target) {
   // The short follow-distance (screen on) is taken up only while no sound is pending: the screen lighting for an attention call
   // would otherwise jump the output clock forward over the first notes of the call (each jump cuts the note it lands on short).
   static bool quickFollow = false;
-  if (!panelOn())
+  bool tookUpQuick = false;
+  if (!panelOn()) {
     quickFollow = false;
-  else if (!toneOn && nextEvent == E->tone_ev_w)
+  } else if (!toneOn && nextEvent == E->tone_ev_w) {
+    tookUpQuick = !quickFollow;
     quickFollow = true;
+  }
   const bool screenOn = quickFollow;
   const double margin = screenOn ? 0.04 : 0.40, slack = screenOn ? 0.25 : 0.60;
   *target = now > margin ? now - margin : 0;
+  // Taking up the short distance: nothing is playing or waiting, so the output clock goes straight there. Caught up by running fast
+  // (CATCH_UP_MAX) instead, the notes that came next played quick: the P's start-up tune, whose screen comes on between its notes
+  // (20 November).
+  if (tookUpQuick && clockSeconds != 0 && *target > clockSeconds)
+    clockSeconds = *target;
   if (clockSeconds != 0 && *target > clockSeconds + slack)
     audioStats.resyncBehind++;
   if (clockSeconds != 0 && clockSeconds > now)
@@ -249,7 +258,14 @@ static void audioTask(void *) {
     if (written - nextEvent > TONE_EV_N)
       nextEvent = written - TONE_EV_N / 2;
 
-    const double behind = target - clockSeconds;
+    // Behind real time, not behind the game's clock: an Epson game's clock runs ahead of real time in lumps (an idle CPU skips to its next
+    // interrupt), and chasing that played the P's start-up tune about 6 % quick (20 November). The catch-up is for the output falling
+    // behind after a hold. The other games' clocks are real time already.
+    double behind = target - clockSeconds;
+    if (!externalClock && !game.isTamago && !game.isE0c6 && !game.isMeets) {
+      const double wallTarget = (double)(esp_timer_get_time() - emuT0Us) / 1e6 - 0.04;
+      behind = min(behind, wallTarget - clockSeconds);
+    }
     const double step = (1.0 + (behind > CATCH_UP_FROM ? min(CATCH_UP_MAX, (behind - CATCH_UP_FROM) * CATCH_UP_GAIN) : 0.0)) / AUDIO_RATE;
     for (int i = 0; i < BLOCK_SAMPLES; i++) {
       applyToneEvents(written);

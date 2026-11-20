@@ -355,17 +355,19 @@ static bool isJpeg(const char *name) {
 
 // The items of a category, sorted: a pierce is a folder, anything else a file (its name kept without ".jpg"). Reads the folder directly:
 // SD's openNextFile opens each file by path, which searches the folder again every time, 9 s for 295 wallpapers.
-static void scanItems(const char *folder) {
+static int scanItems(const char *folder) {  // returns the entries passed (the loading bar's count)
   itemCount = 0;
+  int seen = 0;
   char path[NAME_CHARS + 8];
   snprintf(path, sizeof path, "/sd%s", folder);
   DIR *dir = opendir(path);
   if (!dir)
-    return;
+    return 0;
   while (itemCount < MAX_ITEMS) {
     const struct dirent *entry = readdir(dir);
     if (!entry)
       break;
+    menuLoadingStep(++seen, itemCount);
     const bool isFolder = entry->d_type == DT_DIR;
     if (isFolder ? entry->d_name[0] != '.' : isJpeg(entry->d_name)) {
       strlcpy(itemNames[itemCount], entry->d_name, NAME_CHARS);
@@ -376,6 +378,7 @@ static void scanItems(const char *folder) {
   }
   closedir(dir);
   qsort(itemNames, itemCount, NAME_CHARS, compareNames);
+  return seen;
 }
 
 // The files of one item: a pierce's parts in name order, or the one file.
@@ -445,7 +448,14 @@ static void runCategory(uint16_t *canvas, const Category &category) {
   drawItems(canvas, category, 0, 0, false, "Loading...", true);  // a big folder takes the card a few seconds to list
   menuPushPanel(canvas, true);
   const uint32_t t0 = millis();
-  scanItems(category.folder);
+  static uint16_t lastCounts[32];  // each category's last count of entries: how far along the bar is
+  const int index = (int)(&category - categories);
+  const bool remembered = index >= 0 && index < 32;
+  menuLoadingBegin(canvas, category.label, "Looking for items on the card", "item", "items", remembered ? lastCounts[index] : 0, true);
+  const int seen = scanItems(category.folder);
+  menuLoadingEnd();
+  if (remembered)
+    lastCounts[index] = (uint16_t)seen;
   Serial.printf("[dlc] %s: %d items, listed in %u ms\n", category.label, itemCount, (unsigned)(millis() - t0));
   int selected = 0, scroll = 0;
   bool installed = false, pictureDue = true, full = false, redraw = true;

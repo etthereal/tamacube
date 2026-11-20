@@ -50,7 +50,8 @@ void tamagoIcons(uint8_t *shades);              // 10 bytes, 0 (off) .. 3 (on)
 uint32_t tamagoIconRow(int icon, int row);      // one row of icon `icon`'s 24 x 24 art (the Tama-Go's or the Friends' set), bit 23 = leftmost pixel
 
 // ---- figures ----
-int tamagoListFigures(FigureEntry *out, int max);  // figures found on the card, sorted by name
+// Figures found on the card, sorted by name. `progress`, if given, is called for every file and folder passed.
+int tamagoListFigures(FigureEntry *out, int max, void (*progress)(int seen, int found) = nullptr);
 bool tamagoInsertFigure(const char *path);          // puts a figure on the stage; false when it is not a figure
 void tamagoRemoveFigure();
 const char *tamagoFigurePath();  // "" when the stage is empty

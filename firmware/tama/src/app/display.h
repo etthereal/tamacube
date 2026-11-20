@@ -27,6 +27,11 @@ bool panelOn();
 // or a sound in the 3 s before, it is not shown until the owner presses a key or the game calls (a sound). "Always on" shows everything.
 void displayUpdateWakePolicy();
 
+// The Tama-Go, Friends and first-generation games, once per loop pass before the keys are read. Their toys' LCD never turns off; in "Timer"
+// screen mode it goes dark after a minute without a key, and comes back on with a key (which only wakes it: the game does not get it) or
+// when the attention icon comes on. Returns true while dark.
+bool displayMonoScreenTick();
+
 // The handheld's colour word -> the panel's, honouring the LCD controller's inversion and BGR flags.
 inline uint16_t lcdToPanelColour(uint16_t p, bool inverted, bool bgr) {
   if (inverted)

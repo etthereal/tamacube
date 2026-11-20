@@ -454,7 +454,8 @@ static void cmdCardDeleteJpeg(int) {
 
 // ---- the table ---------------------------------------------------------------------------------------------------------------
 
-enum : uint8_t { EPSON = 1, MEETS = 2, ANY = 3 };  // which games a command is for
+// Which games a command is for. The Tama-Go and classic games also take the EPSON ones (as before); a MONO entry listed first wins.
+enum : uint8_t { EPSON = 1, MEETS = 2, MONO = 4, ANY = 7 };
 
 static void cmdHelp(int);
 
@@ -487,6 +488,12 @@ static const struct Command {
     {'j', EPSON, [](int) { powerAllowSleepOnUsb(); }, "allow light sleep for 40 s even on USB"},
     {'=', ANY, [](int) { powerTestArm(Serial.readStringUntil('\n').startsWith("1")); }, "=1 / =0: arm / cancel the automatic power test (unplug to start)"},
     {'t', ANY, cmdBoardTime, "t: the board clock (RTC); t<Y> <M> <D> <h> <m> <s> sets it"},
+    {'S', MONO, [](int) { game.isTamago ? tamagoSave() : e0c6Save(); }, "Tama-Go / classic: save the game to its .sav now"},
+    {'q', MONO, [](int) {
+       if (!game.isTamago)
+         return;
+       tamagoInTestMode() ? tamagoLeaveTestMode() : tamagoEnterTestMode();
+     }, "Tama-Go / Friends: factory test mode on / off (for debugging figures; the game is saved first)"},
     {'S', EPSON, cmdSnapshot, "save a snapshot now"},
     {'W', EPSON, cmdWipeArm, "W! wipes the saved game and restarts"},
     {'^', EPSON, [](int) { lifecycleRestart(); }, "save and restart"},
@@ -531,11 +538,11 @@ static const struct Command {
 };
 
 static void cmdHelp(int) {
-  Serial.println("--- serial commands (a '*' marks Epson-core games only, '#' the Meets only) ---");
+  Serial.println("--- serial commands (a '*' marks Epson-core games only, '#' the Meets only, '+' the Tama-Go and classic games) ---");
   for (const Command &c : COMMANDS) {
     if (!c.help[0])
       continue;
-    Serial.printf("  %c %c  %s\n", c.key, c.games == ANY ? ' ' : c.games == EPSON ? '*' : '#', c.help);
+    Serial.printf("  %c %c  %s\n", c.key, c.games == ANY ? ' ' : c.games == EPSON ? '*' : c.games == MONO ? '+' : '#', c.help);
   }
   Serial.println("--- end ---");
 }
@@ -554,7 +561,7 @@ static void dispatch(int key) {
       tamagoLinkGive(line.c_str());
     return;
   }
-  const uint8_t mine = game.isMeets ? MEETS : EPSON;
+  const uint8_t mine = game.isMeets ? MEETS : (game.isTamago || game.isE0c6) ? (MONO | EPSON) : EPSON;
   for (const Command &c : COMMANDS) {
     if (c.key == key && (c.games & mine)) {
       c.run(key);

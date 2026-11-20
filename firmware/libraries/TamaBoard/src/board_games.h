@@ -81,7 +81,8 @@ void boardGamesRowText(const BoardGame *games, int n, int16_t row, uint8_t open,
 
 // Fills `out` in the Tamagotchi app's order: the ROM in the chip's flash, the ROMs in / and /roms of the card, then the Smart and
 // the Pix app where installed. Each game's `group` is set; boardGamesView turns the list into what is shown. The card must be mounted as SD (and held, where the app has a lock for it). Returns the count.
-int boardGamesList(BoardGame *out, int max);
+// `progress`, if given, is called after every .bin file on the card is looked at (the Smart and Pix apps' loading bar).
+int boardGamesList(BoardGame *out, int max, void (*progress)(int filesSeen, int gamesFound) = nullptr);
 
 // ---- the card's own folders ----------------------------------------------------------------------------------------------------
 // The owner, 18 November: "let the user choose their folder structure". Every folder in /roms (and in its folders, three deep) is a

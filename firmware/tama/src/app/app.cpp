@@ -1,4 +1,5 @@
 #include "app.h"
+#include <board_loading.h>
 
 #include "display.h"
 
@@ -7,6 +8,7 @@ Preferences prefs;
 uint64_t emuT0Us = 0;
 
 void fatalScreen(const char *message) {
+  boardLoadingForget();
   gfx->fillScreen(RGB565_BLACK);
   gfx->setTextSize(3);
   gfx->setTextColor(RGB565_RED);

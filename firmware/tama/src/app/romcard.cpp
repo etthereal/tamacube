@@ -3,6 +3,7 @@
 #include <SD.h>
 #include <SPI.h>
 #include <board_games.h>
+#include <board_loading.h>
 #include <esp_heap_caps.h>
 #include <esp_partition.h>
 #include <esp_rom_crc.h>
@@ -391,9 +392,7 @@ bool romLoad(const char *path, int *profileOut) {
 #endif
   if (profile < 0 || ROM_PROFILES[profile].configRow == CONFIG_TAMAGO || ROM_PROFILES[profile].configRow == CONFIG_E0C6)
     return failWith("No ROM in flash I can play", NULL);
-  char message[40];
-  snprintf(message, sizeof message, "Loading %s...", ROM_PROFILES[profile].title);
-  displayMessage(message, NULL);
+  boardLoadingShow(gfx, ROM_PROFILES[profile].title);
   return romLoadGranules(path, profile, size, profileOut);
 }
 
@@ -411,9 +410,7 @@ static bool romLoadFromCard(const char *path, int *profileOut) {
     closeRomSource();
     return failWith("Not a ROM I know:", path);
   }
-  char message[40];
-  snprintf(message, sizeof message, "Loading %s...", ROM_PROFILES[profile].title);
-  displayMessage(message, NULL);
+  boardLoadingShow(gfx, ROM_PROFILES[profile].title);  // already up when the switch named it the same
 
   if (ROM_PROFILES[profile].configRow == CONFIG_TAMAGO) {  // 640 KB in one piece, no flash overlay; the file stays open like the others
     if (!tamagoRomLoad(romFile, size)) {
@@ -492,8 +489,8 @@ static bool romLoadGranules(const char *path, int profile, size_t size, int *pro
       E->ovl[g] = granule;
       used++;
     }
-    if ((g & 15) == 15)
-      gfx->fillRect(30, 270, (g + 1) * 3, 12, 0xFFFF);  // progress bar
+    if (size)
+      boardLoadingProgress(gfx, 20 + (int)((uint64_t)min(offset + ROM_GRAN_SIZE, size) * 75 / size));  // the read: 20 to 95 %
   }
   romOpened = true;  // the file stays open: saves are written back into it
   strlcpy(romOpenPath, path, sizeof romOpenPath);

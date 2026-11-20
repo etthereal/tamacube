@@ -1,5 +1,7 @@
 #include "display.h"
 
+#include <board_panel.h>
+
 #include "battery_meter.h"
 #include "bezel.h"
 #include "buttons.h"
@@ -12,7 +14,7 @@
 PanelGfx *gfx = new DevkitPanel();
 #else
 static Arduino_DataBus *bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
-PanelGfx *gfx = new Arduino_CO5300(bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEIGHT, 0, 0, 0, 0);
+PanelGfx *gfx = new BoardPanel(bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEIGHT, 0, 0, 0, 0);  // keeps the loading screen through a switch
 #endif
 
 uint16_t *displayBand;
@@ -71,12 +73,16 @@ void displayApplyRotation() {
 }
 
 bool displayBegin() {
+  const bool keep = boardLoadingSurvivedRestart();  // a switch's loading screen is on the panel: it stays (no reset, no clearing)
   const bool ok = gfx->begin();
+  boardPanelReleasePins();
   if (!ok)
     Serial.println("gfx->begin() failed");
   displayApplyRotation();
-  gfx->setBrightness(BOOT_BRIGHTNESS);
-  gfx->fillScreen(RGB565_BLACK);
+  if (!keep) {
+    gfx->setBrightness(BOOT_BRIGHTNESS);
+    gfx->fillScreen(RGB565_BLACK);
+  }
   return ok;
 }
 
@@ -93,6 +99,7 @@ bool displayAllocFrameCopy() {
 }
 
 void displayMessage(const char *line1, const char *line2) {
+  boardLoadingForget();
   gfx->fillScreen(RGB565_BLACK);
   gfx->setTextColor(0xFFFF);
   gfx->setTextSize(2);
@@ -370,9 +377,80 @@ static void renderE0c6(bool force) {
   havePrevious = true;
 }
 
+// ---- the screen timer of the monochrome games -----------------------------------------------------------------------------------------
+// The real Tama-Go, Friends and first-generation toys have an LCD that never goes off, and on this AMOLED a picture lit all day and night
+// is the biggest drain on the battery. Paramix's T7Emu (Paramix-Studio/t7/src/app/main.c) turns its screen off after a set time without a
+// key, and on with a key (which only wakes it) or when the bell icon comes on; this does the same. "Always on" keeps the toy's own way.
+constexpr uint32_t MONO_SCREEN_OFF_MS = 60000;
+static bool monoDark = false, monoPaintedDark = false;
+
+bool displayMonoScreenTick() {
+  static bool callBefore = false;
+  static uint32_t litSince = 0;
+  const uint32_t ms = millis();
+  bool call;  // the attention icon (the last one on both toys) is on
+  if (game.isTamago) {
+    uint8_t icons[TAMAGO_ICONS];
+    tamagoIcons(icons);
+    call = icons[TAMAGO_ICONS - 1] != 0;
+  } else {
+    uint8_t icons[E0C6_ICONS];
+    e0c6Icons(icons);
+    call = icons[E0C6_ICONS - 1] != 0;
+  }
+  const bool calling = call && !callBefore;
+  callBefore = call;
+  // Any sound wakes it too, and keeps it lit a minute: a call whose icon was already on (an earlier one not seen to) beeped with the screen
+  // left dark (the P2, 20 November).
+  static uint32_t tonesSeen = E->tone_ev_w;
+  const bool sound = E->tone_ev_w != tonesSeen;
+  tonesSeen = E->tone_ev_w;
+  const bool alwaysOn = gameSettings.screenMode == SCREEN_ALWAYS_ON;
+  if (!litSince)
+    litSince = ms ? ms : 1;
+  if (monoDark) {
+    const bool key = !buttonsIdle();
+    if (key || calling || sound || alwaysOn) {
+      monoDark = false;
+      litSince = ms ? ms : 1;
+      if (key) {  // the key only wakes the screen: the game does not see it
+        buttonsClear();
+        buttonsSwallowUntilReleased(KEY_A | KEY_B | KEY_C);
+      }
+      Serial.printf("[screen] on: %s\n", key ? "a key" : calling ? "the Tamagotchi calls" : sound ? "a sound" : "always on");
+    }
+  } else if (!alwaysOn) {
+    if (sound || calling)
+      litSince = ms ? ms : 1;
+    const uint32_t keyMs = buttonsLastActivityMs();
+    const uint32_t since = keyMs && (int32_t)(keyMs - litSince) > 0 ? keyMs : litSince;
+    if (ms - since > MONO_SCREEN_OFF_MS) {
+      monoDark = true;
+      Serial.println("[screen] no key for a minute: off until a key or a call");
+    }
+  }
+  E->stay_awake = !monoDark;  // what panelOn() looks at
+  E->lcd.sleep_out = true;
+  E->lcd.disp_on = !monoDark;
+  return monoDark;
+}
+
 void renderLcd(bool force) {
   if (webSession)  // the notice is up: the picture waits behind it
     return;
+  if (game.isTamago || game.isE0c6) {
+    if (!panelOn() && !captureDst) {  // the screen timer turned it off: black once, then nothing to draw
+      bezelUpdate(false);
+      if (!monoPaintedDark || force)
+        gfx->fillRect(LCD_X0, LCD_Y0, LCD_PX, LCD_PX, RGB565_BLACK);
+      monoPaintedDark = true;
+      return;
+    }
+    if (monoPaintedDark) {  // back on: the whole picture again
+      monoPaintedDark = false;
+      force = true;
+    }
+  }
   if (game.isTamago) {
     renderTamago(force);
     return;

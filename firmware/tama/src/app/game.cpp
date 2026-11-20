@@ -80,6 +80,26 @@ void gameSaveSetting(const char *name, uint8_t value) {
   prefs.putUChar(settingKey(name), value);
 }
 
+// The border ("bez") and its brightness ("bzl") are kept per game, or, with "bzall" set (Settings > Border for: All games), once for the
+// whole board under the bare names.
+bool gameBorderShared() {
+  return prefs.getUChar("bzall", 0) != 0;
+}
+
+void gameSaveBorder(const char *name, uint8_t value) {
+  if (gameBorderShared())
+    prefs.putUChar(name, value);
+  else
+    gameSaveSetting(name, value);
+}
+
+// Switching keeps what is on screen: the border shown now becomes the shared one, or this game's own.
+void gameSetBorderShared(bool shared) {
+  prefs.putUChar("bzall", shared ? 1 : 0);
+  gameSaveBorder("bez", bezelTheme);
+  gameSaveBorder("bzl", bezelLevel);
+}
+
 void gameApplyConfig() {
   const GameConfig &c = GAME_CONFIGS[game.configRow];
   E->hle = c.hle;
@@ -98,13 +118,14 @@ void gameApplyConfig() {
 
   gameSettings.screenMode = prefs.getUChar(settingKey("scr"), SCREEN_TIMER);
   E->stay_awake = gameSettings.screenMode == SCREEN_ALWAYS_ON;
-  bezelTheme = prefs.getUChar(settingKey("bez"), 0);
+  const bool borderShared = gameBorderShared();
+  bezelTheme = prefs.getUChar(borderShared ? "bez" : settingKey("bez"), 0);
   if (bezelTheme >= BEZEL_COUNT)
     bezelTheme = 0;
   bezelDirty = true;
   // "bzl": index into the five levels (20..100%). The older "bzd" counted from 60% (60, 80, 100): taken over as it was.
   const uint8_t oldLevel = prefs.getUChar(settingKey("bzd"), 1);  // (settingKey's text is overwritten by its next call)
-  bezelLevel = prefs.getUChar(settingKey("bzl"), oldLevel + 2);
+  bezelLevel = prefs.getUChar(borderShared ? "bzl" : settingKey("bzl"), oldLevel + 2);
   if (bezelLevel >= BEZEL_LEVEL_COUNT)
     bezelLevel = 3;
   gameSettings.brightness = prefs.getUChar(settingKey("brt"), 3);

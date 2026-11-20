@@ -10,6 +10,7 @@
 #include "dlc.h"
 #include "dlc_menu.h"
 #include "game.h"
+#include "power.h"
 #include "preview.h"
 #include "romcard.h"
 #include "e0c6.h"
@@ -373,19 +374,29 @@ static int scrollFor(int selected, int scroll) {
 
 // Returns true with `request` filled in when a game was picked; false when backed out. Draws on the menu's canvas: a ROM
 // full of downloads leaves too little PSRAM for a second one.
-// While the card is scanned: a bar, so a slow scan (the first after starting, or after new files) shows it is working. Only
-// once the scan has taken LOADING_AFTER_MS: a quick one goes straight to the list.
+// While the card is scanned (the game list, the figures, the downloads): a bar, so a slow scan shows it is working. Only once
+// the scan has taken LOADING_AFTER_MS: a quick one goes straight to its list.
 constexpr uint32_t LOADING_AFTER_MS = 150, LOADING_EVERY_MS = 50;  // each update redraws and pushes only the bar's band (~8 ms)
 constexpr int LOADING_BAR_X = 100, LOADING_BAR_Y = 262, LOADING_BAR_W = 280, LOADING_BAR_H = 14;
 constexpr int LOADING_BAND_TOP = 256, LOADING_BAND_BOTTOM = 314;  // the bar and the count under it
 static struct {
   uint16_t *canvas;
+  const char *title, *line, *one, *many;
   bool panelKept, shown;
   uint32_t startMs, drawnMs;
-  int expected;  // files the last scan passed: how far along this one is
+  int expected;  // what the last scan of the same thing passed: how far along this one is (0: not known)
 } loading;
 
-static void drawLoading(int filesSeen, int romsFound) {
+void menuLoadingBegin(uint16_t *canvas, const char *title, const char *line, const char *one, const char *many, int expected,
+                      bool panelShown) {
+  loading = {canvas, title, line, one, many, panelShown, false, millis(), 0, expected};
+}
+
+bool menuLoadingEnd() {
+  return loading.shown;
+}
+
+void menuLoadingStep(int seen, int found) {
   const uint32_t ms = millis();
   if (ms - loading.startMs < LOADING_AFTER_MS || (loading.shown && ms - loading.drawnMs < LOADING_EVERY_MS))
     return;
@@ -395,20 +406,22 @@ static void drawLoading(int filesSeen, int romsFound) {
   if (loading.shown)
     uiClipRows(LOADING_BAND_TOP, LOADING_BAND_BOTTOM);  // the title and the line above stay as they are
   drawPanel(canvas, full);
-  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, "Switch Tamagotchi", UI_WHITE);
-  uiTextCentered(UI_FONT_BODY, 240, 230, "Looking for games on the card", UI_WHITE);
+  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, loading.title, UI_WHITE);
+  uiTextCentered(UI_FONT_BODY, 240, 230, loading.line, UI_WHITE);
   uiFillRound(LOADING_BAR_X, LOADING_BAR_Y, LOADING_BAR_W, LOADING_BAR_H, LOADING_BAR_H / 2, uiRgb(46, 38, 84), 8);
   if (loading.expected > 0) {  // as far along as the last scan's count of files
-    const int w = LOADING_BAR_W * min(filesSeen, loading.expected) / loading.expected;
+    const int w = LOADING_BAR_W * min(seen, loading.expected) / loading.expected;
     if (w >= LOADING_BAR_H)
       uiFillRound(LOADING_BAR_X, LOADING_BAR_Y, w, LOADING_BAR_H, LOADING_BAR_H / 2, COLOUR_SELECTION, 8);
   } else {  // no count yet (the first scan): a block that slides along with the time
     const int w = LOADING_BAR_W / 4, x = LOADING_BAR_X + (int)((ms - loading.startMs) / 4) % (LOADING_BAR_W - w);
     uiFillRound(x, LOADING_BAR_Y, w, LOADING_BAR_H, LOADING_BAR_H / 2, COLOUR_SELECTION, 8);
   }
-  char found[32];
-  snprintf(found, sizeof found, romsFound == 1 ? "%d game found" : "%d games found", romsFound);
-  uiTextCentered(UI_FONT_SMALL, 240, 306, found, UI_DIM);
+  if (loading.one) {
+    char text[40];
+    snprintf(text, sizeof text, "%d %s found", found, found == 1 ? loading.one : loading.many);
+    uiTextCentered(UI_FONT_SMALL, 240, 306, text, UI_DIM);
+  }
   if (loading.shown) {
     uiClipRows(0, UI_H);
     uiPush(canvas, LOADING_BAND_TOP, LOADING_BAND_BOTTOM - LOADING_BAND_TOP);
@@ -426,18 +439,14 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request, bool panelKept
   Serial.println("[swap] menu open");
   const uint32_t openedMs = millis();
   static int filesLastScan = 0;
-  loading.canvas = canvas;
-  loading.panelKept = panelKept;
-  loading.shown = false;
-  loading.startMs = openedMs;
-  loading.expected = filesLastScan;
+  menuLoadingBegin(canvas, "Switch Tamagotchi", "Looking for games on the card", "game", "games", filesLastScan, panelKept);
   filesLastScan = 0;
   cardScan([](int filesSeen, int romsFound) {
     filesLastScan = filesSeen;
-    drawLoading(filesSeen, romsFound);
+    menuLoadingStep(filesSeen, romsFound);
   });
   const uint32_t scannedMs = millis();
-  if (loading.shown && !panelKept)
+  if (menuLoadingEnd() && !panelKept)
     panelKept = true;  // the loading screen put the panel up: the list goes on it
   buildEntries();
 
@@ -569,8 +578,14 @@ static bool runFigureList() {
   const bool ownCache = !panelCache;
   if (ownCache)
     panelCache = (uint16_t *)heap_caps_malloc(CACHE_BYTES, MALLOC_CAP_SPIRAM);
-  figureCount = tamagoListFigures(figures, FIGURE_LIST_MAX);
-  Serial.printf("[figure] menu open, %d figures on the card\n", figureCount);
+  static int filesLastScan = 0;
+  const uint32_t openedMs = millis();
+  menuLoadingBegin(canvas, "Load figure", "Looking for figures on the card", "figure", "figures", filesLastScan, false);
+  figureCount = tamagoListFigures(figures, FIGURE_LIST_MAX, [](int seen, int found) {
+    filesLastScan = seen;
+    menuLoadingStep(seen, found);
+  });
+  Serial.printf("[figure] menu open, %d figures on the card, %u ms\n", figureCount, (unsigned)(millis() - openedMs));
 
   int selected = 0;
   for (int i = 0; i <= figureCount; i++) {
@@ -647,16 +662,16 @@ enum SettingsRow {
   ROW_GAME,
   ROW_DOWNLOADS,  // P's (VDP pierces are among them), iD L, iD and 4U, from the card only
   ROW_FIGURE,     // Tama-Go only: the figure stage
-  ROW_TEST,       // Tama-Go and Friends: the toy's factory test mode
   ROW_SETTINGS,   // opens the settings page
   ROW_EMULATION,  // every game: its own page of emulation settings (today: Manually select time)
   ROW_POWER_OFF,
   // the settings page
-  ROW_SCREEN,  // not the Tama-Go or the first-generation handhelds: no screen sleep to set
+  ROW_SCREEN,  // the toy's own screen sleep; the Tama-Go and first-generation games get the board's one-minute timer
   ROW_BRIGHTNESS,
   ROW_VOLUME,  // for every game (one setting for the board, as in the Smart and Pix apps)
   ROW_BEZEL,
   ROW_BEZEL_LEVEL,
+  ROW_BEZEL_SHARED,  // the border and its brightness for this game only, or one for every game
   ROW_TIME,  // every game: the board's clock (the RTC), set here
   ROW_SETUP,
   ROW_BACK,
@@ -675,11 +690,7 @@ static void buildVisibleRows() {
   visibleCount = 0;
   const int first = onSettingsPage ? FIRST_SETTINGS_ROW : 0, end = onSettingsPage ? ROW_COUNT : FIRST_SETTINGS_ROW;
   for (int r = first; r < end; r++) {
-    if (r == ROW_SCREEN && (game.isTamago || game.isE0c6))
-      continue;
     if (r == ROW_FIGURE && !(game.isTamago && tamagoHasFigures()))
-      continue;
-    if (r == ROW_TEST && !game.isTamago)
       continue;
     if (r == ROW_DOWNLOADS && !downloadsAvailable)
       continue;
@@ -727,8 +738,8 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
   uiTextCentered(UI_FONT_SMALL, 240, 134, gameName(), UI_DIM);
 
   static const char *const LABELS[ROW_COUNT] = {
-      "Game selection", "Downloads", "Load figure", "Test mode", "Settings", "Emulation settings", "Power off",
-      "Screen", "Brightness", "Volume", "Border", "Border brightness", "Time", TOUCH_FEATURE ? "Screen & touch setup" : "Screen direction", "Back"};
+      "Game selection", "Downloads", "Load figure", "Settings", "Emulation settings", "Power off",
+      "Screen", "Brightness", "Volume", "Border", "Border brightness", "Border for", "Time", TOUCH_FEATURE ? "Screen & touch setup" : "Screen direction", "Back"};
   keepSelectionShown(selected);
   for (int i = scrollTop; i < scrollTop + shownRows(); i++) {
     const int row = visibleRows[i];
@@ -752,9 +763,6 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
       case ROW_GAME:
         snprintf(value, sizeof value, "%s", gameName());
         break;
-      case ROW_TEST:
-        snprintf(value, sizeof value, "%s", tamagoInTestMode() ? "On" : "Off");
-        break;
       case ROW_SCREEN:
         snprintf(value, sizeof value, "%s", gameSettings.screenMode == SCREEN_ALWAYS_ON ? "Always on" : "Timer");
         break;
@@ -769,6 +777,9 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
         break;
       case ROW_BEZEL_LEVEL:
         snprintf(value, sizeof value, "%d%%", BEZEL_LEVELS[bezelLevel]);
+        break;
+      case ROW_BEZEL_SHARED:
+        snprintf(value, sizeof value, "%s", gameBorderShared() ? "All games" : "This game");
         break;
       case ROW_TIME:
         boardTimeText(value, sizeof value);
@@ -800,11 +811,12 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
     case ROW_GAME:
       uiTextCentered(UI_FONT_SMALL, 240, 388, "Pick another Tamagotchi.", UI_DIM);
       break;
-    case ROW_TEST:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Factory test mode. Your game is saved.", UI_DIM);
-      break;
     case ROW_SCREEN:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, gameSettings.screenMode == SCREEN_ALWAYS_ON ? "Screen stays on." : "Screen turns off on its own.", UI_DIM);
+      uiTextCentered(UI_FONT_SMALL, 240, 388,
+                     gameSettings.screenMode == SCREEN_ALWAYS_ON ? "Screen stays on."
+                     : (game.isTamago || game.isE0c6)            ? "Off after a minute with no key."
+                                                                 : "Screen turns off on its own.",
+                     UI_DIM);
       break;
     case ROW_BRIGHTNESS:
       uiTextCentered(UI_FONT_SMALL, 240, 388, "Screen brightness.", UI_DIM);
@@ -817,6 +829,9 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
       break;
     case ROW_BEZEL_LEVEL:
       uiTextCentered(UI_FONT_SMALL, 240, 388, "Border brightness.", UI_DIM);
+      break;
+    case ROW_BEZEL_SHARED:
+      uiTextCentered(UI_FONT_SMALL, 240, 388, gameBorderShared() ? "Same border on every game." : "Each game keeps its own border.", UI_DIM);
       break;
     case ROW_TIME:
       uiTextCentered(UI_FONT_SMALL, 240, 388, "Set the clock.", UI_DIM);
@@ -864,15 +879,19 @@ static bool changeSetting(int row) {
     case ROW_BEZEL:
       bezelTheme = (uint8_t)((bezelTheme + 1) % BEZEL_COUNT);
       bezelDirty = true;
-      gameSaveSetting("bez", bezelTheme);
+      gameSaveBorder("bez", bezelTheme);
       Serial.printf("[settings] border: %s\n", BEZEL_NAMES[bezelTheme]);
       return true;
     case ROW_BEZEL_LEVEL:
       bezelLevel = (uint8_t)((bezelLevel + 1) % BEZEL_LEVEL_COUNT);
       bezelDirty = true;
-      gameSaveSetting("bzl", bezelLevel);
+      gameSaveBorder("bzl", bezelLevel);
       Serial.printf("[settings] border brightness: %d%%\n", BEZEL_LEVELS[bezelLevel]);
       return true;
+    case ROW_BEZEL_SHARED:
+      gameSetBorderShared(!gameBorderShared());
+      Serial.printf("[settings] border for: %s\n", gameBorderShared() ? "all games" : "this game");
+      return false;
     default:
       return false;
   }
@@ -1026,6 +1045,7 @@ bool menuRun(SwitchRequest *request) {
   const uint8_t screenModeBefore = gameSettings.screenMode;
   MenuKeys keys;
   menuKeysBegin(&keys);  // the opening key may still be held
+  powerWakePanel();  // opened over serial while the screen timer had the panel asleep
   drawSettings(canvas, selected, true);
   uiPush(canvas, 0, UI_H);
   while (!done) {
@@ -1055,12 +1075,6 @@ bool menuRun(SwitchRequest *request) {
           done = true;  // the game goes on with the figure on the stage
         menuKeysBegin(&keys);
         redrawAll = true;
-      } else if (row == ROW_TEST) {
-        if (tamagoInTestMode())
-          tamagoLeaveTestMode();
-        else
-          tamagoEnterTestMode();
-        done = true;  // close the menu: the test starts (or the game comes back) at once
       } else if (row == ROW_SETTINGS || row == ROW_BACK) {
         openPage(row == ROW_SETTINGS, &selected);
         newTitle = true;

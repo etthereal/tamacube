@@ -79,6 +79,39 @@ static void showText(const char *text, int x, int y) {
   gfx->print(text);
 }
 
+// What a switch goes to, for the loading screen: the title the card scan gave the file, else its file name.
+static void targetName(const SwitchRequest &request, char *out, size_t bytes) {
+  if (isOtherApp(request.kind)) {
+    strlcpy(out, otherAppName(request.kind), bytes);
+    return;
+  }
+  if (request.kind == SWITCH_RELOAD) {
+    strlcpy(out, gameName(), bytes);
+    return;
+  }
+  for (int i = 0; i < cardRomCount; i++) {
+    if (!strcmp(cardRoms[i].path, request.path)) {
+      strlcpy(out, ROM_PROFILES[cardRoms[i].profile].title, bytes);
+      return;
+    }
+  }
+  const char *slash = strrchr(request.path, '/');
+  strlcpy(out, slash ? slash + 1 : request.path, bytes);
+  char *dot = strrchr(out, '.');
+  if (dot)
+    *dot = 0;
+}
+
+// The loading screen from the moment a game is picked; its name is kept for the app that starts next ("ldname").
+static void showSwitching(const SwitchRequest &request) {
+  char name[32];
+  targetName(request, name, sizeof name);
+  prefs.putString("ldname", isOtherApp(request.kind) ? "" : name);  // the Smart and Pix apps name themselves
+  boardLoadingForget();
+  boardLoadingShow(gfx, name);
+  boardLoadingProgress(gfx, 5);
+}
+
 void lifecycleSwitch(const SwitchRequest &request) {
   const bool app = isOtherApp(request.kind);  // the Smart or the Pix: another program on the chip
   const bool reload = request.kind == SWITCH_RELOAD;
@@ -88,8 +121,9 @@ void lifecycleSwitch(const SwitchRequest &request) {
     prefs.putString("sdpath", request.path);
   // The other game starts with a reset-button press (see setup()); coming back from the Smart or Pix app the game just resumes.
   prefs.putBool("rst", !app);
-  gfx->fillScreen(RGB565_BLACK);
+  showSwitching(request);
   saveGame(!reload);  // a reload drops the snapshot: the game starts from its reset
+  boardLoadingProgress(gfx, 15);
   if (reload) {
     snapshotWipe();
     if (game.isTamago)
@@ -102,12 +136,15 @@ void lifecycleSwitch(const SwitchRequest &request) {
     const esp_partition_t *partition = otherApp(request.kind);
     if (!partition || esp_ota_set_boot_partition(partition) != ESP_OK) {
       Serial.printf("[swap] could not select the %s app\n", otherAppName(request.kind));
+      boardLoadingForget();
       showText(request.kind == SWITCH_PIX ? "Pix app not installed" : "Smart app not installed", 60, 220);
       delay(2500);
     }
   }
+  boardLoadingProgress(gfx, 20);
   boardAudioOff();  // the speaker amplifier off before the restart: no pop
   delay(100);
+  boardLoadingBeforeRestart();  // the loading screen stays on the panel through the restart
   ESP.restart();
   for (;;)
     delay(1000);
@@ -116,16 +153,20 @@ void lifecycleSwitch(const SwitchRequest &request) {
 void lifecycleBootPick(const SwitchRequest &request) {
   if (isOtherApp(request.kind)) {
     Serial.printf("[swap] back to the %s app\n", otherAppName(request.kind));
+    showSwitching(request);
     const esp_partition_t *app = otherApp(request.kind);
     if (app && esp_ota_set_boot_partition(app) == ESP_OK) {
       boardAudioOff();
       delay(100);
+      boardLoadingBeforeRestart();
       ESP.restart();
     }
     Serial.printf("[swap] could not select the %s app\n", otherAppName(request.kind));
+    boardLoadingForget();
     showText(request.kind == SWITCH_PIX ? "Pix app not installed" : "Smart app not installed", 60, 220);
     delay(2500);
   } else if (request.kind == SWITCH_ROM) {
+    showSwitching(request);
     prefs.putString("sdpath", request.path);
     prefs.putBool("rst", true);  // like any switch: the game starts with a reset-button press
   }

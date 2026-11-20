@@ -140,6 +140,14 @@ void setup() {
   displayAllocBand();  // the setup screens use the display's band buffer
   touchBegin();
   setupWizardRunIfNeeded();  // first boot: screen direction, then touch calibration
+  // A switch named the game: the loading screen again as soon as the panel is up (the restart blanked it), until the game runs. Once:
+  // a later power-on names none.
+  const String switchedTo = prefs.getString("ldname", "");
+  if (switchedTo.length()) {
+    prefs.putString("ldname", "");
+    boardLoadingShow(gfx, switchedTo.c_str());
+    boardLoadingProgress(gfx, 20);
+  }
 
   // The emulator state is large and must be one block: take it before anything else fragments memory.
   Serial.printf("[mem] boot: internal free %u, largest block %u\n",
@@ -149,7 +157,8 @@ void setup() {
   if (!E)
     fatalScreen("no memory for emulator");
   displayAllocBand();  // the display's band buffer needs internal DMA RAM
-  gfx->fillScreen(RGB565_BLACK);
+  if (!boardLoadingUp())  // (the loading screen stays up)
+    gfx->fillScreen(RGB565_BLACK);
 
   if (prefs.getBool("pickgame", false)) {  // "Game selection" in the Smart or Pix app: the list first, before any game is loaded
     prefs.putBool("pickgame", false);
@@ -159,10 +168,12 @@ void setup() {
     prefs.putBool("frompix", false);
     strlcpy(game.path, prefs.getString("sdpath", "").c_str(), sizeof game.path);  // the last game played resumes if picked
     SwitchRequest request;
+    boardLoadingForget();  // the list takes the panel
     if (!menuRunGameList(&request, fromSmart, fromPix))
       request.kind = fromPix ? SWITCH_PIX : SWITCH_SMART;  // C goes back to where the list was opened from, like every other menu
-    lifecycleBootPick(request);
-    gfx->fillScreen(RGB565_BLACK);
+    lifecycleBootPick(request);  // a game from the card: it puts up the loading screen
+    if (!boardLoadingUp())
+      gfx->fillScreen(RGB565_BLACK);
   }
   const int profile = loadRom();
   gameSetProfile(profile);
@@ -188,9 +199,12 @@ void setup() {
 
   emulationBegin();
   consoleBootMark("end-setup");
-  emuReanchorClock();
+  boardLoadingForget();  // the game takes the panel
   gfx->fillScreen(RGB565_BLACK);
   renderLcd(true);
+  // The game's clock starts now, after the panel work: started before it, the game began a few hundred ms behind, ran ahead to catch
+  // up, and the sound sped up to follow (the P's start-up tune played fast, 20 November).
+  emuReanchorClock();
 }
 
 void loop() {

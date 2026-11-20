@@ -443,6 +443,83 @@ void powerIdleStep(bool toyAsleep, bool rest) {
   lightSleepTotalUs += esp_timer_get_time() - before;
 }
 
+// ---- idle step for the monochrome games (Tama-Go, Friends, first generation) ---------------------------------------------------------
+// Their loops rested with delay(1) at 240 MHz all the time. With the screen off (the screen timer, displayMonoScreenTick) the panel goes
+// to sleep, the CPU drops to 80 MHz once a second of it was mostly idle (back to 240 MHz above half busy, at once on a key, a sound, the
+// screen coming on or a pass that fell behind), and on battery the board light-sleeps in 50 ms slices with the speaker amplifier off. The loops make up up to 100 ms
+// of toy time per pass, so nothing is lost. With the screen on nothing changes: 240 MHz and delay(1), as before.
+void powerMonoStep(bool dark, bool caughtUp) {
+  static uint32_t bootMs = millis(), batteryCheckedAt = 0, darkSince = 0, behindAt = 0;
+  static bool slow = false, onBattery = false;
+  static uint64_t windowStart = 0, windowIdleUs = 0;
+  const uint32_t ms = millis();
+  const uint64_t nowUs = esp_timer_get_time();
+  if (ms - batteryCheckedAt > BATTERY_CHECK_MS) {
+    batteryCheckedAt = ms;
+    const uint8_t status = pmuRead(0x00);
+    onBattery = (status & 0x08) && !(status & 0x20);
+    updateDimming(onBattery, ms);
+  }
+  if (amplifierOff && audioBusy()) {
+    setAmplifier(true);
+    amplifierOff = false;
+  }
+  const uint32_t lastKeyMs = buttonsLastActivityMs();
+  const bool keyRecent = lastKeyMs && ms - lastKeyMs < KEY_KEEPS_FAST_MS;
+  // Behind: full speed at once, and for a few seconds, so no toy time is lost. The Tama-Go stays at 240 MHz this way: awake, its core
+  // only just keeps up there (1.04x real) and at 80 MHz it ran at 0.6x and lost time (20 November). Light sleep is still allowed.
+  if (!caughtUp)
+    behindAt = ms ? ms : 1;
+  const bool behindRecent = behindAt && ms - behindAt < KEY_KEEPS_FAST_MS;
+  const bool quiet = dark && !keyRecent && !audioBusy() && !linkRadioUp() && !displayWebSession() && ms - bootMs > NO_SLEEP_AFTER_BOOT_MS;
+  if (!quiet)
+    darkSince = 0;
+  else if (!darkSince)
+    darkSince = ms ? ms : 1;
+  const bool settled = darkSince && ms - darkSince > LOW_LOAD_BEFORE_SLEEP_MS;
+  if (!windowStart || (slow && (!settled || behindRecent))) {
+    if (slow) {
+      setCpuFrequencyMhz(FAST_CPU_MHZ);
+      slow = false;
+    }
+    windowStart = nowUs;
+    windowIdleUs = 0;
+  }
+  if (nowUs - windowStart >= WINDOW_US) {  // once a second: the busy share decides the clock
+    const double busy = 1.0 - (double)windowIdleUs / (double)(nowUs - windowStart);
+    if (!slow && settled && !behindRecent && busy < GO_SLOW_BELOW_LOAD) {
+      setCpuFrequencyMhz(SLOW_CPU_MHZ);
+      slow = true;
+    } else if (slow && busy > GO_FAST_ABOVE_LOAD) {
+      setCpuFrequencyMhz(FAST_CPU_MHZ);
+      slow = false;
+    }
+    windowStart = nowUs;
+    windowIdleUs = 0;
+  }
+  const bool canSleep = settled && caughtUp && onBattery && buttonsIdle() && !buttonsInjecting() && ms - consoleLastInputMs() > NO_SLEEP_AFTER_SERIAL_MS &&
+                        digitalRead(PIN_BTN_A) && digitalRead(PIN_BTN_C);
+  setSleepHardware(canSleep, dark && !displayWebSession());
+  const uint64_t before = esp_timer_get_time();
+  if (canSleep) {
+    esp_sleep_enable_timer_wakeup(LIGHT_SLEEP_US);
+    gpio_wakeup_enable((gpio_num_t)PIN_BTN_A, GPIO_INTR_LOW_LEVEL);
+    gpio_wakeup_enable((gpio_num_t)PIN_BTN_C, GPIO_INTR_LOW_LEVEL);
+    esp_sleep_enable_gpio_wakeup();
+    esp_light_sleep_start();
+    gpio_wakeup_disable((gpio_num_t)PIN_BTN_A);  // see powerSaveTick: a level interrupt left armed reboots the board on a held key
+    gpio_wakeup_disable((gpio_num_t)PIN_BTN_C);
+    boardKeysNoInterrupt();
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+    lightSleepTotalUs += esp_timer_get_time() - before;
+  } else {
+    // Dark and quiet: 5 ms at a time. With delay(1) the passes' own bookkeeping made the board look 42 % busy with the core at 5 %
+    // (a classic game, 20 November), so the clock never went down.
+    delay(settled ? 5 : 1);
+  }
+  windowIdleUs += esp_timer_get_time() - before;
+}
+
 // ---- automatic power test (serial =1) -------------------------------------------------------------------------------------------
 // Armed over USB, it waits for the board to be unplugged, then on battery goes through each game: IDLE (no key; the toy's screen goes off
 // by itself) then PLAY (a key every 3 s, so the screen stays on and the game keeps drawing). Switching games restarts the board, so the

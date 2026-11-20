@@ -580,10 +580,13 @@ struct ScanTarget {
   BoardGame *out;
   int *count;
   int max;
+  void (*progress)(int filesSeen, int gamesFound);
+  int seen;
 };
 
 static bool listRomFile(File &f, void *context) {
   ScanTarget &t = *(ScanTarget *)context;
+  t.seen++;
   const char *name = f.name();
   const size_t length = strlen(name);
   if (length > 4 && !strcasecmp(name + length - 4, ".bin") && strlen(f.path()) < sizeof t.out[0].path) {
@@ -608,6 +611,8 @@ static bool listRomFile(File &f, void *context) {
     if (title)  // files that are not a ROM the Tamagotchi app knows are not listed
       add(t.out, t.count, f.path(), title, (const uint8_t *)&vectorAtStart, build);
   }
+  if (t.progress)
+    t.progress(t.seen, *t.count);
   return *t.count < t.max;
 }
 
@@ -627,7 +632,7 @@ static const esp_partition_t *appPartition(BoardApp app) {
   return p;
 }
 
-int boardGamesList(BoardGame *out, int max) {
+int boardGamesList(BoardGame *out, int max, void (*progress)(int filesSeen, int gamesFound)) {
   int count = 0;
   const int romsMax = min(max, ROMS_MAX);
   const esp_partition_t *rom = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ROM_SUBTYPE, "rom");
@@ -639,7 +644,7 @@ int boardGamesList(BoardGame *out, int max) {
     if (title)
       add(out, &count, FLASH_ROM_PATH, title, (const uint8_t *)&vectorAtStart, 0);
   }
-  ScanTarget target = {out, &count, romsMax};
+  ScanTarget target = {out, &count, romsMax, progress, 0};
   if (count < romsMax)
     boardScanCard(listRomFile, &target, ".bin");
   boardGamesAddApps(out, &count, max, boardPixFiles());

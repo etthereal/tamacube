@@ -361,7 +361,50 @@ static uint16_t *previewImage = nullptr;  // the selected game's picture (TamaBo
 static int previewShown = -2;              // the game whose picture it holds (-2: none read yet)
 static bool previewOk = false;
 
-static void listGames() {
+// While the card is scanned for the list: the bar of the Tamagotchi app's menus (its menus.cpp, menuLoadingStep), so a slow scan
+// shows it is working. Only once the scan has taken LOADING_AFTER_MS: a quick one goes straight to the list.
+constexpr uint32_t LOADING_AFTER_MS = 150, LOADING_EVERY_MS = 50;  // each update redraws and pushes only the bar's band
+constexpr int LOADING_BAR_X = 100, LOADING_BAR_Y = 262, LOADING_BAR_W = 280, LOADING_BAR_H = 14;
+constexpr int LOADING_BAND_TOP = 256, LOADING_BAND_BOTTOM = 314;  // the bar and the count under it
+static struct {
+  uint16_t *canvas;
+  bool shown;
+  uint32_t startMs, drawnMs;
+  int expected, seen;  // expected: the files the last scan looked at (how far along this one is; 0: not known)
+} loading;
+
+static void loadingStep(int seen, int found) {
+  loading.seen = seen;
+  const uint32_t ms = millis();
+  if (ms - loading.startMs < LOADING_AFTER_MS || (loading.shown && ms - loading.drawnMs < LOADING_EVERY_MS))
+    return;
+  uint16_t *canvas = loading.canvas;
+  uiSetTarget(canvas);
+  setBand(loading.shown ? LOADING_BAND_TOP : 0, loading.shown ? LOADING_BAND_BOTTOM : UI_H);  // the title and the line stay
+  restorePanel(canvas, "Switch Tamagotchi");
+  uiTextCentered(UI_FONT_BODY, 240, 230, "Looking for games on the card", UI_WHITE);
+  uiFillRound(LOADING_BAR_X, LOADING_BAR_Y, LOADING_BAR_W, LOADING_BAR_H, LOADING_BAR_H / 2, uiRgb(46, 38, 84), 8);
+  if (loading.expected > 0) {
+    const int w = LOADING_BAR_W * min(seen, loading.expected) / loading.expected;
+    if (w >= LOADING_BAR_H)
+      uiFillRound(LOADING_BAR_X, LOADING_BAR_Y, w, LOADING_BAR_H, LOADING_BAR_H / 2, COLOUR_SELECTION, 8);
+  } else {  // the first scan: a block that slides along with the time
+    const int w = LOADING_BAR_W / 4, x = LOADING_BAR_X + (int)((ms - loading.startMs) / 4) % (LOADING_BAR_W - w);
+    uiFillRound(x, LOADING_BAR_Y, w, LOADING_BAR_H, LOADING_BAR_H / 2, COLOUR_SELECTION, 8);
+  }
+  char text[32];
+  snprintf(text, sizeof text, "%d %s found", found, found == 1 ? "game" : "games");
+  uiTextCentered(UI_FONT_SMALL, 240, 306, text, UI_DIM);
+  if (loading.shown)
+    uiPush(canvas, LOADING_BAND_TOP, LOADING_BAND_BOTTOM - LOADING_BAND_TOP);
+  else
+    pushWithTitle(canvas);
+  setBand(0, UI_H);
+  loading.shown = true;
+  loading.drawnMs = ms;
+}
+
+static void listGames(void (*progress)(int filesSeen, int gamesFound) = nullptr) {
   listedCount = 0;
   if (!list)
     list = (GameList *)heap_caps_malloc(sizeof(GameList), MALLOC_CAP_SPIRAM);
@@ -370,7 +413,7 @@ static void listGames() {
   const bool card = romCacheOnCard();  // the card is mounted only while the game runs from it; without it, the games on the chip
   if (card)
     romCacheLock();
-  listedCount = boardGamesList(list->games, BOARD_GAMES_MAX);
+  listedCount = boardGamesList(list->games, BOARD_GAMES_MAX, progress);
   if (card)
     romCacheUnlock();
   for (int i = 0; i < listedCount; i++)
@@ -527,8 +570,11 @@ static void startGame(const BoardGame &g) {
 // The list, on the menu's canvas. True: the Smart itself was chosen, the menu closes and the game goes on. False: back to the menu.
 // Choosing any other game does not return.
 static bool runGameList(uint16_t *canvas) {
-  listGames();
-  Serial.printf("[smart] game list: %d games\n", listedCount);
+  static int filesLastScan = 0;
+  loading = {canvas, false, millis(), 0, filesLastScan, 0};
+  listGames(loadingStep);
+  filesLastScan = loading.seen;
+  Serial.printf("[smart] game list: %d games in %lu ms\n", listedCount, (unsigned long)(millis() - loading.startMs));
   int selected = list ? openView(BOARD_GROUP_NONE) : 0;
   int scroll = scrollFor(selected, 0);
   uiSetTarget(canvas);

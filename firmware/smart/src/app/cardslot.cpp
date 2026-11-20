@@ -1,6 +1,8 @@
 #include "cardslot.h"
 
 #include <SD.h>
+#include <TamaBoard.h>
+#include <dirent.h>
 #include <esp_heap_caps.h>
 #include <new>
 
@@ -142,21 +144,23 @@ int cardSlotScan(char (*names)[CARD_SLOT_NAME_BYTES], int max) {
   if (!romCacheOnCard())
     return 0;
   romCacheLock();
-  File folder = SD.open(CARD_SLOT_FOLDER);
-  if (folder && folder.isDirectory()) {
-    for (File f = folder.openNextFile(); f && count < max; f = folder.openNextFile()) {
-      const char *fileName = f.name();
+  // Names only (readdir): SD's openNextFile opens every card file it lists, which made the list slow to open (20 November).
+  char full[40];
+  snprintf(full, sizeof full, "%s%s", BOARD_SD_MOUNT, CARD_SLOT_FOLDER);
+  DIR *folder = opendir(full);
+  if (folder) {
+    for (const struct dirent *e = readdir(folder); e && count < max; e = readdir(folder)) {
+      const char *fileName = e->d_name;
       const size_t length = strlen(fileName);
-      if (!f.isDirectory() && length > 4 && length - 4 < (size_t)CARD_SLOT_NAME_BYTES && !strcasecmp(fileName + length - 4, ".bin")) {
+      if (e->d_type != DT_DIR && fileName[0] != '.' && length > 4 && length - 4 < (size_t)CARD_SLOT_NAME_BYTES &&
+          !strcasecmp(fileName + length - 4, ".bin")) {
         memcpy(names[count], fileName, length - 4);
         names[count][length - 4] = 0;
         count++;
       }
-      f.close();
     }
+    closedir(folder);
   }
-  if (folder)
-    folder.close();
   romCacheUnlock();
   qsort(names, count, CARD_SLOT_NAME_BYTES, compareNames);
   return count;

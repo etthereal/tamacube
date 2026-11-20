@@ -1,6 +1,9 @@
 #include "tamago.h"
 
 #include <SD.h>
+#include <board_games.h>
+#include <board_loading.h>
+#include <dirent.h>
 #include <esp_heap_caps.h>
 #include <math.h>
 
@@ -11,6 +14,7 @@
 #include "buttons.h"
 #include "core_exports.h"
 #include "display.h"
+#include "power.h"
 #include "game.h"
 #include "layout.h"
 #include "menus.h"
@@ -645,7 +649,7 @@ bool tamagoRomLoad(File &f, size_t size) {
     if (!got)
       return false;
     done += got;
-    gfx->fillRect(30, 270, (int)(done * 360 / size), 12, 0xFFFF);  // progress bar
+    boardLoadingProgress(gfx, 20 + (int)(done * 75 / size));  // the loading screen's bar (romcard.cpp put it up): 20 to 95 %
   }
   return true;
 }
@@ -795,44 +799,57 @@ static void figureDisplayName(const char *file, char *out, size_t size) {
   }
 }
 
-static int figureCount;
+static int figureCount, figureFilesSeen;
 static FigureEntry *figureOut;
 static int figureMax;
+static void (*figureProgress)(int seen, int found);
 
+// The folder is read by name (readdir) and only .bin files are opened: SD's openNextFile opens every file it lists, and the card's
+// top folder alone holds dozens of games and saves.
 static void scanFigureDir(const char *dir, int depth) {
-  File d = SD.open(dir);
+  char full[FIGURE_PATH_MAX + 8];
+  snprintf(full, sizeof full, "%s%s", BOARD_SD_MOUNT, strcmp(dir, "/") ? dir : "");
+  DIR *d = opendir(full);
   if (!d)
     return;
-  if (!d.isDirectory()) {
-    d.close();
-    return;
-  }
-  for (File f = d.openNextFile(); f && figureCount < figureMax; f = d.openNextFile()) {
-    const char *name = f.name();
+  char path[FIGURE_PATH_MAX + 64];
+  for (const struct dirent *e = readdir(d); e && figureCount < figureMax; e = readdir(d)) {
+    const char *name = e->d_name;
     const size_t length = strlen(name);
-    if (f.isDirectory()) {
-      if (depth > 0 && name[0] != '.' && strlen(f.path()) + 1 < FIGURE_PATH_MAX - 12)
-        scanFigureDir(f.path(), depth - 1);
-    } else if (name[0] != '.' && length > 4 && !strcasecmp(name + length - 4, ".bin") &&
-               strlen(f.path()) < (size_t)FIGURE_PATH_MAX && f.size() != ROM_BYTES_TAMAGO && f.size() != ROM_BYTES_FRIENDS && looksLikeFigure(f)) {
-      FigureEntry &e = figureOut[figureCount++];
-      figureDisplayName(f.path(), e.name, sizeof e.name);
-      strlcpy(e.path, f.path(), sizeof e.path);
+    if (name[0] == '.')
+      continue;
+    snprintf(path, sizeof path, "%s/%s", strcmp(dir, "/") ? dir : "", name);
+    if (figureProgress)
+      figureProgress(++figureFilesSeen, figureCount);
+    if (e->d_type == DT_DIR) {
+      if (depth > 0 && strlen(path) + 1 < FIGURE_PATH_MAX - 12)
+        scanFigureDir(path, depth - 1);
+      continue;
+    }
+    if (length <= 4 || strcasecmp(name + length - 4, ".bin") || strlen(path) >= (size_t)FIGURE_PATH_MAX)
+      continue;
+    File f = SD.open(path, FILE_READ);
+    if (f && f.size() != ROM_BYTES_TAMAGO && f.size() != ROM_BYTES_FRIENDS && looksLikeFigure(f)) {
+      FigureEntry &entry = figureOut[figureCount++];
+      figureDisplayName(path, entry.name, sizeof entry.name);
+      strlcpy(entry.path, path, sizeof entry.path);
       const uint32_t kb = (uint32_t)(f.size() / 1024);
       if (kb >= 1024)
-        snprintf(e.tag, sizeof e.tag, "%u MB", (unsigned)((kb + 512) / 1024));
+        snprintf(entry.tag, sizeof entry.tag, "%u MB", (unsigned)((kb + 512) / 1024));
       else
-        snprintf(e.tag, sizeof e.tag, "%u KB", (unsigned)kb);
+        snprintf(entry.tag, sizeof entry.tag, "%u KB", (unsigned)kb);
     }
-    f.close();
+    if (f)
+      f.close();
   }
-  d.close();
+  closedir(d);
 }
 
-int tamagoListFigures(FigureEntry *out, int max) {
-  figureCount = 0;
+int tamagoListFigures(FigureEntry *out, int max, void (*progress)(int seen, int found)) {
+  figureCount = figureFilesSeen = 0;
   figureOut = out;
   figureMax = max;
+  figureProgress = progress;
   scanFigureDir("/figures", 2);
   scanFigureDir("/roms/figures", 2);
   scanFigureDir("/roms", 0);
@@ -1169,6 +1186,7 @@ void tamagoLoop() {
   lastUs = now;
 
   const uint32_t ms = millis();
+  const bool dark = displayMonoScreenTick();  // before the keys: a key that wakes the screen is not the game's
   const uint8_t tapped = buttonsForGame();
   uint8_t held = 0;
   for (int i = 0; i < 3; i++) {
@@ -1184,6 +1202,7 @@ void tamagoLoop() {
   tg_set_keys(core, held);
   const uint64_t cyclesBefore = core->cycles, instrBefore = core->instr, runStartUs = esp_timer_get_time();
   tg_run(core, (uint32_t)(due * (TG_CLOCK_HZ / 1000000u)));
+  const bool keptUp = esp_timer_get_time() - runStartUs <= due;  // the core ran at least as fast as real time
   linkPump();
   E->emu_secs = wallSeconds();  // the audio task follows this clock
   speedStats(runStartUs, core->cycles - cyclesBefore, core->instr - instrBefore);
@@ -1213,5 +1232,5 @@ void tamagoLoop() {
     lastSaveMs = ms;
     tamagoSave();
   }
-  delay(1);  // let the other tasks (and the CPU) rest: while the toy sleeps there is almost nothing to do
+  powerMonoStep(dark, keptUp);  // rests (delay(1)); with the screen dark, a slower clock and on battery light sleep
 }
