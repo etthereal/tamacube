@@ -249,8 +249,11 @@ void setup() {
 // Smart's game does not see the keys while it is open.
 static void checkMenuHold() {
   static uint32_t heldSince = 0;
+  static bool waitRelease = false;  // the menu closed while C was held (hold C closes it at 2 s): holding on must not reopen it
   const RawKeys keys = inputKeys();
-  if (screenMenuOpen() || !keys.c || keys.a || keys.b) {
+  if (waitRelease && !keys.c)
+    waitRelease = false;
+  if (waitRelease || screenMenuOpen() || !keys.c || keys.a || keys.b) {
     heldSince = 0;
     return;
   }
@@ -259,6 +262,7 @@ static void checkMenuHold() {
   else if (millis() - heldSince > INPUT_MENU_HOLD_MS) {
     heldSince = 0;
     menuRun();
+    waitRelease = true;
   }
 }
 

@@ -1,6 +1,7 @@
 #include "board_games.h"
 
 #include <SD.h>
+#include <dirent.h>
 #include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
@@ -313,40 +314,57 @@ static uint32_t pathHash(const char *path) {
   return h;
 }
 
-static void notePreview(File &f) {
-  const char *name = f.name();
-  const size_t length = strlen(name);
-  if (length <= 4 || strcasecmp(name + length - 4, ".prv"))
+static void notePreview(const char *path) {
+  const size_t length = strlen(path);
+  if (length <= 4 || strcasecmp(path + length - 4, ".prv"))
     return;
   if (knownPreviewCount < KNOWN_PREVIEWS_MAX)
-    knownPreviews[knownPreviewCount++] = pathHash(f.path());
+    knownPreviews[knownPreviewCount++] = pathHash(path);
   else
     knownPreviewsComplete = false;
 }
 
-// One folder's files, noting the folders in it when `noteInner`. False: `onFile` asked to stop.
-static bool scanFolder(const char *dir, uint8_t folder, bool noteInner, bool (*onFile)(File &f, void *context), void *context) {
-  File d = SD.open(dir);
+static bool endsWith(const char *name, const char *ending) {
+  const size_t n = strlen(name), e = strlen(ending);
+  return n > e && !strcasecmp(name + n - e, ending);
+}
+
+// One folder's files, noting the folders in it when `noteInner`. False: `onFile` asked to stop. The folder is read by name
+// (readdir): the SD library's openNextFile opens every file it lists, about 24 ms each, and the game list took seconds to open
+// (111 files on the owner's card, 20 November). Only the files `onFile` is for are opened: those ending in `onlyEnding`, or all.
+static bool scanFolder(const char *dir, uint8_t folder, bool noteInner, bool (*onFile)(File &f, void *context), void *context,
+                       const char *onlyEnding) {
+  char full[112];
+  snprintf(full, sizeof full, "%s%s", BOARD_SD_MOUNT, strcmp(dir, "/") ? dir : "");
+  DIR *d = opendir(full);
   if (!d)
     return true;
-  bool going = d.isDirectory();
-  for (File f = going ? d.openNextFile() : File(); f && going; f = d.openNextFile()) {
-    const char *name = f.name();
-    if (name[0] != '.') {  // hidden files, and a Mac's "._" shadows of the real ones
-      if (!f.isDirectory()) {
-        notePreview(f);
-        going = onFile(f, context);
-      }
-      else if (noteInner && strcasecmp(name, "System Volume Information"))
+  bool going = true;
+  char path[112];
+  for (const struct dirent *e = readdir(d); e && going; e = readdir(d)) {
+    const char *name = e->d_name;
+    if (name[0] == '.')  // hidden files, and a Mac's "._" shadows of the real ones
+      continue;
+    if (e->d_type == DT_DIR) {
+      if (noteInner && strcasecmp(name, "System Volume Information"))
         noteFolder(folder, name, strlen(name));
+      continue;
     }
-    f.close();
+    snprintf(path, sizeof path, "%s/%s", strcmp(dir, "/") ? dir : "", name);
+    notePreview(path);
+    if (onlyEnding && !endsWith(name, onlyEnding))
+      continue;
+    File f = SD.open(path);
+    if (f) {
+      going = onFile(f, context);
+      f.close();
+    }
   }
-  d.close();
+  closedir(d);
   return going;
 }
 
-void boardScanCard(bool (*onFile)(File &f, void *context), void *context) {
+void boardScanCard(bool (*onFile)(File &f, void *context), void *context, const char *onlyEnding) {
   if (!folders)
     folders = (BoardFolder *)heap_caps_malloc(BOARD_FOLDERS_MAX * sizeof *folders, MALLOC_CAP_SPIRAM);
   if (!folders)  // a board without PSRAM
@@ -354,12 +372,12 @@ void boardScanCard(bool (*onFile)(File &f, void *context), void *context) {
   folderCount = 0;
   knownPreviewCount = 0;
   knownPreviewsComplete = false;
-  if (!scanFolder("/", 0, false, onFile, context) || !scanFolder("/roms", 0, true, onFile, context))
+  if (!scanFolder("/", 0, false, onFile, context, onlyEnding) || !scanFolder("/roms", 0, true, onFile, context, onlyEnding))
     return;
   char path[96];
   for (int i = 1; i <= folderCount; i++) {  // folderCount grows as the folders inside are noted: one level after another
     folderPath(i, path, sizeof path);
-    if (!scanFolder(path, (uint8_t)i, folderDepth(i) < BOARD_FOLDER_DEPTH, onFile, context))
+    if (!scanFolder(path, (uint8_t)i, folderDepth(i) < BOARD_FOLDER_DEPTH, onFile, context, onlyEnding))
       return;
   }
   knownPreviewsComplete = knownPreviewCount < KNOWN_PREVIEWS_MAX;
@@ -623,7 +641,7 @@ int boardGamesList(BoardGame *out, int max) {
   }
   ScanTarget target = {out, &count, romsMax};
   if (count < romsMax)
-    boardScanCard(listRomFile, &target);
+    boardScanCard(listRomFile, &target, ".bin");
   boardGamesAddApps(out, &count, max, boardPixFiles());
   boardGamesSort(out, count);
   return count;

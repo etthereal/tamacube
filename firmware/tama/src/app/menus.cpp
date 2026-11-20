@@ -373,10 +373,72 @@ static int scrollFor(int selected, int scroll) {
 
 // Returns true with `request` filled in when a game was picked; false when backed out. Draws on the menu's canvas: a ROM
 // full of downloads leaves too little PSRAM for a second one.
+// While the card is scanned: a bar, so a slow scan (the first after starting, or after new files) shows it is working. Only
+// once the scan has taken LOADING_AFTER_MS: a quick one goes straight to the list.
+constexpr uint32_t LOADING_AFTER_MS = 150, LOADING_EVERY_MS = 200;  // each update redraws and pushes only the bar's band
+constexpr int LOADING_BAR_X = 100, LOADING_BAR_Y = 262, LOADING_BAR_W = 280, LOADING_BAR_H = 14;
+constexpr int LOADING_BAND_TOP = 256, LOADING_BAND_BOTTOM = 314;  // the bar and the count under it
+static struct {
+  uint16_t *canvas;
+  bool panelKept, shown;
+  uint32_t startMs, drawnMs;
+  int expected;  // files the last scan passed: how far along this one is
+} loading;
+
+static void drawLoading(int filesSeen, int romsFound) {
+  const uint32_t ms = millis();
+  if (ms - loading.startMs < LOADING_AFTER_MS || (loading.shown && ms - loading.drawnMs < LOADING_EVERY_MS))
+    return;
+  uint16_t *canvas = loading.canvas;
+  const bool full = !loading.shown && !loading.panelKept;  // opened on its own: the panel is not on the screen yet
+  uiSetTarget(canvas);
+  if (loading.shown)
+    uiClipRows(LOADING_BAND_TOP, LOADING_BAND_BOTTOM);  // the title and the line above stay as they are
+  drawPanel(canvas, full);
+  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, "Switch Tamagotchi", UI_WHITE);
+  uiTextCentered(UI_FONT_BODY, 240, 230, "Looking for games on the card", UI_WHITE);
+  uiFillRound(LOADING_BAR_X, LOADING_BAR_Y, LOADING_BAR_W, LOADING_BAR_H, LOADING_BAR_H / 2, uiRgb(46, 38, 84), 8);
+  if (loading.expected > 0) {  // as far along as the last scan's count of files
+    const int w = LOADING_BAR_W * min(filesSeen, loading.expected) / loading.expected;
+    if (w >= LOADING_BAR_H)
+      uiFillRound(LOADING_BAR_X, LOADING_BAR_Y, w, LOADING_BAR_H, LOADING_BAR_H / 2, COLOUR_SELECTION, 8);
+  } else {  // no count yet (the first scan): a block that moves along with every file
+    const int w = LOADING_BAR_W / 4, x = LOADING_BAR_X + (filesSeen * 14) % (LOADING_BAR_W - w);
+    uiFillRound(x, LOADING_BAR_Y, w, LOADING_BAR_H, LOADING_BAR_H / 2, COLOUR_SELECTION, 8);
+  }
+  char found[32];
+  snprintf(found, sizeof found, romsFound == 1 ? "%d game found" : "%d games found", romsFound);
+  uiTextCentered(UI_FONT_SMALL, 240, 306, found, UI_DIM);
+  if (loading.shown) {
+    uiClipRows(0, UI_H);
+    uiPush(canvas, LOADING_BAND_TOP, LOADING_BAND_BOTTOM - LOADING_BAND_TOP);
+  } else if (full) {
+    uiPush(canvas, 0, UI_H);
+  } else {
+    pushWithTitle(canvas);
+  }
+  loading.shown = true;
+  loading.drawnMs = ms;
+}
+
 static bool runGameList(uint16_t *canvas, SwitchRequest *request, bool panelKept) {
   audioSilence();
   Serial.println("[swap] menu open");
-  cardScan();
+  const uint32_t openedMs = millis();
+  static int filesLastScan = 0;
+  loading.canvas = canvas;
+  loading.panelKept = panelKept;
+  loading.shown = false;
+  loading.startMs = openedMs;
+  loading.expected = filesLastScan;
+  filesLastScan = 0;
+  cardScan([](int filesSeen, int romsFound) {
+    filesLastScan = filesSeen;
+    drawLoading(filesSeen, romsFound);
+  });
+  const uint32_t scannedMs = millis();
+  if (loading.shown && !panelKept)
+    panelKept = true;  // the loading screen put the panel up: the list goes on it
   buildEntries();
 
   bool picked = false;
@@ -398,6 +460,8 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request, bool panelKept
       drawGameList(canvas, selected, scroll, nullptr, true);
       uiPush(canvas, 0, UI_H);
     }
+    Serial.printf("[swap] list shown in %u ms (card scan %u ms, %d games)\n", (unsigned)(millis() - openedMs),
+                  (unsigned)(scannedMs - openedMs), entryCount);
     bool done = false;
     while (!done) {
       serviceSerial(canvas);

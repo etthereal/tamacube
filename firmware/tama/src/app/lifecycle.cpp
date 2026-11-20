@@ -132,9 +132,8 @@ void lifecycleBootPick(const SwitchRequest &request) {
 }
 
 void lifecycleResume() {
-  while (buttonsNow() & KEY_C)
-    delay(10);  // wait for C to be let go, or holding it would reopen the menu
   buttonsClear();
+  buttonsSwallowUntilReleased(KEY_C);  // the game comes back at once; C still held from closing the menu counts again once let go
   gfx->fillScreen(RGB565_BLACK);
   bezelDirty = true;
   emuReanchorClock();

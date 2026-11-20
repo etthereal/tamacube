@@ -655,9 +655,7 @@ void menuRun() {
     }
     delay(15);
   }
-  while (inputKeys().c)
-    delay(10);
-  uiCanvasFree(canvas);
+  uiCanvasFree(canvas);  // closes at once, C perhaps still held: checkMenuHold waits for it to be let go before it can reopen
   free(panelCache);
   panelCache = nullptr;
   gfx->fillScreen(RGB565_BLACK);

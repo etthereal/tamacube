@@ -709,9 +709,7 @@ void menuRun() {
     }
     delay(15);
   }
-  while (inputKeys().c)
-    delay(10);
-  uiCanvasFree(canvas);
+  uiCanvasFree(canvas);  // closes at once, C perhaps still held: the game never sees a press that began here (input.cpp)
   free(panelCache);
   free(cardNote);
   cardNote = nullptr;

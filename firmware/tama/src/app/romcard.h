@@ -36,7 +36,10 @@ bool cardMount();
 void cardUnmount();
 
 // Fills cardRoms with the flash ROM (if any) and every recognised .bin in "/" and "/roms". False when the card could not be read.
-bool cardScan();
+// What each file is, is remembered (path, size, time written), so only new or changed files are read. `progress`, if given, is
+// called for every file the scan passes.
+bool cardScan(void (*progress)(int filesSeen, int romsFound) = nullptr);
+void cardForgetScan();  // the next scan reads every file again (a file on the card was written or deleted)
 
 // Prints every file in "/", "/roms" and its folders as "[card]   path size" (serial J), recognised ROM or not.
 void cardPrintFiles();

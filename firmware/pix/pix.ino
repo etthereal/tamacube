@@ -344,8 +344,11 @@ void setup() {
 // Holding C alone for 2 s opens the menu, as in the other two apps; the toy is paused while it is open.
 static void checkMenuHold() {
   static uint32_t heldSince = 0;
+  static bool waitRelease = false;  // the menu closed while C was held (hold C closes it at 2 s): holding on must not reopen it
   const RawKeys keys = inputKeys();
-  if (screenMenuOpen() || !keys.c || keys.a || keys.b) {
+  if (waitRelease && !keys.c)
+    waitRelease = false;
+  if (waitRelease || screenMenuOpen() || !keys.c || keys.a || keys.b) {
     heldSince = 0;
     return;
   }
@@ -355,6 +358,7 @@ static void checkMenuHold() {
     heldSince = 0;
     soundSetSupply(SOUND_SUPPLY_NONE);  // the toy is paused: a sound cut short now is not the toy's speed
     menuRun();
+    waitRelease = true;
     dueUs = esp_timer_get_time();  // the toy was paused: it goes on from now, not racing to catch up
   }
 }

@@ -98,7 +98,9 @@ constexpr uint8_t BOARD_VIEW_FOLDER = 0x40;
 
 // Calls `onFile` for every file in the card's top folder, in /roms and in /roms's folders (BOARD_FOLDER_DEPTH deep), noting each
 // folder of /roms as it goes (the folders noted before are forgotten). `onFile` returns false to stop. The card must be mounted as SD.
-void boardScanCard(bool (*onFile)(File &f, void *context), void *context);
+// `onlyEnding` (".bin"): only files whose names end so are opened and given to `onFile` (opening is the slow part); nullptr: all.
+void boardScanCard(bool (*onFile)(File &f, void *context), void *context, const char *onlyEnding = nullptr);
+#define BOARD_SD_MOUNT "/sd"  // where SD.begin mounts the card (its default): the scan reads folders through it
 // The card folder `path` is in: 1.. as boardScanCard noted them; 0 for the top folder, /roms, or a folder that is not noted.
 uint8_t boardFolderOf(const char *path);
 int boardFolderCount();

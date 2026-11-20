@@ -197,32 +197,89 @@ static void followSave(const char *path) {
   }
 }
 
+// What the scan learned about each .bin, kept until the card changes: telling a file apart (its vectors 4 MB in, the Tama-Go and
+// classic checks, the Meets build word) reads it in several places, and the game list took 3.4 to 5.9 s to open for the owner's
+// 22 games (20 November). A file is known again by its path, size and time written.
+struct ScanMemo {
+  uint32_t pathHash, size;
+  time_t written;
+  int8_t profile;  // -1: not a ROM we know
+  uint8_t head[4];
+  uint32_t build;
+};
+constexpr int SCAN_MEMO_MAX = 96;
+static ScanMemo *scanMemo;
+static int scanMemoCount = 0, scanMemoNext = 0;
+static void (*scanProgress)(int filesSeen, int romsFound);
+static int scanFilesSeen = 0;
+
+static uint32_t pathHash(const char *s) {
+  uint32_t h = 2166136261u;
+  while (*s)
+    h = (h ^ (uint8_t)*s++) * 16777619u;
+  return h;
+}
+
+static ScanMemo *findScanMemo(uint32_t hash, uint32_t size, time_t written) {
+  for (int i = 0; i < scanMemoCount; i++) {
+    if (scanMemo[i].pathHash == hash && scanMemo[i].size == size && scanMemo[i].written == written)
+      return &scanMemo[i];
+  }
+  return nullptr;
+}
+
+void cardForgetScan() {
+  scanMemoCount = scanMemoNext = 0;
+}
+
 static bool listRomFile(File &f, void *) {
+  if (scanProgress)
+    scanProgress(++scanFilesSeen, cardRomCount);
   const char *name = f.name();
   const size_t length = strlen(name);
   if (length > 4 && !strcasecmp(name + length - 4, ".bin") && strlen(f.path()) < sizeof cardRoms[0].path) {
-    const int profile = identify(f);
+    const uint32_t hash = pathHash(f.path()), size = (uint32_t)f.size();
+    const time_t written = f.getLastWrite();
+    if (!scanMemo)
+      scanMemo = (ScanMemo *)heap_caps_malloc(SCAN_MEMO_MAX * sizeof *scanMemo, MALLOC_CAP_SPIRAM);
+    ScanMemo found = {}, *known = scanMemo ? findScanMemo(hash, size, written) : nullptr;
+    if (known) {
+      found = *known;
+    } else {
+      found = {hash, size, written, (int8_t)identify(f), {0}, 0};
+      if (found.profile >= 0) {
+        f.seek(0);
+        f.read(found.head, 4);
+        if (!strcmp(ROM_PROFILES[found.profile].device, "meets") && size >= BOARD_MEETS_BUILD_OFFSET + 4) {  // which Meets or On it is
+          f.seek(BOARD_MEETS_BUILD_OFFSET);
+          f.read((uint8_t *)&found.build, 4);
+        }
+      }
+      if (scanMemo) {
+        scanMemo[scanMemoNext] = found;
+        scanMemoNext = (scanMemoNext + 1) % SCAN_MEMO_MAX;
+        scanMemoCount = max(scanMemoCount, scanMemoNext == 0 ? SCAN_MEMO_MAX : scanMemoNext);
+      }
+    }
+    const int profile = found.profile;
     if (profile >= 0) {  // files that are not a ROM we know are not listed
       CardRom &r = cardRoms[cardRomCount++];
       strcpy(r.path, f.path());
       r.profile = (int8_t)profile;
-      uint8_t head[4] = {0};
-      f.seek(0);
-      f.read(head, 4);
-      r.build = 0;
-      if (!strcmp(ROM_PROFILES[profile].device, "meets") && f.size() >= BOARD_MEETS_BUILD_OFFSET + 4) {  // which Meets or On it is
-        f.seek(BOARD_MEETS_BUILD_OFFSET);
-        f.read((uint8_t *)&r.build, 4);
-      }
-      r.group = boardGameGroup(ROM_PROFILES[profile].title, r.path, head, r.build);
-      if (boardFolderOf(r.path) && (!strcmp(ROM_PROFILES[profile].device, "e0c6") || ROM_PROFILES[profile].configRow == CONFIG_TAMAGO))
+      r.build = found.build;
+      r.group = boardGameGroup(ROM_PROFILES[profile].title, r.path, found.head, r.build);
+      // a ROM seen here for the first time (a new path is a new memo): its saved game may still be where it was before
+      if (!known && boardFolderOf(r.path) &&
+          (!strcmp(ROM_PROFILES[profile].device, "e0c6") || ROM_PROFILES[profile].configRow == CONFIG_TAMAGO))
         followSave(r.path);
     }
   }
   return cardRomCount < CARD_ROM_MAX;
 }
 
-bool cardScan() {
+bool cardScan(void (*progress)(int filesSeen, int romsFound)) {
+  scanProgress = progress;
+  scanFilesSeen = 0;
   cardRomCount = 0;
 #ifdef TAMA_BOARD_DEVKIT
   const int flashProfile = identifyFlashRom();
@@ -246,7 +303,7 @@ bool cardScan() {
   boardMakeRomFolders();  // a new card: /roms and a folder for each family, to drop ROMs into
   dlcMakeFolders();       // and the folders downloads, cards, figures and camera pictures go in
   if (cardRomCount < CARD_ROM_MAX)
-    boardScanCard(listRomFile, nullptr);  // the top folder, /roms and the folders in it (they are the list's own folders)
+    boardScanCard(listRomFile, nullptr, ".bin");  // the top folder, /roms and the folders in it (they are the list's own folders)
   cardPixFiles = boardPixFiles();  // the Pix app's games are files too: the list shows one row for each
   if (!alreadyMounted)
     cardUnmount();
@@ -535,6 +592,7 @@ bool romPersistStep() {
 }
 
 void cardReceiveFile() {
+  cardForgetScan();  // a file may be replaced by another of the same size: the next scan looks at every file again
   String line = Serial.readStringUntil('\n');
   line.trim();
   const int comma = line.lastIndexOf(',');
@@ -671,6 +729,7 @@ void cardSendFile() {
 
 // "E/path": deletes a file from the top folder, /roms or a folder in /roms (never the running ROM).
 void cardDeleteFile() {
+  cardForgetScan();
   String path = Serial.readStringUntil('\n');
   path.trim();
   const int slash = path.lastIndexOf('/');
