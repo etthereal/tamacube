@@ -117,6 +117,7 @@ struct MeetsCore {
     uint32_t hle_cost;            /* instructions a natively done routine stands for (counted against the tick) */
     uint32_t flash_writes;        /* statistics: flash driver writes done natively */
     uint32_t countdowns;          /* statistics: DOWNLOAD countdowns finished at once (fw.countdown) */
+    uintptr_t win_base; uint32_t win_lo, win_len;   /* meets_run's fetch window for its small loop: host address = win_base + pc, valid while pc - win_lo < win_len */
     uint8_t  time_st, time_step, time_keys;   /* the time-setting screen's prefill (meets_time_prefill): state, step, keys it presses (pin bits, OR them into keys) */
     uint32_t time_next, time_w[4];            /* the tick of its next step; the month, day, hour and minute it wrote */
     /* ---- native versions of hot firmware functions (only when the ROM's code is the one they were written from) ---- */
@@ -154,6 +155,7 @@ void meets_tick(MeetsCore *c);
 uint32_t meets_budget(MeetsCore *c);                       /* instructions the CPU may run this tick after the owed redraw time is paid (0 = busy all tick) */
 void meets_tick_busy(MeetsCore *c);                        /* a tick while the CPU is busy with owed work: only the interrupt handler runs */                             /* 1 ms OS tick: timers expire, IRQ entered (if enabled) */
 uint32_t meets_rd32(MeetsCore *c, uint32_t a);             /* debugger style reads (no device side effects for ROM/SRAM) */
+void meets_bench_step(MeetsCore *c, uint32_t pc, uint32_t op, int thumb, uint32_t n);   /* speed test: one instruction stepped n times, no run loop */
 uint8_t  meets_rd8(MeetsCore *c, uint32_t a);
 void     meets_wr32(MeetsCore *c, uint32_t a, uint32_t v);
 /* The time-setting screen of a fresh save shows 1/1 12:00 AM. Call this every few ms with the real month, day, hour and minute: once the screen is

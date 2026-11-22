@@ -8,13 +8,14 @@
 #if defined(ARDUINO) || defined(ESP_PLATFORM)
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
-#define MEETS_IRAM IRAM_ATTR
+#define MEETS_IRAM IRAM_ATTR   /* in flash instead (2026-11-22 test): the same speed in a tight loop, half the speed in play */
 #define MEETS_CALLOC(n) heap_caps_calloc(1, (n), MALLOC_CAP_SPIRAM)
 #pragma GCC optimize ("O2", "jump-tables", "tree-switch-conversion")   /* Arduino builds with -fno-jump-tables: every switch in the decoder became a compare chain */
 #endif
 #ifndef MEETS_IRAM
 #define MEETS_IRAM
 #endif
+#define MEETS_COLD   /* the instruction functions the On hardly ever runs (under 0.05% of what it runs, 2026-11-22): in flash, to leave internal RAM to the Bluetooth radio */
 #ifndef MEETS_CALLOC
 #define MEETS_CALLOC(n) calloc(1, (n))
 #endif
@@ -53,7 +54,7 @@ uint8_t *meets_rom_wptr(MeetsCore *c, uint32_t off, int *oom)
         uint8_t *b = (uint8_t *)MEETS_CALLOC(MEETS_GRAN_SIZE);
         if (!b) { if (oom) *oom = 1; c->oom_n++; return NULL; }
         memset(b, 0xFF, MEETS_GRAN_SIZE);
-        c->rom[g] = b; c->inval = 1;
+        c->rom[g] = b; c->inval = 1; c->win_len = 0;                       /* (win_len: the small loop in meets_run sees it too) */
     }
     c->rom_dirty[g] |= (uint16_t)(1u << ((off >> 12) & 15));
     return c->rom[g] + (off & (MEETS_GRAN_SIZE - 1));
@@ -391,28 +392,22 @@ void meets_wr32(MeetsCore *c, uint32_t a, uint32_t v) { wr_(c, a, v, 4); }
 #define WR8(a, v)  wr_(c, (a), (v), 1)
 
 /* ---------------------------------------------------------------------------------------------------- CPU helpers */
-static inline int cond_ok(uint32_t cpsr, uint32_t cond)
-{
-    int n = (cpsr >> 31) & 1, z = (cpsr >> 30) & 1, cf = (cpsr >> 29) & 1, v = (cpsr >> 28) & 1;
-    switch (cond) {
-    case 0: return z; case 1: return !z; case 2: return cf; case 3: return !cf; case 4: return n; case 5: return !n; case 6: return v; case 7: return !v;
-    case 8: return cf && !z; case 9: return !cf || z; case 10: return n == v; case 11: return n != v; case 12: return !z && n == v; case 13: return z || n != v;
-    case 14: return 1; default: return 0;
-    }
-}
+/* The condition codes as one table look-up: bit (NZCV) of COND_PASS[cond] says whether cond passes. A switch here was a jump table on
+ * every conditional instruction, and on the board's Xtensa core every jump costs cycles (2026-11-22). */
+static const uint16_t COND_PASS[16] = {0xf0f0, 0x0f0f, 0xcccc, 0x3333, 0xff00, 0x00ff, 0xaaaa, 0x5555, 0x0c0c, 0xf3f3, 0xaa55, 0x55aa, 0x0a05, 0xf5fa, 0xffff, 0x0000};
+static inline int cond_ok(uint32_t cpsr, uint32_t cond) { return (COND_PASS[cond] >> (cpsr >> 28)) & 1u; }
 static inline void set_nz(MeetsCore *c, uint32_t v) { c->cpsr = (c->cpsr & ~(F_N | F_Z)) | (v & F_N) | (v == 0 ? F_Z : 0); }
 static inline void set_nzcv(MeetsCore *c, uint32_t res, int cf, int vf) { c->cpsr = (c->cpsr & ~(F_N | F_Z | F_C | F_V)) | (res & F_N) | (res == 0 ? F_Z : 0) | (cf ? F_C : 0) | (vf ? F_V : 0); }
+/* 32-bit arithmetic for the carry (the 64-bit sum it replaced is several instructions more on the board's 32-bit core). */
 static inline uint32_t add_flags(MeetsCore *c, uint32_t a, uint32_t b, uint32_t cin, int s)
 {
-    uint64_t r = (uint64_t)a + b + cin; uint32_t res = (uint32_t)r;
-    if (s) set_nzcv(c, res, (r >> 32) & 1, (~(a ^ b) & (a ^ res)) >> 31);
+    const uint32_t t = a + b, res = t + cin;
+    if (s) set_nzcv(c, res, (t < a) | (res < t), (~(a ^ b) & (a ^ res)) >> 31);
     return res;
 }
-static inline uint32_t sub_flags(MeetsCore *c, uint32_t a, uint32_t b, uint32_t cin, int s)     /* a - b - !cin  (cin=1 for SUB) */
+static inline uint32_t sub_flags(MeetsCore *c, uint32_t a, uint32_t b, uint32_t cin, int s)     /* a - b - !cin  (cin=1 for SUB): a + ~b + cin */
 {
-    uint64_t r = (uint64_t)a + (uint32_t)~b + cin; uint32_t res = (uint32_t)r;
-    if (s) set_nzcv(c, res, (r >> 32) & 1, ((a ^ b) & (a ^ res)) >> 31);
-    return res;
+    return add_flags(c, a, ~b, cin, s);
 }
 MEETS_IRAM static void exception(MeetsCore *c, uint32_t mode, uint32_t vec, uint32_t lr, int irq_mask)
 {
@@ -448,7 +443,7 @@ static inline uint32_t shift_reg(MeetsCore *c, uint32_t v, uint32_t type, uint32
     }
 }
 
-MEETS_IRAM static void arm_step(MeetsCore *c, uint32_t pc, uint32_t op)
+MEETS_COLD static void arm_step(MeetsCore *c, uint32_t pc, uint32_t op)   /* in flash since the handler table (2026-11-22): it only does what the table does not, about 0.5% of what the On runs */
 {
     c->r[15] = pc + 4;                                                     /* default: fall through (branches overwrite) */
     uint32_t cond = op >> 28;
@@ -613,93 +608,254 @@ static inline void alu_thumb(MeetsCore *c, uint32_t opc, uint32_t rd, uint32_t r
     default: res = ~b; set_nz(c, res); c->r[rd] = res; break;
     }
 }
-MEETS_IRAM static void thumb_step(MeetsCore *c, uint32_t pc, uint32_t op)
+/* One Thumb instruction: a small function for each group of the top five bits, chosen from a table (2026-11-22). The chip's own counters
+ * showed the one big switch inlined into the run loop costing 57 machine instructions and 7.5 taken jumps per instruction: the loop had
+ * too few registers left and its tests became branches around jumps. Each group's statements are the ones the switch had. */
+typedef void (*ThumbFn)(MeetsCore *c, uint32_t pc, uint32_t op);
+MEETS_IRAM static void th_shift(MeetsCore *c, uint32_t pc, uint32_t op)                 /* shift by immediate */
+{
+    c->r[15] = pc + 2;
+    uint32_t rd = op & 7, rs = (op >> 3) & 7, amt = (op >> 6) & 31, sc, res = shift_imm(c, c->r[rs], op >> 11, amt, &sc);
+    c->r[rd] = res; set_nz(c, res); c->cpsr = (c->cpsr & ~F_C) | (sc ? F_C : 0);
+}
+MEETS_IRAM static void th_addsub(MeetsCore *c, uint32_t pc, uint32_t op)                /* add / sub */
+{
+    c->r[15] = pc + 2;
+    uint32_t rd = op & 7, a = c->r[(op >> 3) & 7], b = (op & (1u << 10)) ? ((op >> 6) & 7) : c->r[(op >> 6) & 7];
+    c->r[rd] = (op & (1u << 9)) ? sub_flags(c, a, b, 1, 1) : add_flags(c, a, b, 0, 1);
+}
+MEETS_IRAM static void th_movi(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; c->r[(op >> 8) & 7] = op & 0xFF; set_nz(c, op & 0xFF); }    /* MOV imm */
+MEETS_IRAM static void th_cmpi(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; sub_flags(c, c->r[(op >> 8) & 7], op & 0xFF, 1, 1); }       /* CMP imm */
+MEETS_IRAM static void th_addi(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; uint32_t rd = (op >> 8) & 7; c->r[rd] = add_flags(c, c->r[rd], op & 0xFF, 0, 1); }
+MEETS_IRAM static void th_subi(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; uint32_t rd = (op >> 8) & 7; c->r[rd] = sub_flags(c, c->r[rd], op & 0xFF, 1, 1); }
+MEETS_IRAM static void th_hi_alu(MeetsCore *c, uint32_t pc, uint32_t op)
 {
     uint32_t pc4 = pc + 4;
     c->r[15] = pc + 2;
-    switch (op >> 11) {
-    case 0: case 1: case 2: {                                              /* shift by immediate */
-        uint32_t rd = op & 7, rs = (op >> 3) & 7, amt = (op >> 6) & 31, sc, res = shift_imm(c, c->r[rs], op >> 11, amt, &sc);
-        c->r[rd] = res; set_nz(c, res); c->cpsr = (c->cpsr & ~F_C) | (sc ? F_C : 0); return;
+    if (op & (1u << 10)) {                                             /* hi register ops / BX */
+        uint32_t opc = (op >> 8) & 3, rd = (op & 7) | ((op >> 4) & 8), rs = (op >> 3) & 15, b = rs == 15 ? pc4 : c->r[rs];
+        if (opc == 3) { branch_ex(c, b); return; }                     /* BX (BLX ignored) */
+        uint32_t a = rd == 15 ? pc4 : c->r[rd];
+        if (opc == 0) { a += b; } else if (opc == 1) { sub_flags(c, a, b, 1, 1); return; } else a = b;
+        if (rd == 15) c->r[15] = a & ~1u; else c->r[rd] = a;
+        return;
     }
-    case 3: {                                                              /* add / sub */
-        uint32_t rd = op & 7, a = c->r[(op >> 3) & 7], b = (op & (1u << 10)) ? ((op >> 6) & 7) : c->r[(op >> 6) & 7];
-        c->r[rd] = (op & (1u << 9)) ? sub_flags(c, a, b, 1, 1) : add_flags(c, a, b, 0, 1); return;
+    alu_thumb(c, (op >> 6) & 15, op & 7, (op >> 3) & 7);
+}
+MEETS_IRAM static void th_ldrlit(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; c->r[(op >> 8) & 7] = RD32((((pc + 4) & ~3u)) + ((op & 0xFF) << 2)); }   /* LDR literal */
+MEETS_IRAM static void th_regoff(MeetsCore *c, uint32_t pc, uint32_t op)               /* load/store register offset */
+{
+    c->r[15] = pc + 2;
+    uint32_t rd = op & 7, addr = c->r[(op >> 3) & 7] + c->r[(op >> 6) & 7];
+    if (!(op & (1u << 9))) {
+        switch ((op >> 10) & 3) { case 0: WR32(addr, c->r[rd]); break; case 1: WR8(addr, c->r[rd]); break; case 2: c->r[rd] = RD32(addr); break; default: c->r[rd] = RD8(addr); break; }
+    } else {
+        switch ((op >> 10) & 3) { case 0: WR16(addr, c->r[rd]); break; case 1: c->r[rd] = (uint32_t)(int32_t)(int8_t)RD8(addr); break; case 2: c->r[rd] = RD16(addr); break; default: c->r[rd] = (uint32_t)(int32_t)(int16_t)RD16(addr); break; }
     }
-    case 4: c->r[(op >> 8) & 7] = op & 0xFF; set_nz(c, op & 0xFF); return;                          /* MOV imm */
-    case 5: sub_flags(c, c->r[(op >> 8) & 7], op & 0xFF, 1, 1); return;                              /* CMP imm */
-    case 6: { uint32_t rd = (op >> 8) & 7; c->r[rd] = add_flags(c, c->r[rd], op & 0xFF, 0, 1); return; }
-    case 7: { uint32_t rd = (op >> 8) & 7; c->r[rd] = sub_flags(c, c->r[rd], op & 0xFF, 1, 1); return; }
-    case 8:
-        if (op & (1u << 10)) {                                             /* hi register ops / BX */
-            uint32_t opc = (op >> 8) & 3, rd = (op & 7) | ((op >> 4) & 8), rs = (op >> 3) & 15, b = rs == 15 ? pc4 : c->r[rs];
-            if (opc == 3) { branch_ex(c, b); return; }                     /* BX (BLX ignored) */
-            uint32_t a = rd == 15 ? pc4 : c->r[rd];
-            if (opc == 0) { a += b; } else if (opc == 1) { sub_flags(c, a, b, 1, 1); return; } else a = b;
-            if (rd == 15) c->r[15] = a & ~1u; else c->r[rd] = a;
-            return;
-        }
-        alu_thumb(c, (op >> 6) & 15, op & 7, (op >> 3) & 7); return;
-    case 9: c->r[(op >> 8) & 7] = RD32(((pc4 & ~3u)) + ((op & 0xFF) << 2)); return;                  /* LDR literal */
-    case 10: case 11: {                                                    /* load/store register offset */
-        uint32_t rd = op & 7, addr = c->r[(op >> 3) & 7] + c->r[(op >> 6) & 7];
-        if (!(op & (1u << 9))) {
-            switch ((op >> 10) & 3) { case 0: WR32(addr, c->r[rd]); break; case 1: WR8(addr, c->r[rd]); break; case 2: c->r[rd] = RD32(addr); break; default: c->r[rd] = RD8(addr); break; }
+}
+MEETS_IRAM static void th_str(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; uint32_t rd = op & 7, addr = c->r[(op >> 3) & 7] + (((op >> 6) & 31) << 2); WR32(addr, c->r[rd]); }
+MEETS_IRAM static void th_ldr(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; uint32_t rd = op & 7, addr = c->r[(op >> 3) & 7] + (((op >> 6) & 31) << 2); c->r[rd] = RD32(addr); }
+MEETS_IRAM static void th_strb(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; uint32_t rd = op & 7, addr = c->r[(op >> 3) & 7] + ((op >> 6) & 31); WR8(addr, c->r[rd]); }
+MEETS_IRAM static void th_ldrb(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; uint32_t rd = op & 7, addr = c->r[(op >> 3) & 7] + ((op >> 6) & 31); c->r[rd] = RD8(addr); }
+MEETS_IRAM static void th_strh(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; uint32_t rd = op & 7, addr = c->r[(op >> 3) & 7] + (((op >> 6) & 31) << 1); WR16(addr, c->r[rd]); }
+MEETS_IRAM static void th_ldrh(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; uint32_t rd = op & 7, addr = c->r[(op >> 3) & 7] + (((op >> 6) & 31) << 1); c->r[rd] = RD16(addr); }
+MEETS_IRAM static void th_strsp(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; WR32(c->r[13] + ((op & 0xFF) << 2), c->r[(op >> 8) & 7]); }
+MEETS_IRAM static void th_ldrsp(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; c->r[(op >> 8) & 7] = RD32(c->r[13] + ((op & 0xFF) << 2)); }
+MEETS_IRAM static void th_addpc(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; c->r[(op >> 8) & 7] = ((pc + 4) & ~3u) + ((op & 0xFF) << 2); }   /* ADD rd, PC, imm */
+MEETS_IRAM static void th_addsp(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 2; c->r[(op >> 8) & 7] = c->r[13] + ((op & 0xFF) << 2); }           /* ADD rd, SP, imm */
+MEETS_IRAM static void th_misc(MeetsCore *c, uint32_t pc, uint32_t op)
+{
+    c->r[15] = pc + 2;
+    if ((op & 0xFF00) == 0xB000) { if (op & 0x80) c->r[13] -= (op & 0x7F) << 2; else c->r[13] += (op & 0x7F) << 2; return; }
+    if ((op & 0x0600) == 0x0400) {                                     /* PUSH / POP */
+        uint32_t list = op & 0xFF, n = 0; for (uint32_t i = 0; i < 8; i++) if (list & (1u << i)) n++;
+        if (op & 0x100) n++;
+        if (!(op & (1u << 11))) {                                      /* PUSH */
+            uint32_t sp = c->r[13] - 4 * n, a = sp;
+            for (uint32_t i = 0; i < 8; i++) if (list & (1u << i)) { WR32(a, c->r[i]); a += 4; }
+            if (op & 0x100) WR32(a, c->r[14]);
+            c->r[13] = sp;
         } else {
-            switch ((op >> 10) & 3) { case 0: WR16(addr, c->r[rd]); break; case 1: c->r[rd] = (uint32_t)(int32_t)(int8_t)RD8(addr); break; case 2: c->r[rd] = RD16(addr); break; default: c->r[rd] = (uint32_t)(int32_t)(int16_t)RD16(addr); break; }
+            uint32_t a = c->r[13];
+            for (uint32_t i = 0; i < 8; i++) if (list & (1u << i)) { c->r[i] = RD32(a); a += 4; }
+            if (op & 0x100) { uint32_t v = RD32(a); a += 4; c->r[13] = a; branch_ex(c, v); return; }
+            c->r[13] = a;
         }
+    }
+}
+MEETS_IRAM static void th_ldmstm(MeetsCore *c, uint32_t pc, uint32_t op)               /* STMIA / LDMIA */
+{
+    c->r[15] = pc + 2;
+    uint32_t rb = (op >> 8) & 7, list = op & 0xFF, a = c->r[rb];
+    if (!(op & (1u << 11))) { for (uint32_t i = 0; i < 8; i++) if (list & (1u << i)) { WR32(a, c->r[i]); a += 4; } c->r[rb] = a; }
+    else { for (uint32_t i = 0; i < 8; i++) if (list & (1u << i)) { c->r[i] = RD32(a); a += 4; } if (!(list & (1u << rb))) c->r[rb] = a; }
+}
+MEETS_IRAM static void th_bcond(MeetsCore *c, uint32_t pc, uint32_t op)                /* conditional branch / SWI */
+{
+    c->r[15] = pc + 2;
+    uint32_t cnd = (op >> 8) & 15;
+    if (cnd == 15) { exception(c, 0x13, 0x08, pc + 2, 0); c->cpsr &= ~F_T; return; }
+    if (cnd != 14 && cond_ok(c->cpsr, cnd)) c->r[15] = pc + 4 + (uint32_t)((int32_t)(int8_t)(op & 0xFF) << 1);
+}
+MEETS_IRAM static void th_b(MeetsCore *c, uint32_t pc, uint32_t op) { c->r[15] = pc + 4 + (uint32_t)((int32_t)(op << 21) >> 20); }                        /* B */
+MEETS_IRAM static void th_none(MeetsCore *c, uint32_t pc, uint32_t op) { (void)op; c->r[15] = pc + 2; }                                                    /* BLX suffix (v5): undefined here */
+MEETS_IRAM static void th_blpre(MeetsCore *c, uint32_t pc, uint32_t op)                /* BL prefix: with its suffix it is one 32-bit instruction (as QEMU/Unicorn execute it, so a slice or an IRQ never splits it) */
+{
+    c->r[15] = pc + 2;
+    uint32_t base = pc + 4 + (uint32_t)((int32_t)(op << 21) >> 9), op2 = RD16(pc + 2);
+    if ((op2 >> 11) == 31) { c->r[14] = (pc + 4) | 1; c->r[15] = base + ((op2 & 0x7FF) << 1); } else c->r[14] = base;
+}
+MEETS_IRAM static void th_blsuf(MeetsCore *c, uint32_t pc, uint32_t op) { uint32_t target = c->r[14] + ((op & 0x7FF) << 1); c->r[14] = (pc + 2) | 1; c->r[15] = target; }   /* BL suffix */
+static const ThumbFn THUMB_FN[32] = {
+    th_shift, th_shift, th_shift, th_addsub, th_movi, th_cmpi, th_addi, th_subi,
+    th_hi_alu, th_ldrlit, th_regoff, th_regoff, th_str, th_ldr, th_strb, th_ldrb,
+    th_strh, th_ldrh, th_strsp, th_ldrsp, th_addpc, th_addsp, th_misc, th_misc,
+    th_ldmstm, th_ldmstm, th_bcond, th_bcond, th_b, th_none, th_blpre, th_blsuf,
+};
+MEETS_IRAM static void thumb_step(MeetsCore *c, uint32_t pc, uint32_t op) { THUMB_FN[op >> 11](c, pc, op); }
+
+/* ---------------------------------------------------------------------------------------------------- ARM fast path (2026-11-22)
+ * On the board one arm_step costs about 100 cycles even for an ADD: its decoding goes through two jump tables and several jumps. The forms
+ * the On runs most (a count over a minute of On Magic play: loads and stores with an immediate offset, B / BL, data processing with an
+ * immediate or an immediately shifted register, LDM / STM, BX; together about 85% of its ARM instructions) are done below by the same
+ * statements as arm_step (the table below). */
+static const uint8_t POP4[16] = {0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4};
+/* ARM: the run loop sets r15 = pc + 4 and checks the condition (as arm_step does first), then calls the function for bits 27-20 (2026-11-22:
+ * with bits 27-25 alone the data-processing function still went through the opcode one test at a time; the chip's counters showed 63 machine
+ * instructions per ARM instruction). Data processing has a function for each opcode and S bit, made from arm_dp_k with both fixed, so the
+ * compiler leaves only that opcode's statements (arm_step's). Anything these do not do goes to arm_step, which repeats the first two steps. */
+typedef void (*ArmFn)(MeetsCore *c, uint32_t pc, uint32_t op);
+static inline __attribute__((always_inline)) void arm_dp_k(MeetsCore *c, uint32_t pc, uint32_t op, const uint32_t opc, const uint32_t S, uint32_t a, uint32_t op2, uint32_t sc)
+{
+    const uint32_t rd = (op >> 12) & 15;
+    if (opc >= 8 && opc <= 11) {                                           /* TST / TEQ / CMP / CMN (S is set: without it these are the misc forms) */
+        if (opc == 10) sub_flags(c, a, op2, 1, 1);
+        else if (opc == 11) add_flags(c, a, op2, 0, 1);
+        else { const uint32_t res = opc == 8 ? (a & op2) : (a ^ op2); set_nz(c, res); c->cpsr = (c->cpsr & ~F_C) | (sc ? F_C : 0); }
         return;
     }
-    case 12: { uint32_t rd = op & 7, addr = c->r[(op >> 3) & 7] + (((op >> 6) & 31) << 2); if (op & (1u << 11)) c->r[rd] = RD32(addr); else WR32(addr, c->r[rd]); return; }
-    case 13: { uint32_t rd = op & 7, addr = c->r[(op >> 3) & 7] + (((op >> 6) & 31) << 2); c->r[rd] = RD32(addr); return; }
-    case 14: { uint32_t rd = op & 7, addr = c->r[(op >> 3) & 7] + ((op >> 6) & 31); WR8(addr, c->r[rd]); return; }
-    case 15: { uint32_t rd = op & 7, addr = c->r[(op >> 3) & 7] + ((op >> 6) & 31); c->r[rd] = RD8(addr); return; }
-    case 16: { uint32_t rd = op & 7, addr = c->r[(op >> 3) & 7] + (((op >> 6) & 31) << 1); WR16(addr, c->r[rd]); return; }
-    case 17: { uint32_t rd = op & 7, addr = c->r[(op >> 3) & 7] + (((op >> 6) & 31) << 1); c->r[rd] = RD16(addr); return; }
-    case 18: WR32(c->r[13] + ((op & 0xFF) << 2), c->r[(op >> 8) & 7]); return;
-    case 19: c->r[(op >> 8) & 7] = RD32(c->r[13] + ((op & 0xFF) << 2)); return;
-    case 20: c->r[(op >> 8) & 7] = (pc4 & ~3u) + ((op & 0xFF) << 2); return;                         /* ADD rd, PC, imm */
-    case 21: c->r[(op >> 8) & 7] = c->r[13] + ((op & 0xFF) << 2); return;                             /* ADD rd, SP, imm */
-    case 22: case 23:
-        if ((op & 0xFF00) == 0xB000) { if (op & 0x80) c->r[13] -= (op & 0x7F) << 2; else c->r[13] += (op & 0x7F) << 2; return; }
-        if ((op & 0x0600) == 0x0400) {                                     /* PUSH / POP */
-            uint32_t list = op & 0xFF, n = 0; for (uint32_t i = 0; i < 8; i++) if (list & (1u << i)) n++;
-            if (op & 0x100) n++;
-            if (!(op & (1u << 11))) {                                      /* PUSH */
-                uint32_t sp = c->r[13] - 4 * n, a = sp;
-                for (uint32_t i = 0; i < 8; i++) if (list & (1u << i)) { WR32(a, c->r[i]); a += 4; }
-                if (op & 0x100) WR32(a, c->r[14]);
-                c->r[13] = sp;
-            } else {
-                uint32_t a = c->r[13];
-                for (uint32_t i = 0; i < 8; i++) if (list & (1u << i)) { c->r[i] = RD32(a); a += 4; }
-                if (op & 0x100) { uint32_t v = RD32(a); a += 4; c->r[13] = a; branch_ex(c, v); return; }
-                c->r[13] = a;
-            }
-            return;
-        }
-        return;
-    case 24: case 25: {                                                    /* STMIA / LDMIA */
-        uint32_t rb = (op >> 8) & 7, list = op & 0xFF, a = c->r[rb];
-        if (!(op & (1u << 11))) { for (uint32_t i = 0; i < 8; i++) if (list & (1u << i)) { WR32(a, c->r[i]); a += 4; } c->r[rb] = a; }
-        else { for (uint32_t i = 0; i < 8; i++) if (list & (1u << i)) { c->r[i] = RD32(a); a += 4; } if (!(list & (1u << rb))) c->r[rb] = a; }
-        return;
+    if (rd == 15) {
+        if (!S && opc == 13) { c->r[15] = op2 & ~3u; return; }            /* MOV pc, ... */
+        arm_step(c, pc, op); return;
     }
-    case 26: case 27: {                                                    /* conditional branch / SWI */
-        uint32_t cnd = (op >> 8) & 15;
-        if (cnd == 15) { exception(c, 0x13, 0x08, pc + 2, 0); c->cpsr &= ~F_T; return; }
-        if (cnd != 14 && cond_ok(c->cpsr, cnd)) c->r[15] = pc4 + (uint32_t)((int32_t)(int8_t)(op & 0xFF) << 1);
-        return;
+    const uint32_t cf = (c->cpsr & F_C) ? 1 : 0;
+    uint32_t res; int logical = 0;
+    switch (opc) {
+    case 0: res = a & op2; logical = 1; break;
+    case 1: res = a ^ op2; logical = 1; break;
+    case 2: res = sub_flags(c, a, op2, 1, S); break;
+    case 3: res = sub_flags(c, op2, a, 1, S); break;
+    case 4: res = add_flags(c, a, op2, 0, S); break;
+    case 5: res = add_flags(c, a, op2, cf, S); break;
+    case 6: res = sub_flags(c, a, op2, cf, S); break;
+    case 7: res = sub_flags(c, op2, a, cf, S); break;
+    case 12: res = a | op2; logical = 1; break;
+    case 13: res = op2; logical = 1; break;
+    case 14: res = a & ~op2; logical = 1; break;
+    default: res = ~op2; logical = 1; break;
     }
-    case 28: c->r[15] = pc4 + (uint32_t)((int32_t)(op << 21) >> 20); return;                         /* B */
-    case 29: return;                                                        /* BLX suffix (v5): undefined here */
-    case 30: {                                                             /* BL prefix: with its suffix it is one 32-bit instruction (as QEMU/Unicorn execute it, so a slice or an IRQ never splits it) */
-        uint32_t base = pc4 + (uint32_t)((int32_t)(op << 21) >> 9), op2 = RD16(pc + 2);
-        if ((op2 >> 11) == 31) { c->r[14] = (pc + 4) | 1; c->r[15] = base + ((op2 & 0x7FF) << 1); } else c->r[14] = base;
-        return;
+    if (S && logical) { set_nz(c, res); c->cpsr = (c->cpsr & ~F_C) | (sc ? F_C : 0); }
+    c->r[rd] = res;
+}
+#define ARM_DPI(opc, S, PLACE) PLACE static void arm_dpi_##opc##_##S(MeetsCore *c, uint32_t pc, uint32_t op) {                         \
+    const uint32_t imm = op & 0xFF, rot = ((op >> 8) & 15) * 2, op2 = rot ? (imm >> rot) | (imm << (32 - rot)) : imm;               \
+    const uint32_t sc = rot ? (op2 >> 31) : ((c->cpsr & F_C) ? 1 : 0), rn = (op >> 16) & 15;                                          \
+    arm_dp_k(c, pc, op, opc, S, rn == 15 ? pc + 8 : c->r[rn], op2, sc); }
+#define ARM_DPR(opc, S, PLACE) PLACE static void arm_dpr_##opc##_##S(MeetsCore *c, uint32_t pc, uint32_t op) {                         \
+    if (op & 0x10) { arm_step(c, pc, op); return; }                     /* shift by a register, multiply, halfword transfers */         \
+    const uint32_t pc8 = pc + 8, rm = op & 15, rn = (op >> 16) & 15; uint32_t sc;                                                     \
+    const uint32_t op2 = shift_imm(c, rm == 15 ? pc8 : c->r[rm], (op >> 5) & 3, (op >> 7) & 31, &sc);                                 \
+    arm_dp_k(c, pc, op, opc, S, rn == 15 ? pc8 : c->r[rn], op2, sc); }
+ARM_DPR(0, 0, MEETS_IRAM) ARM_DPR(0, 1, MEETS_COLD) ARM_DPR(1, 0, MEETS_COLD) ARM_DPR(1, 1, MEETS_COLD) ARM_DPR(2, 0, MEETS_COLD) ARM_DPR(2, 1, MEETS_COLD) ARM_DPR(3, 0, MEETS_COLD) ARM_DPR(3, 1, MEETS_COLD) ARM_DPR(4, 0, MEETS_IRAM) ARM_DPR(4, 1, MEETS_COLD) ARM_DPR(5, 0, MEETS_COLD) ARM_DPR(5, 1, MEETS_COLD) ARM_DPR(6, 0, MEETS_IRAM) ARM_DPR(6, 1, MEETS_COLD) ARM_DPR(7, 0, MEETS_COLD) ARM_DPR(7, 1, MEETS_COLD)
+ARM_DPR(8, 1, MEETS_COLD) ARM_DPR(9, 1, MEETS_COLD) ARM_DPR(10, 1, MEETS_COLD) ARM_DPR(11, 1, MEETS_COLD) ARM_DPR(12, 0, MEETS_COLD) ARM_DPR(12, 1, MEETS_COLD) ARM_DPR(13, 0, MEETS_IRAM) ARM_DPR(13, 1, MEETS_COLD) ARM_DPR(14, 0, MEETS_COLD) ARM_DPR(14, 1, MEETS_COLD) ARM_DPR(15, 0, MEETS_COLD) ARM_DPR(15, 1, MEETS_COLD)
+ARM_DPI(0, 0, MEETS_IRAM) ARM_DPI(0, 1, MEETS_COLD) ARM_DPI(1, 0, MEETS_COLD) ARM_DPI(1, 1, MEETS_COLD) ARM_DPI(2, 0, MEETS_IRAM) ARM_DPI(2, 1, MEETS_IRAM) ARM_DPI(3, 0, MEETS_COLD) ARM_DPI(3, 1, MEETS_COLD) ARM_DPI(4, 0, MEETS_IRAM) ARM_DPI(4, 1, MEETS_COLD) ARM_DPI(5, 0, MEETS_COLD) ARM_DPI(5, 1, MEETS_COLD) ARM_DPI(6, 0, MEETS_COLD) ARM_DPI(6, 1, MEETS_COLD) ARM_DPI(7, 0, MEETS_COLD) ARM_DPI(7, 1, MEETS_COLD)
+ARM_DPI(8, 1, MEETS_IRAM) ARM_DPI(9, 1, MEETS_COLD) ARM_DPI(10, 1, MEETS_IRAM) ARM_DPI(11, 1, MEETS_COLD) ARM_DPI(12, 0, MEETS_IRAM) ARM_DPI(12, 1, MEETS_COLD) ARM_DPI(13, 0, MEETS_IRAM) ARM_DPI(13, 1, MEETS_COLD) ARM_DPI(14, 0, MEETS_IRAM) ARM_DPI(14, 1, MEETS_COLD) ARM_DPI(15, 0, MEETS_COLD) ARM_DPI(15, 1, MEETS_COLD)
+MEETS_IRAM static void arm_x12(MeetsCore *c, uint32_t pc, uint32_t op)                /* BX, else what arm_step does with it */
+{
+    if ((op & 0x0FFFFFF0) == 0x012FFF10) { branch_ex(c, c->r[op & 15]); return; }
+    arm_step(c, pc, op);
+}
+/* LDR / STR with an immediate offset: one function for each of bits 24-20 (P U B W L), made from arm_ls_k with them fixed. */
+static inline __attribute__((always_inline)) void arm_ls_k(MeetsCore *c, uint32_t pc, uint32_t op, const uint32_t P, const uint32_t U, const uint32_t B, const uint32_t W, const uint32_t L)
+{
+    const uint32_t pc8 = pc + 8;
+    uint32_t rn = (op >> 16) & 15, rd = (op >> 12) & 15, off = op & 0xFFF;
+    uint32_t base = rn == 15 ? pc8 : c->r[rn], addr = P ? (U ? base + off : base - off) : base;
+    if (L) {
+        uint32_t val = B ? RD8(addr) : RD32(addr);
+        if (!P || W) c->r[rn] = P ? addr : (U ? base + off : base - off);
+        if (rd == 15) branch_ex(c, val); else c->r[rd] = val;
+    } else {
+        uint32_t val = rd == 15 ? pc + 12 : c->r[rd];
+        if (B) WR8(addr, val); else WR32(addr, val);
+        if (!P || W) c->r[rn] = P ? addr : (U ? base + off : base - off);
     }
-    default: { uint32_t target = c->r[14] + ((op & 0x7FF) << 1); c->r[14] = (pc + 2) | 1; c->r[15] = target; return; }   /* BL suffix */
+}
+#define ARM_LS(P, U, B, W, L, PLACE) PLACE static void arm_ls_##P##U##B##W##L(MeetsCore *c, uint32_t pc, uint32_t op) { arm_ls_k(c, pc, op, P, U, B, W, L); }
+ARM_LS(0, 0, 0, 0, 0, MEETS_COLD) ARM_LS(0, 0, 0, 0, 1, MEETS_COLD) ARM_LS(0, 0, 0, 1, 0, MEETS_COLD) ARM_LS(0, 0, 0, 1, 1, MEETS_COLD) ARM_LS(0, 0, 1, 0, 0, MEETS_COLD) ARM_LS(0, 0, 1, 0, 1, MEETS_COLD) ARM_LS(0, 0, 1, 1, 0, MEETS_COLD) ARM_LS(0, 0, 1, 1, 1, MEETS_COLD) ARM_LS(0, 1, 0, 0, 0, MEETS_COLD) ARM_LS(0, 1, 0, 0, 1, MEETS_COLD) ARM_LS(0, 1, 0, 1, 0, MEETS_COLD) ARM_LS(0, 1, 0, 1, 1, MEETS_COLD) ARM_LS(0, 1, 1, 0, 0, MEETS_COLD) ARM_LS(0, 1, 1, 0, 1, MEETS_COLD) ARM_LS(0, 1, 1, 1, 0, MEETS_COLD) ARM_LS(0, 1, 1, 1, 1, MEETS_COLD)
+ARM_LS(1, 0, 0, 0, 0, MEETS_COLD) ARM_LS(1, 0, 0, 0, 1, MEETS_COLD) ARM_LS(1, 0, 0, 1, 0, MEETS_COLD) ARM_LS(1, 0, 0, 1, 1, MEETS_COLD) ARM_LS(1, 0, 1, 0, 0, MEETS_COLD) ARM_LS(1, 0, 1, 0, 1, MEETS_COLD) ARM_LS(1, 0, 1, 1, 0, MEETS_COLD) ARM_LS(1, 0, 1, 1, 1, MEETS_COLD) ARM_LS(1, 1, 0, 0, 0, MEETS_IRAM) ARM_LS(1, 1, 0, 0, 1, MEETS_IRAM) ARM_LS(1, 1, 0, 1, 0, MEETS_COLD) ARM_LS(1, 1, 0, 1, 1, MEETS_COLD) ARM_LS(1, 1, 1, 0, 0, MEETS_IRAM) ARM_LS(1, 1, 1, 0, 1, MEETS_IRAM) ARM_LS(1, 1, 1, 1, 0, MEETS_COLD) ARM_LS(1, 1, 1, 1, 1, MEETS_COLD)
+MEETS_IRAM static void arm_c4(MeetsCore *c, uint32_t pc, uint32_t op)                  /* LDM / STM without the user-bank (S) form */
+{
+    if (op & (1u << 22)) { arm_step(c, pc, op); return; }
+    uint32_t rn = (op >> 16) & 15, list = op & 0xFFFF, P = op & (1u << 24), U = op & (1u << 23), W = op & (1u << 21), L = op & (1u << 20);
+    uint32_t n = POP4[list & 15] + POP4[(list >> 4) & 15] + POP4[(list >> 8) & 15] + POP4[list >> 12];
+    uint32_t base = c->r[rn], addr = U ? (P ? base + 4 : base) : (P ? base - 4 * n : base - 4 * n + 4), newbase = U ? base + 4 * n : base - 4 * n;
+    int first = 1, ldpc = 0; uint32_t pcval = 0;
+    for (uint32_t bits = list; bits; bits &= bits - 1) {
+        const uint32_t i = (uint32_t)__builtin_ctz(bits);
+        if (L) { uint32_t v = RD32(addr); if (i == 15) { ldpc = 1; pcval = v; } else c->r[i] = v; }
+        else { uint32_t v = c->r[i]; if (i == 15) v = pc + 12; if (i == rn && !first && W) v = newbase; WR32(addr, v); }
+        addr += 4; first = 0;
     }
+    if (W && !(L && (list & (1u << rn)))) c->r[rn] = newbase;
+    if (ldpc) branch_ex(c, pcval);
+}
+MEETS_IRAM static void arm_c5(MeetsCore *c, uint32_t pc, uint32_t op)                  /* B / BL */
+{
+    int32_t off = (int32_t)(op << 8) >> 6;
+    if (op & (1u << 24)) c->r[14] = pc + 4;
+    c->r[15] = pc + 8 + (uint32_t)off;
+}
+static const ArmFn ARM_FN[256] = {                                    /* by bits 27-20 */
+    arm_dpr_0_0, arm_dpr_0_1, arm_dpr_1_0, arm_dpr_1_1, arm_dpr_2_0, arm_dpr_2_1, arm_dpr_3_0, arm_dpr_3_1,
+    arm_dpr_4_0, arm_dpr_4_1, arm_dpr_5_0, arm_dpr_5_1, arm_dpr_6_0, arm_dpr_6_1, arm_dpr_7_0, arm_dpr_7_1,
+    arm_step, arm_dpr_8_1, arm_x12, arm_dpr_9_1, arm_step, arm_dpr_10_1, arm_step, arm_dpr_11_1,
+    arm_dpr_12_0, arm_dpr_12_1, arm_dpr_13_0, arm_dpr_13_1, arm_dpr_14_0, arm_dpr_14_1, arm_dpr_15_0, arm_dpr_15_1,
+    arm_dpi_0_0, arm_dpi_0_1, arm_dpi_1_0, arm_dpi_1_1, arm_dpi_2_0, arm_dpi_2_1, arm_dpi_3_0, arm_dpi_3_1,
+    arm_dpi_4_0, arm_dpi_4_1, arm_dpi_5_0, arm_dpi_5_1, arm_dpi_6_0, arm_dpi_6_1, arm_dpi_7_0, arm_dpi_7_1,
+    arm_step, arm_dpi_8_1, arm_step, arm_dpi_9_1, arm_step, arm_dpi_10_1, arm_step, arm_dpi_11_1,
+    arm_dpi_12_0, arm_dpi_12_1, arm_dpi_13_0, arm_dpi_13_1, arm_dpi_14_0, arm_dpi_14_1, arm_dpi_15_0, arm_dpi_15_1,
+    arm_ls_00000, arm_ls_00001, arm_ls_00010, arm_ls_00011, arm_ls_00100, arm_ls_00101, arm_ls_00110, arm_ls_00111,
+    arm_ls_01000, arm_ls_01001, arm_ls_01010, arm_ls_01011, arm_ls_01100, arm_ls_01101, arm_ls_01110, arm_ls_01111,
+    arm_ls_10000, arm_ls_10001, arm_ls_10010, arm_ls_10011, arm_ls_10100, arm_ls_10101, arm_ls_10110, arm_ls_10111,
+    arm_ls_11000, arm_ls_11001, arm_ls_11010, arm_ls_11011, arm_ls_11100, arm_ls_11101, arm_ls_11110, arm_ls_11111,
+    arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step,
+    arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step,
+    arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step,
+    arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step,
+    arm_c4, arm_c4, arm_c4, arm_c4, arm_c4, arm_c4, arm_c4, arm_c4,
+    arm_c4, arm_c4, arm_c4, arm_c4, arm_c4, arm_c4, arm_c4, arm_c4,
+    arm_c4, arm_c4, arm_c4, arm_c4, arm_c4, arm_c4, arm_c4, arm_c4,
+    arm_c4, arm_c4, arm_c4, arm_c4, arm_c4, arm_c4, arm_c4, arm_c4,
+    arm_c5, arm_c5, arm_c5, arm_c5, arm_c5, arm_c5, arm_c5, arm_c5,
+    arm_c5, arm_c5, arm_c5, arm_c5, arm_c5, arm_c5, arm_c5, arm_c5,
+    arm_c5, arm_c5, arm_c5, arm_c5, arm_c5, arm_c5, arm_c5, arm_c5,
+    arm_c5, arm_c5, arm_c5, arm_c5, arm_c5, arm_c5, arm_c5, arm_c5,
+    arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step,
+    arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step,
+    arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step,
+    arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step,
+    arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step,
+    arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step,
+    arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step,
+    arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step, arm_step,
+};
+/* One ARM instruction as the run loops do it. */
+static inline __attribute__((always_inline)) void arm_exec(MeetsCore *c, uint32_t pc, uint32_t op)
+{
+    c->r[15] = pc + 4;
+    const uint32_t cond = op >> 28;
+    if (cond == 14 || cond_ok(c->cpsr, cond)) ARM_FN[(op >> 20) & 0xFF](c, pc, op);
 }
 
 /* ---------------------------------------------------------------------------------------------------- native versions of hot firmware functions */
@@ -971,7 +1127,7 @@ void meets_reset(MeetsCore *c)
     memset(c->r8_12_fiq, 0, sizeof c->r8_12_fiq); memset(c->r8_12_usr, 0, sizeof c->r8_12_usr);
     c->cpsr = 0x400001D3u; c->r[15] = 0x20000048u; c->instr = 0; c->stop = 0;
     memset(c->tmr, 0, sizeof c->tmr); c->tmr_ctr = 0; c->pend_n = 0; c->keys = 0; c->tick_n = 0; c->irq_n = 0; c->spi_cs = 0; c->spi_cmd = -1; c->spi_wel = 0; c->spi_ext = 0; c->spi_pending = 0;
-    c->tone_on = 0; c->idle_count = 0; c->fix_done = 0; c->inval = 1;
+    c->tone_on = 0; c->idle_count = 0; c->fix_done = 0; c->inval = 1; c->win_len = 0;
     c->time_st = 0; c->time_step = 0; c->time_keys = 0; c->time_next = 0;
     c->rtc_ms = 0; c->rtc_pend = 0; c->rtc_irq = 0;                             /* rtc_sec runs on, as the real clock does across a reset */
     c->adc_due = 0;
@@ -1021,6 +1177,38 @@ static int flash_write_hle(MeetsCore *c)
  * one: a 256-byte flash write (13,800 instructions, 0.6 of a tick on the toy) took ten ticks, all with interrupts off, so every save
  * stood the game and its sound still about 16 times longer than on the toy (2026-11-19). It takes the same share of the tick as on the toy. */
 #define NAT_SHARE(cost) ((c->ipt && c->run_cap && c->run_cap < c->ipt) ? (uint32_t)(((uint64_t)(cost) * c->run_cap + c->ipt - 1) / c->ipt) : (uint32_t)(cost))
+
+/* Speed test (serial M in app/meets.cpp): the step functions alone, n times on one instruction, to tell their cost from the run loop's. */
+MEETS_IRAM void meets_bench_step(MeetsCore *c, uint32_t pc, uint32_t op, int thumb, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) { if (thumb) thumb_step(c, pc, op); else arm_step(c, pc, op); }
+}
+
+/* The hot loop (2026-11-22). The chip's own counters showed 57 machine instructions and 7.5 taken jumps for every Thumb instruction in
+ * meets_run: everything inlined into it (native functions, renderer hooks, both decoders) left the compiler too few registers (the fetch
+ * window was reloaded from the stack every time) and its branches too far apart (most tests became a branch around a jump). This small
+ * function runs the common case, an instruction inside the current fetch window with no hook on it, in exactly the order meets_run does
+ * (execute, count, stop, wait-loop check), and hands anything else back. Returns 1 when meets_run must end (stop, or a wait loop). */
+MEETS_IRAM static __attribute__((noinline)) uint32_t run_window(MeetsCore *c, uint32_t n, uint32_t count)
+{
+    /* Few values live across the handler calls (on the board's core only six registers survive a call): the fetch window is read from c
+     * each time, and the "must end" answer goes back in the top bit of the count (n < 2^31). */
+    while (__builtin_expect(n < count, 1)) {
+        const uint32_t pc = c->r[15];
+        if (__builtin_expect(pc - c->win_lo >= c->win_len, 0) || __builtin_expect(c->hookmask[pc & 0xFF], 0)) break;   /* (whatever sets inval also empties the window) */
+        if (c->cpsr & F_T) { const uint32_t op = *(const uint16_t *)(c->win_base + pc); THUMB_FN[op >> 11](c, pc, op); }
+        else arm_exec(c, pc, *(const uint32_t *)(c->win_base + pc));
+        n++;
+        if (__builtin_expect(c->stop, 0)) return n | 0x80000000u;
+        const uint32_t npc = c->r[15];
+        if (__builtin_expect(pc - npc - 1u < SPIN_WINDOW, 0) && !(c->cpsr & F_I) && !c->spin_off) {      /* as in meets_run */
+            if (npc != c->spin_pc || c->wr_n != c->spin_wr) { c->spin_pc = npc; c->spin_wr = c->wr_n; c->spin_ok = 0; }
+            else if (c->spin_ok && c->cpsr == c->spin_cpsr && !memcmp(c->r, c->spin_r, sizeof c->spin_r)) { c->at_gate = 1; c->spins++; return n | 0x80000000u; }
+            else { memcpy(c->spin_r, c->r, sizeof c->spin_r); c->spin_cpsr = c->cpsr; c->spin_ok = 1; }
+        }
+    }
+    return n;
+}
 
 MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
 {
@@ -1094,7 +1282,8 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
             if (pc == c->fw->gate_main) c->gate_n[0]++; else if (pc == c->fw->gate_wait) c->gate_n[1]++; else if (pc == c->fw->gate_tick) c->gate_n[2]++;
             if ((pc == c->fw->gate_main || pc == c->fw->gate_wait || pc == c->fw->gate_tick) && c->idle_passes && ++c->idle_count >= c->idle_passes) { c->stop = 1; c->at_gate = 1; }     /* main-loop pass / key-combo wait loop / get_tick (delays poll it): the firmware is idle */
         }
-        if (c->cpsr & F_T) thumb_step(c, pc, *(const uint16_t *)(fp + off)); else arm_step(c, pc, *(const uint32_t *)(fp + off));
+        if (c->cpsr & F_T) { const uint32_t op = *(const uint16_t *)(fp + off); THUMB_FN[op >> 11](c, pc, op); }
+        else { const uint32_t op = *(const uint32_t *)(fp + off); arm_exec(c, pc, op); }
         n++;
         if (__builtin_expect(c->stop, 0)) break;
         /* A wait loop: a jump back to where it was last time round, nothing written since and every register and flag the same. It can only
@@ -1105,6 +1294,12 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
             if (npc != c->spin_pc || c->wr_n != c->spin_wr) { c->spin_pc = npc; c->spin_wr = c->wr_n; c->spin_ok = 0; }
             else if (c->spin_ok && c->cpsr == c->spin_cpsr && !memcmp(c->r, c->spin_r, sizeof c->spin_r)) { c->at_gate = 1; c->spins++; break; }
             else { memcpy(c->spin_r, c->r, sizeof c->spin_r); c->spin_cpsr = c->cpsr; c->spin_ok = 1; }
+        }
+        if (n < count) {                                                       /* the common case, in the small loop above, until it needs this one */
+            c->win_base = (uintptr_t)fp - flo; c->win_lo = flo; c->win_len = flen;
+            const uint32_t r = run_window(c, n, count);
+            n = r & 0x7FFFFFFFu;
+            if (r & 0x80000000u) break;
         }
     }
     if (n > count) c->carry += n - count;                                     /* a native call counted past the tick's end */

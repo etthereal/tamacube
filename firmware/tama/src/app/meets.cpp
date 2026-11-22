@@ -3,6 +3,8 @@
 #include "meets.h"
 
 #include <esp_heap_caps.h>
+#include <xtensa_perfmon_access.h>
+#include <xtensa/xt_perf_consts.h>
 
 #include "../meets/meets_core.h"
 #include "../meets/meets_keys.h"
@@ -504,39 +506,171 @@ void meetsLoop() {
 
 // ---- serial commands that only make sense for the Meets ----------------------------------------------------------------
 
-// Speed test: tight loops running from SRAM (Thumb, then ARM).
-static void speedTest() {
-  MeetsCore *copy = (MeetsCore *)heap_caps_malloc(sizeof(MeetsCore), MALLOC_CAP_SPIRAM);  // only during the test
-  if (!copy)
-    return;
-  MeetsCore &saved = *copy;
-  memcpy(&saved, core, sizeof saved);
-  const uint32_t savedWords[2] = {meets_rd32(core, 0xF8000100u), meets_rd32(core, 0xF8000104u)};
-  for (int arm = 0; arm < 2; arm++) {
+// The same small loop twice, once in internal RAM (IRAM, where the interpreter is) and once in flash: is code in IRAM slower? (2026-11-22)
+static IRAM_ATTR __attribute__((noinline)) uint32_t loopInIram(const volatile uint32_t *p, int n) {
+  uint32_t s = 0;
+  for (int i = 0; i < n; i++)
+    s += *p ^ (uint32_t)i;
+  return s;
+}
+static __attribute__((noinline)) uint32_t loopInFlash(const volatile uint32_t *p, int n) {
+  uint32_t s = 0;
+  for (int i = 0; i < n; i++)
+    s += *p ^ (uint32_t)i;
+  return s;
+}
+
+// The chip's own performance counters (2026-11-22): what one emulated instruction costs in machine instructions, and where the cycles
+// that are not instructions go. Runs the test loop at `at` (set up by speedTest) once per pair of counters.
+struct PerfPair {
+  const char *what;
+  uint16_t sel0, mask0, sel1, mask1;
+};
+static void perfLoops(uint32_t at, int arm) {
+  static const PerfPair pairs[] = {
+      {"machine instructions / cycles", XTPERF_CNT_INSN, XTPERF_MASK_INSN_ALL, XTPERF_CNT_CYCLES, XTPERF_MASK_CYCLES},
+      {"data stalls / instruction stalls", XTPERF_CNT_D_STALL, XTPERF_MASK_D_STALL_ALL, XTPERF_CNT_I_STALL, XTPERF_MASK_I_STALL_ALL},
+      {"bubbles / exceptions", XTPERF_CNT_BUBBLES, XTPERF_MASK_BUBBLES_ALL, XTPERF_CNT_EXR, XTPERF_MASK_EXR_ALL},
+      {"register-dependency holds / jump bubbles", XTPERF_CNT_BUBBLES, XTPERF_MASK_BUBBLES_R_HOLD_REG_DEP, XTPERF_CNT_BUBBLES, XTPERF_MASK_BUBBLES_CTI},
+      {"taken branches / jumps (j, jx)", XTPERF_CNT_INSN, XTPERF_MASK_INSN_BRANCH_TAKEN, XTPERF_CNT_INSN, XTPERF_MASK_INSN_J | XTPERF_MASK_INSN_JX},
+      {"loads (unit 1) / stores (unit 1)", XTPERF_CNT_D_LOAD_U1, 0x0001, XTPERF_CNT_D_STORE_U1, 0x0001},
+      {"bank-conflict stalls / RAM busy stalls", XTPERF_CNT_D_STALL, XTPERF_MASK_D_STALL_BANK_CONFLICT, XTPERF_CNT_D_STALL, XTPERF_MASK_D_STALL_BUSY},
+      {"window exceptions / calls", XTPERF_CNT_EXR, XTPERF_MASK_EXR_WINDOW, XTPERF_CNT_INSN, XTPERF_MASK_INSN_CALL | XTPERF_MASK_INSN_CALLX},
+  };
+  const int N = 100000;
+  for (const PerfPair &p : pairs) {
     if (arm) {
-      meets_wr32(core, 0xF8000100u, 0xE2800001u);
-      meets_wr32(core, 0xF8000104u, 0xEAFFFFFDu);
+      meets_wr32(core, at, 0xE2800001u);
+      meets_wr32(core, at + 4, 0xEAFFFFFDu);
       core->cpsr = 0x400000D3u;
     } else {
-      meets_wr32(core, 0xF8000100u, 0xE7FD3001u);
+      meets_wr32(core, at, 0xE7FD3001u);
       core->cpsr = 0x400000F3u;
     }
-    core->r[15] = 0xF8000100u;
+    core->r[15] = at;
+    const esp_err_t e0 = xtensa_perfmon_init(0, p.sel0, p.mask0, 0, -1), e1 = xtensa_perfmon_init(1, p.sel1, p.mask1, 0, -1);
+    xtensa_perfmon_reset(0);
+    xtensa_perfmon_reset(1);
+    xtensa_perfmon_start();
+    meets_run(core, N);
+    xtensa_perfmon_stop();
+    Serial.printf("[perf] %s %s: %.1f / %.1f per emulated instruction%s\n", arm ? "ARM" : "Thumb", p.what, xtensa_perfmon_value(0) / (double)N,
+                  xtensa_perfmon_value(1) / (double)N, e0 || e1 ? " (counter set-up failed)" : "");
+  }
+}
+
+// Speed test: tight loops running from SRAM (Thumb, then ARM).
+static void speedTest() {
+  const uint8_t wasOff = core->powered_off;
+  core->powered_off = 0;  // the toy may be asleep (meets_run runs nothing then): put back at the end
+  // The test loop at an SRAM address whose low bytes no hook uses: a hooked address goes through the hook checks on every pass, and the
+  // first test (F8000100) did on the Thumb loop's second instruction.
+  uint32_t at = 0xF8000100u;
+  for (uint32_t k = 0; k < 32; k++) {
+    const uint32_t t = 0xF8000100u + 8u * k;
+    if (!core->hookmask[t & 0xFF] && !core->hookmask[(t + 2) & 0xFF] && !core->hookmask[(t + 4) & 0xFF]) {
+      at = t;
+      break;
+    }
+  }
+  {
+    int hooks = 0;
+    for (int i = 0; i < 256; i++)
+      hooks += core->hookmask[i] != 0;
+    Serial.printf("[meets] hook slots set: %d of 256 ([00] %d, [02] %d, [04] %d); test loop at %08lx\n", hooks, core->hookmask[0], core->hookmask[2],
+                  core->hookmask[4], (unsigned long)at);
+  }
+  {
+    static volatile uint32_t word = 1;
+    const uint32_t k0 = esp_cpu_get_cycle_count();
+    uint32_t s = loopInIram(&word, 300000);
+    const uint32_t k1 = esp_cpu_get_cycle_count();
+    s += loopInFlash(&word, 300000);
+    const uint32_t k2 = esp_cpu_get_cycle_count();
+    Serial.printf("[meets] the same loop: in IRAM %.1f, in flash %.1f cycles/pass%s\n", (k1 - k0) / 300000.0, (k2 - k1) / 300000.0, s == 1 ? " " : "");
+  }
+  MeetsCore *copy = (MeetsCore *)heap_caps_malloc(sizeof(MeetsCore), MALLOC_CAP_SPIRAM);  // only during the test
+  if (!copy) {
+    core->powered_off = wasOff;
+    return;
+  }
+  MeetsCore &saved = *copy;
+  memcpy(&saved, core, sizeof saved);
+  const uint32_t savedWords[2] = {meets_rd32(core, at), meets_rd32(core, at + 4)};
+  for (int arm = 0; arm < 2; arm++) {
+    if (arm) {
+      meets_wr32(core, at, 0xE2800001u);
+      meets_wr32(core, at + 4, 0xEAFFFFFDu);
+      core->cpsr = 0x400000D3u;
+    } else {
+      meets_wr32(core, at, 0xE7FD3001u);
+      core->cpsr = 0x400000F3u;
+    }
+    core->r[15] = at;
     core->r[0] = 0;
     core->hle = 0;
     core->idle_passes = 0;
     const uint64_t t0 = esp_timer_get_time();
+    const uint32_t k0 = esp_cpu_get_cycle_count();
     meets_run(core, 300000);
+    const uint32_t k1 = esp_cpu_get_cycle_count();
     const uint64_t dt = esp_timer_get_time() - t0;
-    Serial.printf("[meets] %s loop from SRAM: %.3f us/instr (%.2f Minstr/s)\n", arm ? "ARM" : "Thumb", dt / 300000.0,
-                  300000.0 / dt);
+    Serial.printf("[meets] %s loop from SRAM: %.3f us/instr (%.2f Minstr/s), %.0f cycles/instr\n", arm ? "ARM" : "Thumb", dt / 300000.0,
+                  300000.0 / dt, (k1 - k0) / 300000.0);
   }
-  meets_wr32(core, 0xF8000100u, savedWords[0]);
-  meets_wr32(core, 0xF8000104u, savedWords[1]);
+  perfLoops(at, 0);
+  perfLoops(at, 1);
+  // Where those cycles go (2026-11-22): the step functions alone on the same instruction (no run loop), and a plain loop for the clock.
+  {
+    const uint32_t k0 = esp_cpu_get_cycle_count();
+    meets_bench_step(core, at, 0x3001u, 1, 300000);  // Thumb adds r0, #1
+    const uint32_t k1 = esp_cpu_get_cycle_count();
+    meets_bench_step(core, at, 0xE2800001u, 0, 300000);  // ARM add r0, r0, #1
+    const uint32_t k2 = esp_cpu_get_cycle_count();
+    volatile uint32_t spin = 0;
+    for (int i = 0; i < 300000; i++)
+      spin = spin + 1;
+    const uint32_t k3 = esp_cpu_get_cycle_count();
+    Serial.printf("[meets] step alone: Thumb %.0f, ARM %.0f cycles/instr; plain C loop %.1f cycles/pass; CPU %lu MHz\n", (k1 - k0) / 300000.0,
+                  (k2 - k1) / 300000.0, (k3 - k2) / 300000.0, (unsigned long)getCpuFrequencyMhz());
+  }
+  // What a memory read costs (2026-11-22, the fast paths changed nothing, so the time is not in the decoding): the same word read 300,000
+  // times from the game's SRAM (PSRAM), from a table in flash, and from internal RAM; then reads that walk 64 KB of PSRAM and of flash.
+  {
+    static const uint32_t flashTable[4096] = {1, 2, 3};  // const: placed in flash (read through the cache like the decoder's jump tables)
+    uint32_t *internal = (uint32_t *)heap_caps_malloc(64, MALLOC_CAP_INTERNAL);
+    const volatile uint32_t *where[3] = {(const volatile uint32_t *)(core->sram + 0x100), flashTable, internal};
+    const char *names[3] = {"PSRAM", "flash", "internal"};
+    uint32_t sum = 0;
+    for (int w = 0; w < 3; w++) {
+      if (!where[w])
+        continue;
+      const uint32_t k0 = esp_cpu_get_cycle_count();
+      for (int i = 0; i < 300000; i++)
+        sum += where[w][0];
+      const uint32_t k1 = esp_cpu_get_cycle_count();
+      Serial.printf("[meets] read the same word from %s: %.1f cycles\n", names[w], (k1 - k0) / 300000.0);
+    }
+    for (int w = 0; w < 2; w++) {  // a new 32-byte line each time, 64 KB round: as when the cache does not hold it
+      const volatile uint8_t *base = w ? (const volatile uint8_t *)flashTable : (const volatile uint8_t *)core->sram;
+      const uint32_t span = w ? sizeof flashTable : 65536u;
+      const uint32_t k0 = esp_cpu_get_cycle_count();
+      for (uint32_t i = 0; i < 30000; i++)
+        sum += base[(i * 32u) % span];
+      const uint32_t k1 = esp_cpu_get_cycle_count();
+      Serial.printf("[meets] read a new line of %s each time: %.1f cycles\n", w ? "flash (16 KB)" : "PSRAM (64 KB)", (k1 - k0) / 30000.0);
+    }
+    heap_caps_free(internal);
+    if (sum == 0x12345678u)
+      Serial.println("");
+  }
+  meets_wr32(core, at, savedWords[0]);
+  meets_wr32(core, at + 4, savedWords[1]);
   memcpy(core, &saved, sizeof saved);
   heap_caps_free(copy);
   core->hle = 1;
   core->idle_passes = 1;
+  core->powered_off = wasOff;
 }
 
 bool meetsConsole(int command) {
