@@ -79,6 +79,17 @@ static void onFlush(MeetsCore *c, void *) {
     memcpy(&E->lcd.gram[y][0], frame + y * 128, 256);
 }
 
+// The connection chime (Download, App, Visit) is C-E-G two octaves below the menu sound's C-E-G: 262 / 330 / 392 Hz, the game's lowest notes.
+// The piezo-like filter turns a square wave that low into a buzz of clicks that sounds deep and distorted on the board's speaker, so those three
+// notes play two octaves up, like the menu sound (user's choice, 22 November). The other low sounds (the 185 Hz cancel beep, 294 Hz) stay as they are.
+static double chimeNote(double hz) {
+  static const double low[] = {261.8, 329.8, 392.0};
+  for (double n : low)
+    if (fabs(hz - n) < 1.5)
+      return hz * 4;
+  return hz;
+}
+
 static void pushToneEvent(double t, float hz, uint8_t on) {
   auto *ev = &E->tone_ev[E->tone_ev_w % TONE_EV_N];
   ev->cyc = 0;
@@ -116,7 +127,7 @@ static void onTone(MeetsCore *c, void *, int on, double hz, uint32_t ticks) {
   }
   if (t < lastOutput)
     t = lastOutput;
-  pushToneEvent(t, (float)hz, on ? 1 : 0);
+  pushToneEvent(t, (float)chimeNote(hz), on ? 1 : 0);
   lastTick = tick;
   lastOutput = t;
 }
