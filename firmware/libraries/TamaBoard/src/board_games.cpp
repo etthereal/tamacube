@@ -616,8 +616,8 @@ static bool listRomFile(File &f, void *context) {
   return *t.count < t.max;
 }
 
-// An app's slot, only if an app image is really in it. The Pix slot (app2) is the old end of app0 and may still hold the tail of an
-// older, larger Tamagotchi app: there the image's description block must be readable too (as the Tamagotchi app checks it).
+// An app's slot, only if an app image is really in it. The Pix slot (app2) has been part of other areas (the end of app0, then the
+// end of "smartrom") and may still hold what they left: there the image's description block must be readable too (as the Tamagotchi app checks it).
 static const esp_partition_t *appPartition(BoardApp app) {
   const esp_partition_subtype_t subtype = app == BOARD_APP_SMART ? ESP_PARTITION_SUBTYPE_APP_OTA_1
                                           : app == BOARD_APP_PIX ? ESP_PARTITION_SUBTYPE_APP_OTA_2

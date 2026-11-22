@@ -1,3 +1,5 @@
+#include "../flavor.h"
+#if TAMA_HAS_MEETS   /* the whole file: see flavor.h */
 /* Where the loaded firmware build keeps what the core hooks into (see MeetsFw in meets_core.h), found by looking for the code itself:
  * no table of builds. Every Meets / On / SOME build is compiled from the same sources, so the code at each hook is the same in all of them,
  * only at another address. Each pattern below is that code in the English v058, masked where builds legitimately differ (the offset of a
@@ -221,3 +223,4 @@ void meets_time_prefill(MeetsCore *c, int month, int day, int hour, int minute)
         break;
     }
 }
+#endif  /* TAMA_HAS_MEETS */

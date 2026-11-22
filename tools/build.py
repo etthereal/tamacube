@@ -33,8 +33,11 @@ ESP32_INDEX = "https://espressif.github.io/arduino-esp32/package_esp32_index.jso
 DISPLAY_LIBRARY = "GFX Library for Arduino@1.6.6"
 FQBN = "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=custom,CDCOnBoot=cdc,USBMode=hwcdc"
 FLAGS = "-DESP32=ESP32 -DCORE_DEBUG_LEVEL=0 -DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1 -DARDUINO_USB_MSC_ON_BOOT=0 -DARDUINO_USB_DFU_ON_BOOT=0"
-APPS = ["tama", "smart", "pix"]
-APP_PARTITIONS = {"tama": "app0", "smart": "app1", "pix": "app2"}  # which slot of the partition table each app goes into
+APPS = ["tama", "meets", "smart", "pix"]
+APP_PARTITIONS = {"tama": "app0", "meets": "app3", "smart": "app1", "pix": "app2"}  # which slot of the partition table each app goes into
+# The Meets / On app is the Tamagotchi app's sketch built a second time with a flag (firmware/tama/src/flavor.h says why).
+APP_SKETCH = {"meets": "tama"}  # app -> the sketch folder it is built from, where that is not its own name
+APP_FLAGS = {"meets": " -DTAMA_APP_MEETS"}
 
 
 def read_partitions(path):
@@ -125,9 +128,9 @@ def sync_pix_core():
 
 
 def build(app, board="waveshare"):
-    sketch = os.path.join(FIRMWARE, app)
+    sketch = os.path.join(FIRMWARE, APP_SKETCH.get(app, app))
     out = os.path.join(BUILD, app if board == "waveshare" else "%s-%s" % (app, board))
-    flags = FLAGS + (" -DTAMA_BOARD_DEVKIT" if board == "devkit" else "")
+    flags = FLAGS + APP_FLAGS.get(app, "") + (" -DTAMA_BOARD_DEVKIT" if board == "devkit" else "")
     extra = []
     if os.path.exists(os.path.join(sketch, "hot.ld")):  # code placed in internal instruction RAM (smart: the translated firmware; pix: the ARM interpreter)
         extra = ["--build-property", "compiler.c.elf.extra_flags=-Wl,-T,%s" % os.path.join(sketch, "hot.ld").replace("\\", "/")]
@@ -168,8 +171,9 @@ def main():
         print("prebuilt/devkit/ holds the test unit's firmware (flash: bootloader 0x0, partitions 0x8000, tama 0x10000)")
         return
 
-    first = open(os.path.join(FIRMWARE, APPS[0], "partitions.csv")).read()
-    for other in APPS[1:]:
+    sketches = [a for a in APPS if a not in APP_SKETCH]
+    first = open(os.path.join(FIRMWARE, sketches[0], "partitions.csv")).read()
+    for other in sketches[1:]:
         if open(os.path.join(FIRMWARE, other, "partitions.csv")).read() != first:
             sys.exit("firmware/%s/partitions.csv and firmware/%s/partitions.csv must be identical (the apps share the chip)." % (APPS[0], other))
     if args.setup:
@@ -191,7 +195,7 @@ def main():
     files = manifest.get("files", {})
     for app in apps:
         out = build(app)
-        image = os.path.join(out, "%s.ino.%s" % (app, "bin"))
+        image = os.path.join(out, "%s.ino.%s" % (APP_SKETCH.get(app, app), "bin"))
         size, slot = os.path.getsize(image), int(SLOTS[app], 0)
         print("%s: %d bytes of its %d-byte slot (%.0f%%, %d left)" % (app, size, slot, 100.0 * size / slot, slot - size))
         if size > slot:  # not copied: prebuilt/ keeps the last image that fits

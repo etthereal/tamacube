@@ -1,3 +1,5 @@
+#include "../flavor.h"
+#if TAMA_HAS_MEETS   /* the whole file: see flavor.h */
 /* Native replacement for the firmware's per-pixel compositor (derivation in docs/research-notes.md). Reads the object table / sprite data through the core's memory. */
 #include "meets_core.h"
 #include <string.h>
@@ -100,3 +102,4 @@ void meets_hle_fill_pal(MeetsCore *c, uint32_t y0, uint32_t y1, uint32_t x0, uin
         y = (y + 1) & 0xFF; if (y1 < y) break;
     }
 }
+#endif  /* TAMA_HAS_MEETS */

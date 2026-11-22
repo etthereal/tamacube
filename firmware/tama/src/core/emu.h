@@ -7,6 +7,12 @@
 #include <stddef.h>
 #ifdef ARDUINO
 #include "esp_attr.h"
+#ifdef TAMA_APP_MEETS
+/* The Meets / On app (../flavor.h) never runs this core: its code stays in flash there, and the 82 KB of internal instruction RAM it
+ * takes in the Tamagotchi app are free for the Bluetooth controller. */
+#undef IRAM_ATTR
+#define IRAM_ATTR
+#endif
 #else
 #define IRAM_ATTR
 #endif

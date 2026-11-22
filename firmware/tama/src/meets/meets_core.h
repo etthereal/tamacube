@@ -124,7 +124,10 @@ struct MeetsCore {
     uint32_t fv_ret, fv_sp, fv_off, fv_n, fv_hash, fv_src, fv_dst, fv_count;
     int      fv_kind;
     int      wait_found;          /* the ROM has the three timer waits */
+    uint32_t wait_pc[3], wait_flags;   /* where their loops are, and the byte whose bits 01, 04 and 20 they wait for */
     uint32_t wait_stops;          /* ticks ended early because the firmware was waiting for a timer */
+    int      slow_timer_found;    /* the ROM has the third timer's interrupt code (the 0.1 s countdown that paces the room's animation) */
+    uint32_t slow_timer_count, slow_timer_sub;   /* SRAM: its count (16 bits, ticks left, 0 = stopped) and the 0..99 tick counter that steps it */
     uint32_t verify_ok, verify_bad, verify_ret, verify_sp, verify_r0, verify_out[2], verify_val[2], verify_last[4];
     int      verify_kind, verify_writes;
     uint64_t verify_t0;           /* instructions run when the verified call started (what the real code cost) */
@@ -132,6 +135,11 @@ struct MeetsCore {
     uint32_t nat_feat[3];         /* debug: the scan's palette steps and bytes looked at */
     uint64_t charged;             /* instructions counted for work done natively (included in instr) */
     uint32_t carry;               /* counted native work that ran past the end of a tick: the next ticks give it their time, as the real code would have taken it */
+    uint32_t run_cap;             /* the instructions the host gives a tick (the last meets_run of a tick's size): what native work is measured against */
+    /* ---- the Bluetooth module's port (C0080000, SPI): the firmware sends a byte (+8), waits for bits 0-2 of +C and reads the byte that came back (+10) ---- */
+    uint8_t (*on_module)(MeetsCore *c, void *user, uint8_t out);   /* the module's answer to a byte; NULL = no module: every byte comes back 0, at once */
+    int      mod_rx;              /* a received byte is waiting */
+    void   (*on_module_reset)(MeetsCore *c, void *user);   /* the firmware let the module's reset line go (GPIO 0x2C, C0000044 bit 12, 0 -> 1): it starts afresh */
 };
 
 /* setup: the caller provides the SRAM (256 KB, zeroed) and loads rom[] granules; then meets_reset() */
@@ -147,6 +155,11 @@ void     meets_wr32(MeetsCore *c, uint32_t a, uint32_t v);
  * open with those defaults it writes the real time into the screen's fields and presses B three times (set c->time_keys into the key pins) so the
  * cursor walks to the minute and every field is drawn; it keeps hour and minute current until the player changes something. */
 void meets_time_prefill(MeetsCore *c, int month, int day, int hour, int minute);
+/* The firmware's third timer: a countdown in ticks that its interrupt code steps down by 100 every 100 ticks and that sets bit 20 of the
+ * timer flags when it runs out (the room's animation is paced by it, 500 a frame). meets_slow_timer: the ticks left (0 = stopped, or the
+ * build's code was not found). meets_slow_timer_expire: a running countdown runs out at the next tick. */
+uint32_t meets_slow_timer(MeetsCore *c);
+void     meets_slow_timer_expire(MeetsCore *c);
 uint8_t *meets_rom_wptr(MeetsCore *c, uint32_t off, int *oom);     /* writable byte of the flash image (copy on write), marks the page dirty */
 uint32_t meets_picture_addr(MeetsCore *c);                 /* in on_flush: where the LCD transfer reads the 128x128 picture from (the DMA source register), 0 = not a picture */
 /* native renderer entry points (meets_hle.c) */

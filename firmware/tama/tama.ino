@@ -127,6 +127,9 @@ void setup() {
   Serial.setTxTimeoutMs(0);  // never block the emulator when no serial monitor is attached
   delay(300);
   Serial.printf("\n[tama] Tama-emu32 %s boot\n", TAMA_EMU32_VERSION);
+#ifdef TAMA_APP_MEETS
+  Serial.println("[tama] this is the Meets / On app (app3)");  // src/flavor.h
+#endif
 
   consoleBootMark("gfx");
   displayBegin();

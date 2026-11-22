@@ -6,6 +6,9 @@
 #pragma once
 #include <Arduino.h>
 
+#include "../flavor.h"
+
+#if TAMA_HAS_MEETS
 // Creates the core on the ROM granules romLoad() put in E->ovl.
 void meetsStart();
 
@@ -19,3 +22,10 @@ bool meetsPersistStep();
 bool meetsConsole(int command);
 // The 128x128 picture as the firmware drew it (for the 'L' capture).
 void meetsCopyPicture(uint16_t *image128);
+#else  // the Tamagotchi app: the Meets / On has its own app (flavor.h); a Meets ROM never gets as far as these
+static inline void meetsStart() {}
+static inline void meetsLoop() {}
+static inline bool meetsPersistStep() { return false; }
+static inline bool meetsConsole(int) { return false; }
+static inline void meetsCopyPicture(uint16_t *) {}
+#endif

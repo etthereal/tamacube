@@ -1,3 +1,5 @@
+#include "../flavor.h"
+#if TAMA_HAS_MEETS   /* the whole file: see flavor.h */
 /* See meets_core.h */
 #include "meets_core.h"
 #include <string.h>
@@ -255,6 +257,9 @@ static void mmio_log(MeetsCore *c, uint32_t w)
     if (meets_mmio_log_n < 512) { meets_mmio_log_addr[meets_mmio_log_n] = w; meets_mmio_log_pc[meets_mmio_log_n] = c->r[15]; meets_mmio_log_count[meets_mmio_log_n++] = 1; }
 }
 #endif
+#ifdef MEETS_IO_TRACE
+void meets_io_trace(MeetsCore *c, int write, uint32_t a, uint32_t v, int size);   /* PC test: every register access (the test provides it) */
+#endif
 MEETS_IRAM static uint32_t mmio_read(MeetsCore *c, uint32_t a, int size)
 {
     uint32_t w = a & ~3u, v;
@@ -270,10 +275,15 @@ MEETS_IRAM static uint32_t mmio_read(MeetsCore *c, uint32_t a, int size)
         case 0xD0000064u: mm_set(c, w, 0); break;
         case 0xC0150004u: mm_set(c, w, 0); break;
         case 0xC0090010u: mm_set(c, w, 1); break;
+        case 0xC008000Cu: mm_set(c, w, (mm_w(c, w) & ~7u) | (c->mod_rx ? 1u : 0u)); break;   /* the module's port: bits 0-2 = received bytes waiting */
+        case 0xC0080010u: c->mod_rx = 0; break;                                              /* ... and reading the byte takes it */
         default: break;
         }
         v = mm_w(c, w);
     }
+#ifdef MEETS_IO_TRACE
+    meets_io_trace(c, 0, a, size == 4 ? v : (v >> ((a & 3) * 8)) & (size == 2 ? 0xFFFFu : 0xFFu), size);
+#endif
     if (size == 4) return v;
     return (v >> ((a & 3) * 8)) & (size == 2 ? 0xFFFFu : 0xFFu);
 }
@@ -296,6 +306,10 @@ MEETS_IRAM static void mmio_write(MeetsCore *c, uint32_t a, uint32_t v, int size
 #ifdef MEETS_MMIO_LOG
     if (meets_mmio_wlog_n < 4096 && ((a >> 12) == 0xC0040 || (a & ~3u) == 0xD0000078u || (a >> 12) == 0xC0090)) { meets_mmio_wlog_addr[meets_mmio_wlog_n] = a; meets_mmio_wlog_val[meets_mmio_wlog_n] = v; meets_mmio_wlog_pc[meets_mmio_wlog_n++] = c->r[15]; }
 #endif
+#ifdef MEETS_IO_TRACE
+    meets_io_trace(c, 1, a, v, size);
+#endif
+    const uint32_t gpio_before = (a & ~3u) == 0xC0000044u ? mm_w(c, 0xC0000044u) : 0;   /* the Bluetooth module's reset line (below) */
     if (a - 0xC0020000u < 0x1000u) { tmr_write(c, a - 0xC0020000u, v); return; }
     if (a - 0xC0040000u < 0x100u) rtc_write(c, a - 0xC0040000u, v);    /* and kept below, so the enables at +58 read back */
     else if (a == 0xC009000Cu) {                                          /* I2C: a transfer to or from the clock chip */
@@ -310,9 +324,16 @@ MEETS_IRAM static void mmio_write(MeetsCore *c, uint32_t a, uint32_t v, int size
     }
     if (a == 0xC0150000u) { int cs = (v >> 6) & 1; if (cs && !c->spi_cs) spi_begin(c); if (!cs && c->spi_cs) spi_end(c); c->spi_cs = (uint8_t)cs; }
     else if (a == 0xC0150008u) { uint8_t rx = spi_xfer(c, (uint8_t)v); mm_set(c, 0xC015000Cu, rx); }
+    else if (a == 0xC0080008u) {                                          /* the Bluetooth module's port (SPI): a byte out, the byte that came back */
+        const uint8_t rx = c->on_module ? c->on_module(c, c->user, (uint8_t)v) : 0;   /* nothing there: the line reads 0 */
+        mm_set(c, 0xC0080010u, rx); c->mod_rx = 1;
+    }
     else if (a == 0xD0500140u && (v & 0xFFFFu) == 0x20D3u) { if (c->on_flush) c->on_flush(c, c->user); }     /* 0x20D3 = start of the LCD frame transfer (the 0x2083 / 0x20A3 strobes are the byte-wise command/data writes of the LCD init) */
     uint8_t *p = mm_page(c, a); if (!p) return;
     if (size == 4) memcpy(p + (a & 0xFFF), &v, 4); else if (size == 2) memcpy(p + (a & 0xFFF), &v, 2); else p[a & 0xFFF] = (uint8_t)v;
+    /* GPIO 0x2C (port C0000044 bit 12) is the Bluetooth module's reset, low = held (routines 20003ed4 / 20003fa8 in v058): let go, the
+     * module starts afresh and the firmware waits for it to say so (status 0x8040), else it resets it again every 110 ms */
+    if ((a & ~3u) == 0xC0000044u && !(gpio_before & 0x1000u) && (mm_w(c, 0xC0000044u) & 0x1000u) && c->on_module_reset) c->on_module_reset(c, c->user);
 }
 
 static inline __attribute__((always_inline)) uint32_t rd_(MeetsCore *c, uint32_t a, int size)
@@ -688,12 +709,78 @@ uint32_t meets_nat_log_n;
 uint32_t meets_nat_log_kinds = 7;                                               /* which kinds are logged (a bit each) */
 #endif
 
-/* The firmware's three timer waits: each spins until the tick's interrupt handler sets its bit in this byte. Interrupts only arrive at the start of a tick, so with the bit clear nothing can change before the next one. */
-#define NATIVE_WAIT_FLAGS 0xF800D780u
-#define NATIVE_WAIT_CODE  0x20164420u
-#define NATIVE_WAIT_BYTES 192u
-#define NATIVE_WAIT_HASH  0x112FB824u
-static const struct { uint32_t pc, bit; } NATIVE_WAITS[3] = { {0x20164486u, 0x01u}, {0x201644AAu, 0x04u}, {0x201644CEu, 0x20u} };
+/* The firmware's three timer waits: each spins until the tick's interrupt handler sets its bit in a flags byte. Interrupts only arrive at
+ * the start of a tick, so with the bit clear nothing can change before the next one, and the rest of the tick is not run.
+ * They are the same code in every build, at another address and with the flags byte elsewhere in SRAM (the On Magic's were the only
+ * ones known until 2026-11-19, so every other build span through them at full cost):
+ *     ldr r1,=flags ; movs r2,#bit ; mov r8,r8 ; ldrb r3,[r1] ; tst r2,r3 ; beq (the mov)
+ * three times, 0x24 bytes apart, for the bits 01, 04 and 20. Found here by that code; a fourth loop like them elsewhere is left alone. */
+static const uint8_t NATIVE_WAIT_BITS[3] = {0x01u, 0x04u, 0x20u};
+#define NATIVE_WAIT_SPACING 0x24u
+static void native_find_waits(MeetsCore *c)
+{
+    static const uint8_t body[8] = {0xc0, 0x46, 0x0b, 0x78, 0x1a, 0x42, 0xfb, 0xd0};   /* from the mov to the beq */
+    c->wait_found = 0;
+    for (uint32_t blk = 0; blk < 0x300000u && !c->wait_found; blk += MEETS_GRAN_SIZE) {
+        const uint8_t *m = c->rom[blk >> MEETS_GRAN_SHIFT];
+        if (!m || m == c->rom_ff) continue;
+        for (uint32_t o = 4; o + 2 * NATIVE_WAIT_SPACING + 8 <= MEETS_GRAN_SIZE; o += 2) {
+            if (m[o] != body[0] || m[o + 1] != body[1]) continue;
+            uint32_t flags = 0; int k;
+            for (k = 0; k < 3; k++) {
+                const uint8_t *w = m + o + NATIVE_WAIT_SPACING * (uint32_t)k;
+                if (memcmp(w, body, 8) || w[-1] != 0x22 || w[-2] != NATIVE_WAIT_BITS[k] || w[-3] != 0x49) break;
+                const uint32_t at = blk + o + NATIVE_WAIT_SPACING * (uint32_t)k - 4, lit = ((at + 4) & ~3u) + 4u * w[-4];
+                const uint32_t v = (uint32_t)rom_rd8(c, lit) | (uint32_t)rom_rd8(c, lit + 1) << 8 | (uint32_t)rom_rd8(c, lit + 2) << 16 | (uint32_t)rom_rd8(c, lit + 3) << 24;
+                if (k && v != flags) break;
+                flags = v;
+            }
+            if (k < 3 || flags - MEETS_SRAM_BASE >= MEETS_SRAM_SIZE) continue;
+            for (k = 0; k < 3; k++) c->wait_pc[k] = MEETS_ROM_BASE + blk + o + NATIVE_WAIT_SPACING * (uint32_t)k;
+            c->wait_flags = flags; c->wait_found = 1;
+            break;
+        }
+    }
+}
+
+/* The third timer's part of the tick interrupt, the same code in every build:
+ *     ldr r3,=count ; ldrh r3,[r3] ; cmp r3,#0 ; beq (stopped) ; ldr r2,=sub ; ldrh r2,[r2] ; cmp r2,#99 ; bls (not yet) ;
+ *     cmp r3,#100 ; bls (runs out: count = 0, flags |= 20) ; subs r3,#100 ; ...        and sub = 0 again
+ * `sub` counts ticks and is held at 0 while the timer is stopped. Found here by the code from the first cmp of the second line back. */
+static void native_find_slow_timer(MeetsCore *c)
+{
+    c->slow_timer_found = 0;
+    for (uint32_t blk = 0; blk < 0x300000u && !c->slow_timer_found; blk += MEETS_GRAN_SIZE) {
+        const uint8_t *m = c->rom[blk >> MEETS_GRAN_SHIFT];
+        if (!m || m == c->rom_ff) continue;
+        for (uint32_t o = 12; o + 10 <= MEETS_GRAN_SIZE; o += 2) {
+            const uint8_t *w = m + o;
+            if (w[0] != 0x63 || w[1] != 0x2a || w[3] != 0xd9 || w[4] != 0x64 || w[5] != 0x2b || w[7] != 0xd9 || w[8] != 0x64 || w[9] != 0x3b) continue;
+            if (w[-1] != 0x88 || w[-2] != 0x12 || w[-3] != 0x4a || w[-5] != 0xd0 || w[-7] != 0x2b || w[-8] != 0x00 || w[-9] != 0x88 || w[-10] != 0x1b || w[-11] != 0x4b) continue;
+            uint32_t v[2];
+            for (int k = 0; k < 2; k++) {
+                const uint32_t at = blk + o - (k ? 4u : 12u), lit = ((at + 4) & ~3u) + 4u * w[k ? -4 : -12];
+                v[k] = (uint32_t)rom_rd8(c, lit) | (uint32_t)rom_rd8(c, lit + 1) << 8 | (uint32_t)rom_rd8(c, lit + 2) << 16 | (uint32_t)rom_rd8(c, lit + 3) << 24;
+            }
+            if (v[0] - MEETS_SRAM_BASE >= MEETS_SRAM_SIZE - 1 || v[1] - MEETS_SRAM_BASE >= MEETS_SRAM_SIZE - 1) continue;
+            c->slow_timer_count = v[0]; c->slow_timer_sub = v[1]; c->slow_timer_found = 1;
+            break;
+        }
+    }
+}
+uint32_t meets_slow_timer(MeetsCore *c)
+{
+    if (!c->slow_timer_found) return 0;
+    const uint8_t *p = c->sram + (c->slow_timer_count - MEETS_SRAM_BASE);
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8;
+}
+void meets_slow_timer_expire(MeetsCore *c)
+{
+    if (!meets_slow_timer(c)) return;                                          /* stopped: nothing waits for it */
+    uint8_t *p = c->sram + (c->slow_timer_count - MEETS_SRAM_BASE), *s = c->sram + (c->slow_timer_sub - MEETS_SRAM_BASE);
+    p[0] = 1; p[1] = 0;                                                        /* the interrupt code's own way out: sub above 99 and count not above 100 */
+    s[0] = 100; s[1] = 0;
+}
 
 /* Finds the palette entry (key0, key1) of an image, then the first pixel in it with that colour. x and y come back flipped if the flags say so. */
 MEETS_IRAM static int native_scan(MeetsCore *c, uint32_t img, uint32_t key0, uint32_t key1, uint32_t flags, uint32_t *xo, uint32_t *yo)
@@ -841,16 +928,16 @@ static void native_marks(MeetsCore *c)
 {
     const uint32_t sites[3] = {c->fw->nat_scan, c->fw->nat_same_id, c->fw->nat_bit};
     if (c->native_found) for (int k = 0; k < 3; k++) if (sites[k]) c->hookmask[sites[k] & 0xFF] = 1;
-    if (c->wait_found) for (int k = 0; k < 3; k++) c->hookmask[NATIVE_WAITS[k].pc & 0xFF] = 1;
+    if (c->wait_found) for (int k = 0; k < 3; k++) c->hookmask[c->wait_pc[k] & 0xFF] = 1;
     if (c->flash_found) { c->hookmask[NATIVE_FLASH_WRITE & 0xFF] = 1; c->hookmask[NATIVE_SAVE_LOOP & 0xFF] = 1; c->hookmask[NATIVE_SAVE_DONE & 0xFF] = 1; c->hookmask[NATIVE_SAVE_FAIL & 0xFF] = 1; }
 }
 static void native_find(MeetsCore *c)
 {
     c->native_found = c->fw->nat_scan || c->fw->nat_same_id;
     c->native = c->native_found;
-    uint32_t h = 2166136261u;
-    for (uint32_t i = 0; i < NATIVE_WAIT_BYTES; i++) h = (h ^ rom_rd8(c, (NATIVE_WAIT_CODE & 0xFFFFFF) + i)) * 16777619u;
-    c->wait_found = c->fw && h == NATIVE_WAIT_HASH;
+    uint32_t h;
+    native_find_waits(c);
+    native_find_slow_timer(c);
     c->flash_found = c->fw != NULL;
     for (int k = 0; k < 2; k++) {
         h = 2166136261u;
@@ -926,8 +1013,15 @@ static int flash_write_hle(MeetsCore *c)
     if (lr & 1) { c->cpsr |= F_T; c->r[15] = lr & ~1u; } else { c->cpsr &= ~F_T; c->r[15] = lr & ~3u; }
     return 1;
 }
+/* Work done natively is counted in the instructions the toy would have run for it, and the toy runs c->ipt of them in a tick. A host
+ * that only gives a tick `run_cap` instructions (the board: about 1,400 of the toy's 22,000) must not take that work out of them one for
+ * one: a 256-byte flash write (13,800 instructions, 0.6 of a tick on the toy) took ten ticks, all with interrupts off, so every save
+ * stood the game and its sound still about 16 times longer than on the toy (2026-11-19). It takes the same share of the tick as on the toy. */
+#define NAT_SHARE(cost) ((c->ipt && c->run_cap && c->run_cap < c->ipt) ? (uint32_t)(((uint64_t)(cost) * c->run_cap + c->ipt - 1) / c->ipt) : (uint32_t)(cost))
+
 MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
 {
+    if (count >= 256) c->run_cap = count;                                      /* a tick's worth (the single steps that finish an interrupt handler are not) */
     uint32_t n = 0, flo = 0, flen = 0; const uint8_t *fp = NULL;               /* the window of memory the program counter is in (a flash granule or the SRAM): instructions are fetched straight from it */
     if (c->powered_off) { c->at_gate = 1; return 0; }                          /* asleep: nothing runs (and it counts as idle) */
     c->stop = 0; c->idle_count = 0; c->inval = 0; c->at_gate = 0;
@@ -967,7 +1061,7 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
                     for (int k = 0; k < writes; k++) WR16(out[k], val[k]);
                     c->native_calls[kind]++;
                     if (lr & 1) { c->cpsr |= F_T; c->r[15] = lr & ~1u; } else { c->cpsr &= ~F_T; c->r[15] = lr & ~3u; }
-                    const uint32_t cost = native_cost(c, kind);                          /* the real code's instructions: emulated time keeps its pace */
+                    const uint32_t cost = NAT_SHARE(native_cost(c, kind));               /* the real code's instructions: emulated time keeps its pace */
                     c->charged += cost - 1; n += cost; continue;
                 }
                 if (kind >= 0 && !c->verify_ret) {                                       /* verify: note the answer, let the real code run */
@@ -977,10 +1071,10 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
                     c->verify_t0 = c->instr + n; c->nat_cost[1] = native_cost(c, kind);
                 }
             }
-            if (c->flash_found && native_flash_hook(c, pc)) { c->charged += c->hle_cost - 1; n += c->hle_cost; continue; }
+            if (c->flash_found && native_flash_hook(c, pc)) { const uint32_t cost = NAT_SHARE(c->hle_cost); c->charged += cost - 1; n += cost; continue; }
             if (c->wait_found && c->native == 1 && c->idle_passes && (c->cpsr & F_T) && (c->cpsr & 0x1F) != 0x12)
                 for (int k = 0; k < 3; k++)
-                    if (pc == NATIVE_WAITS[k].pc && !(RD8(NATIVE_WAIT_FLAGS) & NATIVE_WAITS[k].bit)) { c->stop = 1; c->wait_stops++; }   /* the rest of this tick would only spin */
+                    if (pc == c->wait_pc[k] && !(RD8(c->wait_flags) & NATIVE_WAIT_BITS[k])) { c->stop = 1; c->wait_stops++; }   /* the rest of this tick would only spin */
             if (c->hle && (pc == c->fw->fill_g || pc == c->fw->fill_pal)) {
                 uint32_t lr = c->r[14];
                 uint64_t px0 = c->hle_px[0] + c->hle_px[1], it0 = c->hle_iter;
@@ -989,7 +1083,7 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
                 if (lr & 1) { c->cpsr |= F_T; c->r[15] = lr & ~1u; } else { c->cpsr &= ~F_T; c->r[15] = lr & ~3u; }
                 n++; continue;
             }
-            if (pc == c->fw->flash_write && !c->flash_mode && flash_write_hle(c)) { c->charged += c->hle_cost - 1; n += c->hle_cost; continue; }
+            if (pc == c->fw->flash_write && !c->flash_mode && flash_write_hle(c)) { const uint32_t cost = NAT_SHARE(c->hle_cost); c->charged += cost - 1; n += cost; continue; }
             if (pc == c->fw->gate_main) c->gate_n[0]++; else if (pc == c->fw->gate_wait) c->gate_n[1]++; else if (pc == c->fw->gate_tick) c->gate_n[2]++;
             if ((pc == c->fw->gate_main || pc == c->fw->gate_wait || pc == c->fw->gate_tick) && c->idle_passes && ++c->idle_count >= c->idle_passes) { c->stop = 1; c->at_gate = 1; }     /* main-loop pass / key-combo wait loop / get_tick (delays poll it): the firmware is idle */
         }
@@ -1055,3 +1149,4 @@ uint32_t meets_budget(MeetsCore *c)
     if (c->debt && c->at_gate) { uint64_t pay = c->debt < c->ipt ? c->debt : c->ipt; c->debt -= pay; return 0; }   /* whole ticks, only while the CPU waits at an idle gate (a known safe place) */
     return c->ipt ? c->ipt : 22000u;                                          /* without a speed model: the same number of instructions per tick */
 }
+#endif  /* TAMA_HAS_MEETS */

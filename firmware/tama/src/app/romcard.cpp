@@ -17,6 +17,7 @@
 #include "dlc_menu.h"
 #include "e0c6.h"
 #include "game.h"
+#include "lifecycle.h"
 #include "snapshot.h"
 #include "tamago.h"
 
@@ -409,6 +410,12 @@ static bool romLoadFromCard(const char *path, int *profileOut) {
   if (profile < 0) {
     closeRomSource();
     return failWith("Not a ROM I know:", path);
+  }
+  const bool meetsRom = ROM_PROFILES[profile].configRow == CONFIG_MEETS;
+  if (!lifecyclePlaysHere(meetsRom)) {  // the other program on the chip plays this one (../flavor.h): over to it, before anything is loaded
+    closeRomSource();
+    lifecycleHandOver(meetsRom, ROM_PROFILES[profile].title);  // does not come back when that program is there
+    return failWith(meetsRom ? "The Meets / On app" : "The Tamagotchi app", "is not installed.");
   }
   boardLoadingShow(gfx, ROM_PROFILES[profile].title);  // already up when the switch named it the same
 

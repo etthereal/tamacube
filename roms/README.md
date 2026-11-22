@@ -11,7 +11,7 @@ the Pix app each look for their own file by name, in the card's top folder.
 | `idl.bin` | Tamagotchi **iD L**, English | 8 MB | Tamagotchi app | the Japanese firmware (reset vector 0x024CA8FE) runs as well |
 | `ps_en.bin` | Tamagotchi **P's**, English | 8 MB (minus 15 bytes) | Tamagotchi app | |
 | `meets.bin` | Tamagotchi **Meets** (GeneralPlus GPEL3101A) | 8 MB | Tamagotchi app | |
-| `smart.bin` | Tamagotchi **Smart**, English 1.4 | 16 MB | Smart app | the card must hold it as `/smart.bin`, or `install.py --flash-smart` packs it into the chip's flash |
+| `smart.bin` | Tamagotchi **Smart**, English 1.4 | 16 MB | Smart app | the card must hold it as `/smart.bin` |
 | `pix_party.bin` | Tamagotchi **Pix Party** (Sonix SNC7320) | 8 MB | Pix app | the card must hold it as `/pix_party.bin`; the Pix app does not start without it |
 | `pix_v3.bin` | Tamagotchi **Pix**, the earlier game on the same Sonix hardware (firmware of March 2022) | 8 MB | Pix app | optional, as `/pix_v3.bin`: *Pix version* in the Pix app's menu switches between the two. A Pix on its other, GeneralPlus chip is a different machine and does not run |
 

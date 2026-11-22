@@ -1,8 +1,11 @@
+#include "../flavor.h"
+#if TAMA_HAS_MEETS   /* the whole file: see flavor.h */
 #include "meets.h"
 
 #include <esp_heap_caps.h>
 
 #include "../meets/meets_core.h"
+#include "../meets/meets_keys.h"
 #include "audio.h"
 #include "battery_meter.h"
 #include "boardtime.h"
@@ -10,6 +13,7 @@
 #include "core_exports.h"
 #include "display.h"
 #include "game.h"
+#include "meets_ble.h"
 #include "menus.h"
 #include "power.h"
 #include "romcard.h"
@@ -20,7 +24,6 @@
 constexpr double SOUND_STRETCH = 1.094;
 constexpr uint32_t INSTRUCTIONS_PER_MS = 22000;  // what the real CPU runs per ms (from the real unit's redraw times)
 constexpr uint32_t TICK_COUNTER_ADDRESS = 0xF8013200u;
-constexpr int KEY_HOLD_TICKS = 45;  // a tap is held at least this many ticks: the firmware's press event needs about 40
 constexpr uint32_t TICK_US = 1000;
 constexpr uint64_t RESYNC_LAG_US = 300000;  // far behind (a menu, a long SD write): drop the lag instead of racing it
 constexpr uint64_t SLICE_US = 8000;
@@ -58,10 +61,13 @@ static bool frameIsBlank(const uint16_t *frame) {
   return true;
 }
 
+static uint32_t picturesSent = 0;  // pictures the firmware has sent to its LCD (the key buffer asks whether one came since a press)
+
 static void onFlush(MeetsCore *c, void *) {
   const uint32_t pointer = meets_picture_addr(c);  // where the LCD transfer reads its 128 x 128 RGB565 picture from
   if (!pointer)
     return;
+  picturesSent++;
   const uint16_t *frame = (const uint16_t *)(c->sram + (pointer - 0xF8000000u));
   if (holdPicture) {
     if (millis() - holdSinceMs < HOLD_PICTURE_MS && frameIsBlank(frame))
@@ -167,6 +173,9 @@ static void timePrefill(uint64_t nowUs) {
 }
 static bool boardTimePending = true;  // applied in the first loop pass: the game's settings (follow switch) are loaded after meetsStart()
 
+// When each 4 KB page of the game's flash was last written to the card (persistStep). MEETS_NGRAN * 16 of them, in PSRAM (meetsStart): 8 KB of internal memory the Bluetooth radio needs
+static uint32_t *pageSavedMs = nullptr;
+
 void meetsStart() {
   // The CPU state is touched on every instruction: keep it out of PSRAM.
   core = (MeetsCore *)heap_caps_calloc(1, sizeof(MeetsCore), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -185,6 +194,10 @@ void meetsStart() {
   core->idle_passes = 1;
   core->on_flush = onFlush;
   core->on_tone = onTone;
+  pageSavedMs = (uint32_t *)heap_caps_calloc(MEETS_NGRAN * 16, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+  if (!pageSavedMs)
+    fatalScreen("no memory for Meets");
+  meetsBleAttach(core);
   const uint32_t scanStartMs = millis();
   meets_reset(core);  // finds the hooks in this build's code (meets_fw.c): no list of known builds
   const MeetsFw *f = core->fw;
@@ -206,7 +219,6 @@ void meetsStart() {
 // same bytes as before. Pages whose bytes did not change are not written at all, and the background save writes the same page at most
 // every PAGE_REWRITE_MS: a flash sector erased every minute would wear out within months. Saves the owner asks for write everything.
 constexpr uint32_t PAGE_REWRITE_MS = 15 * 60 * 1000;
-static uint32_t pageSavedMs[MEETS_NGRAN * 16];
 
 static bool persistStep(bool background) {
   if (!romIsOpen())
@@ -265,41 +277,37 @@ static void noteHotSpot(uint32_t pc) {
 // The toy's CPU runs 22 million instructions a second and this interpreter about 2.4: a tick that took all it wanted took about 10 ms, and the
 // game's clock and its sound (which the tick's interrupt drives) slowed to a tenth, with silent gaps. Ticks now keep real time and the main loop
 // gets what is left: a busy game draws fewer frames, but its clock and sound stay right.
-constexpr uint32_t TICK_WORK_US = 600;           // of each millisecond: the screen and the rest of the loop need the others
+constexpr uint32_t TICK_WORK_US = 900;           // of each millisecond (600 while the picture was pushed on this core: the push now runs on the other)
 constexpr uint32_t MIN_TICK_INSTRUCTIONS = 1000;  // the interrupt handler takes about 460: it must always finish, or the next tick is lost
 constexpr uint64_t BEHIND_US = 2000;             // this late: only the interrupt handler until it has caught up
 constexpr uint32_t ARM_MODE_IRQ = 0x12;
 constexpr int IRQ_FINISH_STEPS = 3000;
 
+static MeetsKeys keyBuffer;
+
 // Runs the ticks that are due, one millisecond of the toy each.
 static void runDueTicks(uint64_t *nextTickUs) {
   static float usPerInstruction = 0.6f;
-  static uint32_t keyHeldUntil[3] = {0, 0, 0};
-  static uint8_t keysBefore = 0;
+  static bool endedAtGate = false;  // the tick before left the main loop idle at its gate
   const uint64_t sliceEnd = esp_timer_get_time() + SLICE_US;
   uint64_t t;
   while ((t = esp_timer_get_time()) >= *nextTickUs && t < sliceEnd) {
-    // A press lasts at least KEY_HOLD_TICKS from when it started; a longer one ends when the key is let go. (It used to run on for
-    // KEY_HOLD_TICKS after the release: fast tapping left the key up for ~20 ms between taps, under the ~50 ms the firmware needs to see
-    // a release, so Surfing counted almost none of them.)
-    const uint8_t keys = buttonsForGame();
-    for (int i = 0; i < 3; i++) {
-      if ((keys & (1 << i)) && !(keysBefore & (1 << i)))
-        keyHeldUntil[i] = (uint32_t)core->tick_n + KEY_HOLD_TICKS;
-    }
-    keysBefore = keys;
-    uint8_t pins = 0;
-    for (int i = 0; i < 3; i++) {
-      if ((keys & (1 << i)) || (uint32_t)core->tick_n < keyHeldUntil[i])
-        pins |= (uint8_t)(0x20 << i);
-    }
-    pins |= core->time_keys;  // the time-setting screen's virtual B presses (meets_time_prefill)
-    core->keys = pins;
-
     const uint64_t r0 = esp_timer_get_time();
     // The toy's CPU is slow: what the native renderer drew instantly is paid for in ticks first.
-    const uint32_t budget = meets_budget(core);
+    uint32_t budget = meets_budget(core);
+    // The keys go through a small buffer (meets/meets_keys.h): a press lasts at least 45 ticks from when it started (a longer one ends
+    // when the key is let go), and one made while the firmware is still redrawing for the press before is given when that is over,
+    // instead of being thrown away by the firmware.
+    const uint8_t pressed = meets_keys_tick(&keyBuffer, buttonsForGame(), budget < 200, endedAtGate, (uint32_t)core->tick_n);
+    // A key press does not wait for a redraw to be paid for: the picture is on the screen already, and the icon menu opened up to
+    // 0.3 s late when the press fell into the room animation's redraw.
+    if (keyBuffer.skip_wait && core->debt) {
+      core->debt = 0;
+      budget = meets_budget(core);
+    }
+    core->keys = (uint8_t)(pressed << 5) | core->time_keys;  // (time_keys: the time-setting screen's virtual B presses, meets_time_prefill)
     uint64_t executed = 0;
+    endedAtGate = false;
     if (budget < 200) {
       meets_tick_busy(core);
     } else {
@@ -310,6 +318,8 @@ static void runDueTicks(uint64_t *nextTickUs) {
       if (executed >= allowed) {
         noteHotSpot(core->r[15]);
         stats.fullTicks++;
+      } else {
+        endedAtGate = core->at_gate;
       }
       // The instructions ran out inside the interrupt handler: it finishes first, or the next tick would find interrupts masked and be lost.
       for (int k = 0; k < IRQ_FINISH_STEPS && (core->cpsr & 0x1F) == ARM_MODE_IRQ; k++) {
@@ -319,6 +329,10 @@ static void runDueTicks(uint64_t *nextTickUs) {
       meets_tick(core);
       usPerInstruction += ((float)(esp_timer_get_time() - r0) / max<uint64_t>(executed, 1) - usPerInstruction) * 0.05f;
     }
+    // Leaving the icon menu with C, the firmware starts its frame countdown (500 ticks) and only draws the room when that has run out:
+    // half a second of nothing on the toy itself. A countdown it starts for a key press and then just waits for is run out at once.
+    if (meets_keys_first_frame(&keyBuffer, (uint32_t)core->tick_n, meets_slow_timer(core), picturesSent, endedAtGate))
+      meets_slow_timer_expire(core);
     stats.runUs += esp_timer_get_time() - r0;
     stats.runs++;
     stats.instructions += executed;
@@ -361,6 +375,14 @@ static void printStats(uint32_t ms) {
   Serial.printf(" flash %d calls %u %u bytes %u ok %u bad %u", core->flash_mode, (unsigned)core->flash_calls[0], (unsigned)core->flash_calls[1], (unsigned)core->flash_bytes, (unsigned)core->flash_ok, (unsigned)core->flash_bad);
   memset(core->flash_calls, 0, sizeof core->flash_calls);
   core->flash_bytes = 0;
+  static uint32_t heldBackSeen = 0;
+  if (keyBuffer.held_back != heldBackSeen)
+    Serial.printf(", keys held back %u (late %u)", (unsigned)(keyBuffer.held_back - heldBackSeen), (unsigned)keyBuffer.late);
+  heldBackSeen = keyBuffer.held_back;
+  static uint32_t framesEarlySeen = 0;
+  if (keyBuffer.frames_early != framesEarlySeen)
+    Serial.printf(", first frames early %u", (unsigned)(keyBuffer.frames_early - framesEarlySeen));
+  framesEarlySeen = keyBuffer.frames_early;
   if (core->native == 2) {
     Serial.printf(" verify ok %u bad %u", (unsigned)core->verify_ok, (unsigned)core->verify_bad);
     if (core->verify_bad)
@@ -398,6 +420,7 @@ void meetsLoop() {
     nextTickUs = now;
   const uint64_t emulationStart = now;
   runDueTicks(&nextTickUs);
+  meetsBleTick(millis());  // the game's Bluetooth module (meets_ble.h): what it and the radio have for each other
   static bool scanReported = false;
   if (!scanReported && core->fw->sram_scanned) {  // the second search (SRAM) runs once the firmware has copied its routines there
     scanReported = true;
@@ -442,7 +465,21 @@ void meetsLoop() {
       }
     }
     displayUpdateWakePolicy();
-    renderLcd(false);
+    // The picture goes to the panel on the other core (display.cpp) and the toy's ticks carry on meanwhile: a whole picture takes about
+    // 23 ms, in which the ticks used to wait and then make up with the least they may run. Nothing else may draw until it is out, so the
+    // rest of this pass waits here.
+    displayPushStart(false);
+    while (displayPushBusy()) {
+      const uint64_t t0 = esp_timer_get_time();
+      runDueTicks(&nextTickUs);
+      E->emu_secs = wallSeconds();
+      const uint64_t t1 = esp_timer_get_time();
+      stats.wallUs += t1 - t0;
+      if (nextTickUs > t1 + 1500)
+        delay(1);
+      else if (nextTickUs > t1)
+        delayMicroseconds((uint32_t)(nextTickUs - t1));
+    }
   }
   const uint32_t ms = millis();
   saveWhenQuiet(ms);
@@ -450,7 +487,7 @@ void meetsLoop() {
   // Ahead of the clock: rest. The ticks are 1 ms apart, so an awake toy is rarely 2 ms ahead; a sleeping one (cheap ticks, nothing to draw)
   // rests on every pass, at 80 MHz and on battery in light sleep, and the ticks it missed are run on waking. Called on every pass all the
   // same: the clock must go back to 240 MHz the moment the toy wakes.
-  powerIdleStep(core->powered_off, core->powered_off || nextTickUs > esp_timer_get_time() + 2000);
+  powerIdleStep(core->powered_off && !meetsBleBusy(), core->powered_off || nextTickUs > esp_timer_get_time() + 2000);  // (no sleep with the radio on)
 }
 
 // ---- serial commands that only make sense for the Meets ----------------------------------------------------------------
@@ -544,3 +581,4 @@ bool meetsConsole(int command) {
       return false;
   }
 }
+#endif  /* TAMA_HAS_MEETS */
