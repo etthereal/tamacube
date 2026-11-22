@@ -1,6 +1,6 @@
 {
   "version": "1.2.0",
-  "built": "2026-11-22 16:37",
+  "built": "2026-11-22 17:15",
   "offsets": {
     "bootloader": "0x0",
     "partitions": "0x8000",
@@ -37,8 +37,8 @@
       "md5": "2aeedb1fc09215e2e0e0346a69c440d6"
     },
     "meets.bin": {
-      "bytes": 1998688,
-      "md5": "b33fb92b3033f802370bcab751922c00"
+      "bytes": 1998880,
+      "md5": "ebf1ad924376e57aafdc0050ac9c8737"
     }
   }
 }

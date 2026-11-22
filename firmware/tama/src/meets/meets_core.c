@@ -43,6 +43,7 @@ static void switch_mode(MeetsCore *c, uint32_t newcpsr)
         c->r[13] = c->r13b[nb]; c->r[14] = c->r14b[nb];
     }
     c->cpsr = newcpsr;
+    c->win_len = 0;                                                       /* meets_run's small loops are for one mode and no change of mode or bank */
 }
 static inline void set_cpsr(MeetsCore *c, uint32_t v) { switch_mode(c, v); }
 
@@ -321,7 +322,7 @@ MEETS_IRAM static void mmio_write(MeetsCore *c, uint32_t a, uint32_t v, int size
         if (v & 1) ext_write(c, reg, (uint8_t)mm_w(c, 0xC0090008u));
         else if (v & 2) mm_set(c, 0xC0090014u, ext_read(c, reg));
     }
-    else if (a == 0xD0000078u && !(v & 1) && (mm_w(c, 0xD0000078u) & 1)) { c->powered_off = 1; c->stop = 1; }   /* the power latch let go: asleep (stop now: the firmware only spins in a b . after this) */
+    else if (a == 0xD0000078u && !(v & 1) && (mm_w(c, 0xD0000078u) & 1)) { c->powered_off = 1; c->stop = 1; c->win_len = 0; }   /* the power latch let go: asleep (stop now: the firmware only spins in a b . after this) */
     else if (a == 0xC00C0004u && size == 4) {                             /* the analog converter's control: bit 15 = done (write 1 to clear), 14 = on, 4-5 = start */
         v = (v & ~0x8000u) | (mm_w(c, a) & ~v & 0x8000u);
         if ((v & 0x4000u) && (v & 0x30u)) c->adc_due = 1;
@@ -417,6 +418,7 @@ MEETS_IRAM static void exception(MeetsCore *c, uint32_t mode, uint32_t vec, uint
 }
 static inline void branch_ex(MeetsCore *c, uint32_t target)                        /* BX / interworking load */
 {
+    if (((target & 1) ? F_T : 0) != (c->cpsr & F_T)) c->win_len = 0;     /* ARM <-> Thumb: meets_run's small loops are for one of them */
     if (target & 1) { c->cpsr |= F_T; c->r[15] = target & ~1u; } else { c->cpsr &= ~F_T; c->r[15] = target & ~3u; }
 }
 
@@ -1184,30 +1186,42 @@ MEETS_IRAM void meets_bench_step(MeetsCore *c, uint32_t pc, uint32_t op, int thu
     for (uint32_t i = 0; i < n; i++) { if (thumb) thumb_step(c, pc, op); else arm_step(c, pc, op); }
 }
 
-/* The hot loop (2026-11-22). The chip's own counters showed 57 machine instructions and 7.5 taken jumps for every Thumb instruction in
+/* The hot loops (2026-11-22). The chip's own counters showed 57 machine instructions and 7.5 taken jumps for every Thumb instruction in
  * meets_run: everything inlined into it (native functions, renderer hooks, both decoders) left the compiler too few registers (the fetch
- * window was reloaded from the stack every time) and its branches too far apart (most tests became a branch around a jump). This small
- * function runs the common case, an instruction inside the current fetch window with no hook on it, in exactly the order meets_run does
- * (execute, count, stop, wait-loop check), and hands anything else back. Returns 1 when meets_run must end (stop, or a wait loop). */
-MEETS_IRAM static __attribute__((noinline)) uint32_t run_window(MeetsCore *c, uint32_t n, uint32_t count)
+ * window was reloaded from the stack every time) and its branches too far apart (most tests became a branch around a jump). These small
+ * loops, one for Thumb and one for ARM, run the common case, an instruction inside the current fetch window with no hook on it, in exactly
+ * the order meets_run does (execute, count, stop, wait-loop check), and hand anything else back. They check less on each instruction than
+ * meets_run: whatever changes what they assume empties the window (win_len = 0), so the next window check hands it back: a change between
+ * ARM and Thumb (branch_ex), of mode or bank (switch_mode), a new flash granule, a reset, and the power latch's stop (checked on the way
+ * out: nothing else in these loops sets stop). Few values live across the handler calls (on the board's core only six registers survive
+ * a call): the window is read from c each time, and "meets_run must end" goes back in the top bit of the count (n < 2^31). */
+#define RUN_SPIN_CHECK(pc, npc, n)                                                                                                           if (__builtin_expect((pc) - (npc) - 1u < SPIN_WINDOW, 0) && !(c->cpsr & F_I) && !c->spin_off) {      /* as in meets_run */                   if ((npc) != c->spin_pc || c->wr_n != c->spin_wr) { c->spin_pc = (npc); c->spin_wr = c->wr_n; c->spin_ok = 0; }                        else if (c->spin_ok && c->cpsr == c->spin_cpsr && !memcmp(c->r, c->spin_r, sizeof c->spin_r)) { c->at_gate = 1; c->spins++; return (n) | 0x80000000u; }         else { memcpy(c->spin_r, c->r, sizeof c->spin_r); c->spin_cpsr = c->cpsr; c->spin_ok = 1; }                                        }
+MEETS_IRAM static __attribute__((noinline)) uint32_t run_thumb(MeetsCore *c, uint32_t n, uint32_t count)
 {
-    /* Few values live across the handler calls (on the board's core only six registers survive a call): the fetch window is read from c
-     * each time, and the "must end" answer goes back in the top bit of the count (n < 2^31). */
+    uint32_t pc = c->r[15];
     while (__builtin_expect(n < count, 1)) {
-        const uint32_t pc = c->r[15];
-        if (__builtin_expect(pc - c->win_lo >= c->win_len, 0) || __builtin_expect(c->hookmask[pc & 0xFF], 0)) break;   /* (whatever sets inval also empties the window) */
-        if (c->cpsr & F_T) { const uint32_t op = *(const uint16_t *)(c->win_base + pc); THUMB_FN[op >> 11](c, pc, op); }
-        else arm_exec(c, pc, *(const uint32_t *)(c->win_base + pc));
+        if (__builtin_expect(pc - c->win_lo >= c->win_len, 0) || __builtin_expect(c->hookmask[pc & 0xFF], 0)) break;
+        const uint32_t op = *(const uint16_t *)(c->win_base + pc);
+        THUMB_FN[op >> 11](c, pc, op);
         n++;
-        if (__builtin_expect(c->stop, 0)) return n | 0x80000000u;
         const uint32_t npc = c->r[15];
-        if (__builtin_expect(pc - npc - 1u < SPIN_WINDOW, 0) && !(c->cpsr & F_I) && !c->spin_off) {      /* as in meets_run */
-            if (npc != c->spin_pc || c->wr_n != c->spin_wr) { c->spin_pc = npc; c->spin_wr = c->wr_n; c->spin_ok = 0; }
-            else if (c->spin_ok && c->cpsr == c->spin_cpsr && !memcmp(c->r, c->spin_r, sizeof c->spin_r)) { c->at_gate = 1; c->spins++; return n | 0x80000000u; }
-            else { memcpy(c->spin_r, c->r, sizeof c->spin_r); c->spin_cpsr = c->cpsr; c->spin_ok = 1; }
-        }
+        RUN_SPIN_CHECK(pc, npc, n)
+        pc = npc;
     }
-    return n;
+    return c->stop ? n | 0x80000000u : n;
+}
+MEETS_IRAM static __attribute__((noinline)) uint32_t run_arm(MeetsCore *c, uint32_t n, uint32_t count)
+{
+    uint32_t pc = c->r[15];
+    while (__builtin_expect(n < count, 1)) {
+        if (__builtin_expect(pc - c->win_lo >= c->win_len, 0) || __builtin_expect(c->hookmask[pc & 0xFF], 0)) break;
+        arm_exec(c, pc, *(const uint32_t *)(c->win_base + pc));
+        n++;
+        const uint32_t npc = c->r[15];
+        RUN_SPIN_CHECK(pc, npc, n)
+        pc = npc;
+    }
+    return c->stop ? n | 0x80000000u : n;
 }
 
 MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
@@ -1297,7 +1311,7 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
         }
         if (n < count) {                                                       /* the common case, in the small loop above, until it needs this one */
             c->win_base = (uintptr_t)fp - flo; c->win_lo = flo; c->win_len = flen;
-            const uint32_t r = run_window(c, n, count);
+            const uint32_t r = (c->cpsr & F_T) ? run_thumb(c, n, count) : run_arm(c, n, count);
             n = r & 0x7FFFFFFFu;
             if (r & 0x80000000u) break;
         }
