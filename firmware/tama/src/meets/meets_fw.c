@@ -121,6 +121,29 @@ static uint32_t literal(MeetsCore *c, uint32_t a)        /* the value a Thumb ld
 }
 static int in_sram(uint32_t a) { return a - MEETS_SRAM_BASE < MEETS_SRAM_SIZE; }
 
+/* The long countdown (2026-11-22): ldr rX,=N; mov r8,r8; subs rX,#1; cmp rX,#0; bne back, with N of a million or more. The English Fairy,
+ * Magic and Wonder Garden builds have exactly one (N = 0xFFFFFF, run when DOWNLOAD at the top of the connection list is chosen; keys do
+ * nothing while it counts); the Japanese builds have none. The short ones (90,000 and 24,000) are left alone. Counts only if found once. */
+#define COUNTDOWN_MIN 0x100000u
+static void find_countdown(MeetsCore *c, MeetsFw *f)
+{
+    uint32_t at = 0; int hits = 0; uint8_t reg = 0;
+    for (uint32_t blk = 0; blk < FLASH_SCAN_SIZE; blk += MEETS_GRAN_SIZE) {
+        const uint8_t *m = c->rom[blk >> MEETS_GRAN_SHIFT];
+        if (!m || m == c->rom_ff) continue;
+        for (uint32_t o = 2; o + 8 <= MEETS_GRAN_SIZE; o += 2) {
+            if (m[o] != 0xC0 || m[o + 1] != 0x46 || m[o + 6] != 0xFB || m[o + 7] != 0xD1) continue;   /* mov r8,r8 ... bne back to it */
+            const uint32_t ld = (uint32_t)m[o - 2] | (uint32_t)m[o - 1] << 8, r = (ld >> 8) & 7;
+            if ((ld >> 11) != 9u) continue;                                                             /* ldr rX,[pc,#imm] */
+            if (((uint32_t)m[o + 2] | (uint32_t)m[o + 3] << 8) != (0x3801u | r << 8)) continue;         /* subs rX,#1 */
+            if (((uint32_t)m[o + 4] | (uint32_t)m[o + 5] << 8) != (0x2800u | r << 8)) continue;         /* cmp rX,#0 */
+            if (literal(c, MEETS_ROM_BASE + blk + o - 2) < COUNTDOWN_MIN) continue;
+            at = MEETS_ROM_BASE + blk + o; reg = (uint8_t)r; hits++;
+        }
+    }
+    if (hits == 1) { f->countdown = at; f->countdown_reg = reg; }
+}
+
 void meets_fw_scan_flash(MeetsCore *c)
 {
     MeetsFw *f = &c->fw_found; uint32_t r[P_N];
@@ -134,6 +157,7 @@ void meets_fw_scan_flash(MeetsCore *c)
     const uint32_t idb = be ? literal(c, be + 0x14) + literal(c, be + 0x18) : bj ? literal(c, bj + 0x14) + 0x364u : 0;
     f->nat_scan = r[P_NAT_SCAN];
     if (s && b && ids == idb && in_sram(ids)) { f->nat_same_id = s; f->nat_bit = b; f->nat_id = ids; f->nat_jp = sj != 0; }
+    find_countdown(c, f);
     f->flash_scanned = 1;
 }
 

@@ -201,8 +201,9 @@ void meetsStart() {
   const uint32_t scanStartMs = millis();
   meets_reset(core);  // finds the hooks in this build's code (meets_fw.c): no list of known builds
   const MeetsFw *f = core->fw;
-  Serial.printf("[meets] code search %lu ms: idle gates %d/3, time screen %s\n", (unsigned long)(millis() - scanStartMs),
-                !!f->gate_main + !!f->gate_wait + !!f->gate_tick, f->time_sig[0] ? "found" : "NOT found");
+  Serial.printf("[meets] code search %lu ms: idle gates %d/3, time screen %s, DOWNLOAD countdown %s\n", (unsigned long)(millis() - scanStartMs),
+                !!f->gate_main + !!f->gate_wait + !!f->gate_tick, f->time_sig[0] ? "found" : "NOT found",
+                f->countdown ? "found" : "not in this build");
 
   Lcd *lcd = &E->lcd;
   lcd->sleep_out = true;

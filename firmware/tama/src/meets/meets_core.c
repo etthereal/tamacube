@@ -277,6 +277,9 @@ MEETS_IRAM static uint32_t mmio_read(MeetsCore *c, uint32_t a, int size)
         case 0xC0090010u: mm_set(c, w, 1); break;
         case 0xC008000Cu: mm_set(c, w, (mm_w(c, w) & ~7u) | (c->mod_rx ? 1u : 0u)); break;   /* the module's port: bits 0-2 = received bytes waiting */
         case 0xC0080010u: c->mod_rx = 0; break;                                              /* ... and reading the byte takes it */
+        case 0xC0060010u: mm_set(c, w, mm_w(c, w) | 0x10u); break;   /* the C0060000 port (DOWNLOAD in the connection list): bit 4 = nothing
+                                                                       * received. Nothing is wired to it here; the firmware empties it in a loop
+                                                                       * that ends on this bit, and froze there without it (22 November) */
         default: break;
         }
         v = mm_w(c, w);
@@ -951,7 +954,7 @@ static void native_find(MeetsCore *c)
 /* ---------------------------------------------------------------------------------------------------- driver */
 static void set_hooks(MeetsCore *c)
 {
-    const MeetsFw *f = c->fw; const uint32_t sites[] = {f->fill_g, f->fill_pal, f->gate_main, f->gate_wait, f->gate_tick, f->flash_write};
+    const MeetsFw *f = c->fw; const uint32_t sites[] = {f->fill_g, f->fill_pal, f->gate_main, f->gate_wait, f->gate_tick, f->flash_write, f->countdown};
     memset(c->hookmask, 0, sizeof c->hookmask);
     for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; i++) if (sites[i]) c->hookmask[sites[i] & 0xFF] = 1;
     native_marks(c);
@@ -1042,6 +1045,10 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
             }
         }
         if (__builtin_expect(c->hookmask[pc & 0xFF], 0)) {
+            if (c->fw->countdown && pc == c->fw->countdown && (c->cpsr & F_T) && c->r[c->fw->countdown_reg] > 1) {
+                c->r[c->fw->countdown_reg] = 1;          /* the DOWNLOAD countdown (meets_fw.c): this pass is its last, so C works at once */
+                c->countdowns++;
+            }
             if (c->verify_ret && pc == c->verify_ret && c->r[13] == c->verify_sp) {     /* verify: the real code has just returned */
                 int ok = c->r[0] == c->verify_r0;
                 c->nat_cost[0] = (uint32_t)(c->instr + n - c->verify_t0);

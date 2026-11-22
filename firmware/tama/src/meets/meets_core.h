@@ -36,6 +36,10 @@ typedef struct MeetsFw {
     uint32_t nat_scan, nat_same_id, nat_bit;         /* flash: three hot functions done natively (meets_core.c native_*), 0 where not found */
     uint32_t nat_id;                                 /* SRAM: the 4-byte ID and bit table the last two read */
     uint8_t nat_jp;                                  /* the last two are compiled the Japanese way (one instruction longer each) */
+    uint32_t countdown;                              /* flash: the first instruction (mov r8,r8) inside the 16.7-million countdown the English builds
+                                                      * run on choosing DOWNLOAD in the connection list: about a minute on the board, so it is
+                                                      * finished at once (meets_core.c); 0 = not in this build */
+    uint8_t countdown_reg;                           /* the register it counts in */
     uint8_t flash_scanned, sram_scanned;             /* the two searches have run (the flash one at load, the SRAM one once the firmware has copied its routines there) */
 } MeetsFw;
 void meets_fw_scan_flash(MeetsCore *c);
@@ -112,6 +116,7 @@ struct MeetsCore {
     uint32_t wakes;               /* statistics: restarts out of sleep */
     uint32_t hle_cost;            /* instructions a natively done routine stands for (counted against the tick) */
     uint32_t flash_writes;        /* statistics: flash driver writes done natively */
+    uint32_t countdowns;          /* statistics: DOWNLOAD countdowns finished at once (fw.countdown) */
     uint8_t  time_st, time_step, time_keys;   /* the time-setting screen's prefill (meets_time_prefill): state, step, keys it presses (pin bits, OR them into keys) */
     uint32_t time_next, time_w[4];            /* the tick of its next step; the month, day, hour and minute it wrote */
     /* ---- native versions of hot firmware functions (only when the ROM's code is the one they were written from) ---- */
