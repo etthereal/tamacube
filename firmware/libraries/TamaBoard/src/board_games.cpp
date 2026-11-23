@@ -314,10 +314,21 @@ static uint32_t pathHash(const char *path) {
   return h;
 }
 
+// Pictures still beside their games (where they were kept until 22 November), moved into BOARD_PREVIEW_FOLDER after the scan.
+constexpr int STRAY_PREVIEWS_MAX = 8;  // more than this: the rest move at the next scan
+static char strayPreviews[STRAY_PREVIEWS_MAX][96];
+static int strayPreviewCount = 0;
+static void moveStrayPreviews();
+
 static void notePreview(const char *path) {
   const size_t length = strlen(path);
   if (length <= 4 || strcasecmp(path + length - 4, ".prv"))
     return;
+  if (strncasecmp(path, BOARD_PREVIEW_FOLDER "/", strlen(BOARD_PREVIEW_FOLDER) + 1)) {
+    if (strayPreviewCount < STRAY_PREVIEWS_MAX && length < sizeof strayPreviews[0])
+      strlcpy(strayPreviews[strayPreviewCount++], path, sizeof strayPreviews[0]);
+    return;
+  }
   if (knownPreviewCount < KNOWN_PREVIEWS_MAX)
     knownPreviews[knownPreviewCount++] = pathHash(path);
   else
@@ -372,6 +383,7 @@ void boardScanCard(bool (*onFile)(File &f, void *context), void *context, const 
   folderCount = 0;
   knownPreviewCount = 0;
   knownPreviewsComplete = false;
+  strayPreviewCount = 0;
   if (!scanFolder("/", 0, false, onFile, context, onlyEnding) || !scanFolder("/roms", 0, true, onFile, context, onlyEnding))
     return;
   char path[96];
@@ -380,13 +392,16 @@ void boardScanCard(bool (*onFile)(File &f, void *context), void *context, const 
     if (!scanFolder(path, (uint8_t)i, folderDepth(i) < BOARD_FOLDER_DEPTH, onFile, context, onlyEnding))
       return;
   }
+  moveStrayPreviews();
+  if (!scanFolder(BOARD_PREVIEW_FOLDER, 0, false, onFile, context, onlyEnding))
+    return;
   knownPreviewsComplete = knownPreviewCount < KNOWN_PREVIEWS_MAX;
 }
 
 bool boardPreviewMaybe(const BoardGame &g) {
   if (!knownPreviewsComplete)
     return true;
-  char path[80];
+  char path[96];
   boardPreviewPath(g, path, sizeof path);
   const uint32_t h = pathHash(path);
   for (int i = 0; i < knownPreviewCount; i++) {
@@ -425,11 +440,16 @@ void boardMakeRomFolders() {
 static const uint8_t PREVIEW_MAGIC[4] = {'T', 'P', 'V', '1'};
 
 void boardPreviewPathOf(const char *romPath, char *out, size_t size) {
-  if (!strcmp(romPath, FLASH_ROM_PATH)) {
-    strlcpy(out, "/Built-in.prv", size);
-    return;
+  if (!strcmp(romPath, FLASH_ROM_PATH))
+    romPath = "/Built-in.bin";
+  const char *name = romPath[0] == '/' ? romPath + 1 : romPath;
+  if (!strncasecmp(name, "roms/", 5))
+    name += 5;
+  snprintf(out, size, "%s/%s", BOARD_PREVIEW_FOLDER, name);
+  for (char *c = out + strlen(BOARD_PREVIEW_FOLDER) + 1; *c; c++) {
+    if (*c == '/')
+      *c = '_';  // one folder for every picture: the game's folders become part of its name
   }
-  strlcpy(out, romPath, size);
   const size_t length = strlen(out);
   if (length > 4 && !strcasecmp(out + length - 4, ".bin"))
     out[length - 4] = 0;
@@ -437,17 +457,34 @@ void boardPreviewPathOf(const char *romPath, char *out, size_t size) {
 }
 
 void boardPreviewPath(const BoardGame &g, char *out, size_t size) {
-  if (g.path[0])
-    boardPreviewPathOf(g.path, out, size);
-  else
-    strlcpy(out, g.app == BOARD_APP_SMART ? "/smart.prv" : "/pix.prv", size);
+  boardPreviewPathOf(g.path[0] ? g.path : g.app == BOARD_APP_SMART ? "/smart.bin" : "/pix.bin", out, size);
+}
+
+// The pictures notePreview found beside their games go into the pictures' folder (one already there for the same game wins).
+static void moveStrayPreviews() {
+  if (!strayPreviewCount)
+    return;
+  if (!SD.exists(BOARD_PREVIEW_FOLDER))
+    SD.mkdir(BOARD_PREVIEW_FOLDER);
+  char romPath[96], to[96];
+  for (int i = 0; i < strayPreviewCount; i++) {
+    const char *from = strayPreviews[i];
+    strlcpy(romPath, from, sizeof romPath);
+    strcpy(romPath + strlen(romPath) - 4, ".bin");  // "<game>.prv" belonged to "<game>.bin"
+    boardPreviewPathOf(romPath, to, sizeof to);
+    const bool moved = SD.exists(to) ? SD.remove(from) : SD.rename(from, to);
+    Serial.printf("[roms] game picture %s -> %s%s\n", from, to, moved ? "" : ": COULD NOT MOVE");
+  }
+  strayPreviewCount = 0;
 }
 
 bool boardPreviewSave(const char *romPath, const uint16_t *image, int w, int h) {
   if (w <= 0 || h <= 0)
     return false;
-  char path[80];
+  char path[96];
   boardPreviewPathOf(romPath, path, sizeof path);
+  if (!SD.exists(BOARD_PREVIEW_FOLDER))
+    SD.mkdir(BOARD_PREVIEW_FOLDER);
   uint16_t row[BOARD_PREVIEW_SIZE];
   File f = SD.open(path, FILE_WRITE);
   if (!f)
@@ -465,7 +502,7 @@ bool boardPreviewSave(const char *romPath, const uint16_t *image, int w, int h) 
 }
 
 bool boardPreviewLoad(const BoardGame &g, uint16_t *image) {
-  char path[80];
+  char path[96];
   boardPreviewPath(g, path, sizeof path);
   File f = SD.open(path, FILE_READ);
   if (!f)

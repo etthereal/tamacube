@@ -1080,8 +1080,16 @@ bool menuRun(SwitchRequest *request) {
         newTitle = true;
       } else if (row == ROW_GAME) {
         picked = runGameList(canvas, request, true);  // backing out of the list returns here
-        if (picked)
+        if (picked && request->kind == SWITCH_RELOAD) {
+          // The game being played, picked again: back to it as it was. This used to restart it from its reset and drop its saved game
+          // (the snapshot, a classic's or Tama-Go's .sav) with no question, and the list opens on that row, so one B press did it
+          // (the owner, 22 November: "fix the game reloading").
+          Serial.println("[swap] the running game picked: back to it");
+          picked = false;
           done = true;
+        } else if (picked) {
+          done = true;
+        }
         menuKeysBegin(&keys);
         newTitle = true;  // the list drew on the kept panel
       } else if (row == ROW_POWER_OFF) {

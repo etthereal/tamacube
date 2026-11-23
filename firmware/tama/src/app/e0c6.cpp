@@ -9,6 +9,7 @@
 #include "battery_meter.h"
 #include "boardtime.h"
 #include "buttons.h"
+#include "cardsave.h"
 #include "core_exports.h"
 #include "display.h"
 #include "power.h"
@@ -104,15 +105,7 @@ static void onSound(uint32_t freqDhz, int enable) {
   }
 }
 
-// ---- saved game ---------------------------------------------------------------------------------------------------------------------
-
-static void savePath(char *out, size_t size) {
-  strlcpy(out, game.path, size);
-  const size_t length = strlen(out);
-  if (length > 4 && !strcasecmp(out + length - 4, ".bin"))
-    out[length - 4] = 0;
-  strlcat(out, ".sav", size);
-}
+// ---- saved game: two slots beside the ROM, the newer one kept until the next save is whole (cardsave.cpp) ----------------------------
 
 void e0c6Save() {
   if (!ready)
@@ -122,44 +115,22 @@ void e0c6Save() {
   if (!blob)
     return;
   e0c6g_state_save(blob);
-  char path[64];
-  savePath(path, sizeof path);
-  SD.remove(path);
-  File f = SD.open(path, FILE_WRITE);
-  if (f) {
-    const size_t written = f.write(blob, size);
-    f.close();
-    Serial.printf("[e0c6] saved %s (%s)\n", path, written == size ? "ok" : "WRITE FAILED");
-  } else {
-    Serial.printf("[e0c6] can't write %s\n", path);
-  }
+  const int slot = cardSaveWrite(game.path, blob, size);
+  char path[80];
+  cardSavePath(game.path, slot < 0 ? 0 : slot, path, sizeof path);
+  if (slot >= 0)
+    Serial.printf("[e0c6] saved %s (ok)\n", path);
+  else
+    Serial.printf("[e0c6] can't write the save: the one before it is kept\n");
   free(blob);
 }
 
 void e0c6WipeSave() {
-  char path[64];
-  savePath(path, sizeof path);
-  Serial.printf("[e0c6] %s %s\n", SD.remove(path) ? "deleted" : "no saved game:", path);
+  Serial.printf("[e0c6] %s %s\n", cardSaveWipe(game.path) ? "deleted the saved game of" : "no saved game:", game.path);
 }
 
 static bool loadSave() {
-  char path[64];
-  savePath(path, sizeof path);
-  File f = SD.open(path, FILE_READ);
-  if (!f)
-    return false;
-  const uint32_t size = e0c6g_state_size();
-  bool ok = false;
-  if ((uint32_t)f.size() == size) {
-    uint8_t *blob = (uint8_t *)malloc(size);
-    if (blob) {
-      ok = f.read(blob, size) == size && e0c6g_state_load(blob, size);
-      free(blob);
-    }
-  }
-  f.close();
-  Serial.printf("[e0c6] %s %s\n", ok ? "resumed from" : "ignored (not for this build):", path);
-  return ok;
+  return cardSaveLoad(game.path, e0c6g_state_size(), [](const uint8_t *state, uint32_t size) { return e0c6g_state_load(state, size) != 0; });
 }
 
 // ---- picture and icons --------------------------------------------------------------------------------------------------------------

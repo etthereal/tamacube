@@ -181,19 +181,21 @@ static int identifyFlashRom() {
 }
 #endif
 
-// A classic's or Tama-Go's saved game is a ".sav" beside its ROM (e0c6.cpp, tamago.cpp). A ROM moved from the card's top folder or
+// A classic's or Tama-Go's saved game is a ".sav" and a ".sav2" beside its ROM (cardsave.cpp). A ROM moved from the card's top folder or
 // /roms into a folder of /roms takes its saved game with it the first time it is seen there.
 static void followSave(const char *path) {
   char label[40], save[80], old[80];
   romLabelOf(path, label, sizeof label);
-  snprintf(save, sizeof save, "%.*s.sav", (int)(strlen(path) - 4), path);
-  if (SD.exists(save))
-    return;
-  for (const char *dir : {"", "/roms"}) {
-    snprintf(old, sizeof old, "%s/%s.sav", dir, label);
-    if (strcmp(old, save) && SD.exists(old)) {
-      Serial.printf("[roms] %s moved: its saved game %s -> %s %s\n", label, old, save, SD.rename(old, save) ? "moved too" : "COULD NOT MOVE");
-      return;
+  for (const char *ending : {".sav", ".sav2"}) {
+    snprintf(save, sizeof save, "%.*s%s", (int)(strlen(path) - 4), path, ending);
+    if (SD.exists(save))
+      continue;
+    for (const char *dir : {"", "/roms"}) {
+      snprintf(old, sizeof old, "%s/%s%s", dir, label, ending);
+      if (strcmp(old, save) && SD.exists(old)) {
+        Serial.printf("[roms] %s moved: its saved game %s -> %s %s\n", label, old, save, SD.rename(old, save) ? "moved too" : "COULD NOT MOVE");
+        break;
+      }
     }
   }
 }

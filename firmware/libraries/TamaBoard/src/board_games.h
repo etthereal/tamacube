@@ -118,12 +118,15 @@ void boardMakeRomFolders();
 // ---- game pictures ---------------------------------------------------------------------------------------------------------------
 // The owner, 18 November: the game list shows the chosen game's picture beside the rows, "Launch to preview" where there is none,
 // and "once the game launches, when it saves a screenshot gets added here". Only real pictures: the game's own screen as the
-// emulator drew it (no drawn art: "no ai art in my cool ass app"). Kept on the card beside the game's file as "<file>.prv":
+// emulator drew it (no drawn art: "no ai art in my cool ass app"). Kept on the card in one folder, BOARD_PREVIEW_FOLDER (the owner,
+// 22 November; they were beside the games' files before, and the card scan moves any left there into it), as "<game>.prv":
 // "TPV1", width and height (16 bits each), then that many RGB565 pixels.
 constexpr int BOARD_PREVIEW_SIZE = 128;  // stored and shown 128 x 128
-// Where `romPath`'s picture is kept ("/roms/Meets/on.bin" -> "/roms/Meets/on.prv"; the ROM in the chip's flash: "/Built-in.prv").
+#define BOARD_PREVIEW_FOLDER "/previews"
+// Where `romPath`'s picture is kept: "/meets.bin" -> "/previews/meets.prv", "/roms/Meets/on.bin" -> "/previews/Meets_on.prv" (a game's
+// folders inside /roms become part of the name); the ROM in the chip's flash: "/previews/Built-in.prv".
 void boardPreviewPathOf(const char *romPath, char *out, size_t size);
-// The same for a game of the list (the Smart: "/smart.prv"; a Pix game: beside its file).
+// The same for a game of the list (the Smart: "/previews/smart.prv"; a Pix game: named after its file).
 void boardPreviewPath(const BoardGame &g, char *out, size_t size);
 // Stores `image` (w x h RGB565, scaled to BOARD_PREVIEW_SIZE square) as `romPath`'s picture. The card must be mounted as SD.
 bool boardPreviewSave(const char *romPath, const uint16_t *image, int w, int h);

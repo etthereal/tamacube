@@ -1,4 +1,4 @@
-// The running game's picture for the game list (TamaBoard's board_games: "<rom>.prv" beside the ROM on the card).
+// The running game's picture for the game list (TamaBoard's board_games: "<game>.prv" in /previews on the card).
 #pragma once
 #include <Arduino.h>
 

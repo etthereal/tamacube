@@ -12,6 +12,7 @@
 #include "audio.h"
 #include "battery_meter.h"
 #include "buttons.h"
+#include "cardsave.h"
 #include "core_exports.h"
 #include "display.h"
 #include "power.h"
@@ -866,15 +867,7 @@ int tamagoListFigures(FigureEntry *out, int max, void (*progress)(int seen, int 
   return figureCount;
 }
 
-// ---- saved game ---------------------------------------------------------------------------------------------------------------------
-
-static void savePath(char *out, size_t size) {
-  strlcpy(out, game.path, size);
-  const size_t length = strlen(out);
-  if (length > 4 && !strcasecmp(out + length - 4, ".bin"))
-    out[length - 4] = 0;
-  strlcat(out, ".sav", size);
-}
+// ---- saved game: two slots beside the ROM, the newer one kept until the next save is whole (cardsave.cpp) ----------------------------
 
 void tamagoSave() {
   if (!core || testMode)  // in the test mode the .sav keeps the game as it was when the test started
@@ -884,45 +877,24 @@ void tamagoSave() {
   if (!blob)
     return;
   tg_state_save(core, blob);
-  char path[64];
-  savePath(path, sizeof path);
-  SD.remove(path);
-  File f = SD.open(path, FILE_WRITE);
-  if (f) {
-    const size_t written = f.write(blob, size);
-    f.close();
+  const int slot = cardSaveWrite(game.path, blob, size);
+  char path[80];
+  cardSavePath(game.path, slot < 0 ? 0 : slot, path, sizeof path);
+  if (slot >= 0) {
     core->eeprom_dirty = 0;
-    Serial.printf("[tamago] saved %s (%s)\n", path, written == size ? "ok" : "WRITE FAILED");
+    Serial.printf("[tamago] saved %s (ok)\n", path);
   } else {
-    Serial.printf("[tamago] can't write %s\n", path);
+    Serial.printf("[tamago] can't write the save: the one before it is kept\n");
   }
   free(blob);
 }
 
 void tamagoWipeSave() {
-  char path[64];
-  savePath(path, sizeof path);
-  Serial.printf("[tamago] %s %s\n", SD.remove(path) ? "deleted" : "no saved game:", path);
+  Serial.printf("[tamago] %s %s\n", cardSaveWipe(game.path) ? "deleted the saved game of" : "no saved game:", game.path);
 }
 
 static bool loadSave() {
-  char path[64];
-  savePath(path, sizeof path);
-  File f = SD.open(path, FILE_READ);
-  if (!f)
-    return false;
-  const uint32_t size = tg_state_size();
-  bool ok = false;
-  if ((uint32_t)f.size() == size) {
-    uint8_t *blob = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
-    if (blob) {
-      ok = f.read(blob, size) == size && tg_state_load(core, blob, size);
-      free(blob);
-    }
-  }
-  f.close();
-  Serial.printf("[tamago] %s %s\n", ok ? "resumed from" : "ignored (not for this build):", path);
-  return ok;
+  return cardSaveLoad(game.path, tg_state_size(), [](const uint8_t *state, uint32_t size) { return tg_state_load(core, state, size) != 0; });
 }
 
 bool tamagoPersistStep() {
