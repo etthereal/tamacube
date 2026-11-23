@@ -34,6 +34,7 @@ constexpr uint32_t STATS_INTERVAL_MS = 5000;
 constexpr double SOUND_LATE_SECONDS = 0.03;   // the audio task plays 40 ms behind the clock: an event older than this has been missed
 constexpr double SOUND_AHEAD_SECONDS = 0.04;  // a burst starts this far ahead: after a key press the game's redraw holds its ticks back for about 70 ms, and a
                                               // note's end arriving after its time left the note sounding, a drone under the select chime
+constexpr double SOUND_CHIP_WAKE_SECONDS = 0.1;  // a burst that finds the sound chip in standby (app/power.cpp) starts this much later
 constexpr uint32_t NEW_BURST_TICKS = 240;
 
 static MeetsCore *core = nullptr;
@@ -116,7 +117,9 @@ static void onTone(MeetsCore *c, void *, int on, double hz, uint32_t ticks) {
                   hz, (unsigned)ticks, c->tick_n);
   }
   const uint32_t tick = (uint32_t)c->tick_n;
-  const double now = wallSeconds(), start = now + SOUND_AHEAD_SECONDS;
+  // (the sound chip in standby, as through the toy's own wake-ups: it is set up again once this note is queued, about 50 ms with the
+  // amplifier, so the burst starts that much later rather than without the start of its first note)
+  const double now = wallSeconds(), start = now + SOUND_AHEAD_SECONDS + (powerSoundChipDown() ? SOUND_CHIP_WAKE_SECONDS : 0.0);
   if (on == 1 && (lastTick == 0 || tick - lastTick > NEW_BURST_TICKS)) {  // a new burst starts now, after the previous one
     burstBase = tick;
     burstOutput = start > lastOutput + 0.002 ? start : lastOutput + 0.002;
@@ -342,6 +345,7 @@ static void runDueTicks(uint64_t *nextTickUs) {
                                                         : max(MIN_TICK_INSTRUCTIONS, (uint32_t)(TICK_WORK_US / usPerInstruction));
       const uint32_t allowed = min(budget, fits);
       const bool wasAsleep = core->powered_off;
+      const uint64_t chargedBefore = core->charged;
       executed = meets_run(core, allowed);
       if (executed >= allowed) {
         noteHotSpot(core->r[15]);
@@ -357,8 +361,11 @@ static void runDueTicks(uint64_t *nextTickUs) {
       meets_tick(core);
       // Asleep, a tick runs no instructions and its time over 1 drove the estimate up to 10 us or more: the toy then woke with 1000
       // instructions a tick (the least), about half its share, for the first 70 or so ticks of its cold start. Only awake ticks count.
-      if (!wasAsleep)
-        usPerInstruction += ((float)(esp_timer_get_time() - r0) / max<uint64_t>(executed, 1) - usPerInstruction) * 0.05f;
+      // Nor does work the core did natively and only counted (a flash write, the passes of a plain loop: no time to speak of): a tick
+      // full of it read as 0.02 us an instruction, and the ticks after the LCD clear of a cold start were given three times what fits.
+      const uint64_t counted = core->charged - chargedBefore, interpreted = executed > counted ? executed - counted : 0;
+      if (!wasAsleep && interpreted >= 100)
+        usPerInstruction += ((float)(esp_timer_get_time() - r0) / interpreted - usPerInstruction) * 0.05f;
     }
     // A key that woke the toy stays down for it until its cold start has looked at the keys (meets/meets_keys.h): a quick tap ended
     // before that, and the toy went straight back to sleep.
@@ -586,22 +593,23 @@ static void perfLoops(uint32_t at, int arm) {
 static void speedTest() {
   const uint8_t wasOff = core->powered_off;
   core->powered_off = 0;  // the toy may be asleep (meets_run runs nothing then): put back at the end
-  // The test loop at an SRAM address whose low bytes no hook uses: a hooked address goes through the hook checks on every pass, and the
+  // The test loop at an SRAM address no hook's slot uses: a hooked address goes through the hook checks on every pass, and the
   // first test (F8000100) did on the Thumb loop's second instruction.
   uint32_t at = 0xF8000100u;
   for (uint32_t k = 0; k < 32; k++) {
     const uint32_t t = 0xF8000100u + 8u * k;
-    if (!core->hookmask[t & 0xFF] && !core->hookmask[(t + 2) & 0xFF] && !core->hookmask[(t + 4) & 0xFF]) {
+    if (!core->hookmask[MEETS_HOOK_IX(t)] && !core->hookmask[MEETS_HOOK_IX(t + 2)] && !core->hookmask[MEETS_HOOK_IX(t + 4)]) {
       at = t;
       break;
     }
   }
   {
     int hooks = 0;
-    for (int i = 0; i < 256; i++)
+    for (unsigned i = 0; i < sizeof core->hookmask; i++)
       hooks += core->hookmask[i] != 0;
-    Serial.printf("[meets] hook slots set: %d of 256 ([00] %d, [02] %d, [04] %d); test loop at %08lx\n", hooks, core->hookmask[0], core->hookmask[2],
-                  core->hookmask[4], (unsigned long)at);
+    Serial.printf("[meets] hook slots set: %d of %u; plain loops done at once: LCD clear %u, fill %u, delay %u, wait %u passes; test loop at %08lx\n", hooks,
+                  (unsigned)sizeof core->hookmask, (unsigned)core->loop_passes[0], (unsigned)core->loop_passes[1], (unsigned)core->loop_passes[2],
+                  (unsigned)core->loop_passes[3], (unsigned long)at);
   }
   {
     static volatile uint32_t word = 1;

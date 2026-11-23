@@ -228,24 +228,30 @@ static uint8_t ext_read(MeetsCore *c, uint8_t reg)
 static void ext_write(MeetsCore *c, uint8_t reg, uint8_t v)
 {
     c->ext[reg] = v;
-    if (reg == 0x15) c->ext_time = ext_unpack(&c->ext[0x10]);
+    if (reg == 0x15) { c->ext_time = ext_unpack(&c->ext[0x10]); c->ext_ms = 0; }   /* set: its second starts now */
     if (reg == 0x25) { c->ext_alarm = ext_unpack(&c->ext[0x20]); c->ext_alarm_set = 1; }
 }
 
 static inline void rtc_tick(MeetsCore *c)        /* every ms, interrupts masked or not: the clocks are their own circuits */
 {
+    /* The clock chip counts its own seconds (ext_ms). It used to step with the SoC clock's second, and that one starts afresh whenever the
+     * firmware sets it and at every cold start: each key that woke the toy cost the chip, which is the time the game keeps, the part of a
+     * second that had passed (13 s in an hour with 14 such wake-ups, 2026-11-23). */
+    if (++c->ext_ms >= 1000) {
+        c->ext_ms = 0;
+        c->ext_time++;
+        if (c->ext_alarm_set && c->ext_time >= c->ext_alarm && (c->ext[0x50] & 4)) {
+            c->ext_alarm_set = 0;
+            c->ext[0x40] |= 4;
+            c->ext_irq = 1;
+        }
+    }
     if (++c->rtc_ms < 1000) return;
     c->rtc_ms = 0;
     c->rtc_sec = (c->rtc_sec + 1) % 86400;
     c->rtc_pend |= 2;
     if (c->rtc_sec % 60 == 0) c->rtc_pend |= 4;
     c->rtc_irq = 1;
-    c->ext_time++;
-    if (c->ext_alarm_set && c->ext_time >= c->ext_alarm && (c->ext[0x50] & 4)) {
-        c->ext_alarm_set = 0;
-        c->ext[0x40] |= 4;
-        c->ext_irq = 1;
-    }
 }
 
 static void tmr_expire(MeetsCore *c, int ch) { uint32_t o = ch * 0x20; if (c->tmr[o >> 2] & 0x4000) c->tmr[o >> 2] |= 0x8000; }
@@ -1045,7 +1051,7 @@ MEETS_IRAM static int native_flash_hook(MeetsCore *c, uint32_t pc)
         c->fv_kind = kind; c->fv_off = off; c->fv_n = n; c->fv_src = src; c->fv_dst = dst; c->fv_count = n / 2; c->fv_sp = c->r[13];
         c->fv_hash = native_flash_hash(c, off, src, n, 1);
         c->fv_ret = kind == FLASH_WRITE ? c->r[14] & ~1u : NATIVE_SAVE_DONE;
-        c->hookmask[c->fv_ret & 0xFF] = 1;
+        c->hookmask[MEETS_HOOK_IX(c->fv_ret)] = 1;
         return 0;
     }
     if (n) native_flash_program(c, off, src, n);
@@ -1088,17 +1094,22 @@ MEETS_IRAM static uint32_t native_answer(MeetsCore *c, int kind, uint32_t *out, 
 static void native_marks(MeetsCore *c)
 {
     const uint32_t sites[3] = {c->fw->nat_scan, c->fw->nat_same_id, c->fw->nat_bit};
-    if (c->native_found) for (int k = 0; k < 3; k++) if (sites[k]) c->hookmask[sites[k] & 0xFF] = 1;
-    if (c->wait_found) for (int k = 0; k < 3; k++) c->hookmask[c->wait_pc[k] & 0xFF] = 1;
-    if (c->flash_found) { c->hookmask[NATIVE_FLASH_WRITE & 0xFF] = 1; c->hookmask[NATIVE_SAVE_LOOP & 0xFF] = 1; c->hookmask[NATIVE_SAVE_DONE & 0xFF] = 1; c->hookmask[NATIVE_SAVE_FAIL & 0xFF] = 1; }
+    if (c->native_found) for (int k = 0; k < 3; k++) if (sites[k]) c->hookmask[MEETS_HOOK_IX(sites[k])] = 1;
+    if (c->wait_found) for (int k = 0; k < 3; k++) c->hookmask[MEETS_HOOK_IX(c->wait_pc[k])] = 1;
+    if (c->flash_found) { c->hookmask[MEETS_HOOK_IX(NATIVE_FLASH_WRITE)] = 1; c->hookmask[MEETS_HOOK_IX(NATIVE_SAVE_LOOP)] = 1; c->hookmask[MEETS_HOOK_IX(NATIVE_SAVE_DONE)] = 1; c->hookmask[MEETS_HOOK_IX(NATIVE_SAVE_FAIL)] = 1; }
 }
 static void native_find(MeetsCore *c)
 {
     c->native_found = c->fw->nat_scan || c->fw->nat_same_id;
     c->native = c->native_found;
     uint32_t h;
-    native_find_waits(c);
-    native_find_slow_timer(c);
+    if (!c->fw_found.nat_scanned) {                                            /* once per loaded build, as the other searches. They ran at every reset, so at
+                                                                                * every wake-up: 0.3 s at the slow clock in which the first tick stood still,
+                                                                                * before the toy had started (and from 23 November the loop dropped that time) */
+        native_find_waits(c);
+        native_find_slow_timer(c);
+        c->fw_found.nat_scanned = 1;
+    }
     c->flash_found = c->fw != NULL;
     for (int k = 0; k < 2; k++) {
         h = 2166136261u;
@@ -1112,9 +1123,11 @@ static void native_find(MeetsCore *c)
 /* ---------------------------------------------------------------------------------------------------- driver */
 static void set_hooks(MeetsCore *c)
 {
-    const MeetsFw *f = c->fw; const uint32_t sites[] = {f->fill_g, f->fill_pal, f->gate_main, f->gate_wait, f->gate_tick, f->flash_write, f->countdown};
+    const MeetsFw *f = c->fw; const uint32_t sites[] = {f->fill_g, f->fill_pal, f->gate_main, f->gate_wait, f->gate_tick, f->flash_write, f->countdown,
+                                                        f->lp_lcd, f->lp_fill, f->lp_wait, f->lp_delay ? f->lp_delay + 0x1Cu : 0, f->lp_delay ? f->lp_delay + 0x40u : 0,
+                                                        f->lp_save_ff, f->lp_save_copy, f->lp_save_hw, f->lp_cmp[0], f->lp_cmp[1], f->lp_blank};
     memset(c->hookmask, 0, sizeof c->hookmask);
-    for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; i++) if (sites[i]) c->hookmask[sites[i] & 0xFF] = 1;
+    for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; i++) if (sites[i]) c->hookmask[MEETS_HOOK_IX(sites[i])] = 1;
     native_marks(c);
     c->fw_supported = f->fill_g && f->gate_main && f->gate_wait && f->gate_tick && f->flash_write;
 }
@@ -1150,24 +1163,34 @@ void meets_reset(MeetsCore *c)
  * On's saves call it two bytes at a time: a save took minutes on the ESP32. The result is the same as the chip's: bytes are ANDed
  * into the flash (a write can only clear bits), the function returns 0. Its first instructions are checked, so a build whose table
  * row points somewhere else runs the original code. */
+static const uint32_t FLASH_WRITE_HEAD[4] = {0xE92D47F0u, 0xE1A07000u, 0xE1A08001u, 0xE20040FFu};   /* push {r4-sl,lr}; mov r7,r0; mov r8,r1; and r4,r0,#0xff */
+static inline void flash_and_byte(MeetsCore *c, uint32_t addr, uint8_t b)      /* one byte into the flash image, as the chip takes it (bits only go to 0) */
+{
+    const uint32_t a = addr & (MEETS_ROM_SIZE - 1);
+    const uint8_t *g = c->rom[a >> MEETS_GRAN_SHIFT];
+    if (b == 0xFF && (!g || (c->rom_ff && g == c->rom_ff))) return;
+    int oom = 0; uint8_t *p = meets_rom_wptr(c, a, &oom);
+    if (p) *p &= b;
+}
+static int flash_hle_ready(MeetsCore *c)                                      /* flash_write_hle would take a call of the flash driver's write now */
+{
+#ifdef MEETS_NO_FLASH_HLE
+    return 0;
+#else
+    const uint32_t a = c->fw->flash_write;
+    return a && a - MEETS_SRAM_BASE < MEETS_SRAM_SIZE - 16 && !memcmp(c->sram + (a - MEETS_SRAM_BASE), FLASH_WRITE_HEAD, sizeof FLASH_WRITE_HEAD);
+#endif
+}
 static int flash_write_hle(MeetsCore *c)
 {
-    static const uint32_t head[4] = {0xE92D47F0u, 0xE1A07000u, 0xE1A08001u, 0xE20040FFu};   /* push {r4-sl,lr}; mov r7,r0; mov r8,r1; and r4,r0,#0xff */
     const uint32_t pc = c->r[15];
 #ifdef MEETS_NO_FLASH_HLE
     return 0;
 #endif
-    if (pc - MEETS_SRAM_BASE >= MEETS_SRAM_SIZE - 16 || memcmp(c->sram + (pc - MEETS_SRAM_BASE), head, sizeof head)) return 0;
+    if (pc - MEETS_SRAM_BASE >= MEETS_SRAM_SIZE - 16 || memcmp(c->sram + (pc - MEETS_SRAM_BASE), FLASH_WRITE_HEAD, sizeof FLASH_WRITE_HEAD)) return 0;
     const uint32_t addr = c->r[0], buf = c->r[1], len = c->r[2];
     if (len > 0x10000) return 0;
-    for (uint32_t i = 0; i < len; i++) {
-        const uint8_t b = (uint8_t)rd_(c, buf + i, 1);
-        const uint32_t a = (addr + i) & (MEETS_ROM_SIZE - 1);
-        const uint8_t *g = c->rom[a >> MEETS_GRAN_SHIFT];
-        if (b == 0xFF && (!g || (c->rom_ff && g == c->rom_ff))) continue;
-        int oom = 0; uint8_t *p = meets_rom_wptr(c, a, &oom);
-        if (p) *p &= b;
-    }
+    for (uint32_t i = 0; i < len; i++) flash_and_byte(c, addr + i, (uint8_t)rd_(c, buf + i, 1));
     c->flash_writes++;
     c->hle_cost = 1000u + 50u * len;                                          /* about what the real chip needed: emulated time keeps its pace */
     c->r[0] = 0;
@@ -1180,6 +1203,122 @@ static int flash_write_hle(MeetsCore *c)
  * one: a 256-byte flash write (13,800 instructions, 0.6 of a tick on the toy) took ten ticks, all with interrupts off, so every save
  * stood the game and its sound still about 16 times longer than on the toy (2026-11-19). It takes the same share of the tick as on the toy. */
 #define NAT_SHARE(cost) ((c->ipt && c->run_cap && c->run_cap < c->ipt) ? (uint32_t)(((uint64_t)(cost) * c->run_cap + c->ipt - 1) / c->ipt) : (uint32_t)(cost))
+
+/* ---- plain loops at the toy's pace (meets_fw.c find_loops) ----
+ * The program counter is at the head of one of the plain loops, whose passes change nothing but a counter and the memory the loop is
+ * there to fill, copy or write (the save's loops: the flash image, as flash_write_hle writes it). As many whole passes as the toy would run in what is left of this tick are done at once: the counter moves on, the toy's
+ * instructions for them are counted (NAT_SHARE: the same share of the tick as on the toy), and the interpreter carries on from the same
+ * place, always with the last pass left to it. Passes are only skipped from the state every pass leaves behind (checked each time), so the
+ * registers, flags and memory afterwards are the ones the interpreter would have reached; at the toy's own speed (22,000 a tick) a run
+ * with and without this is the same tick for tick. `room`: what is left of the tick. Returns what to count, 0 = nothing done. */
+enum { LOOP_LCD, LOOP_FILL, LOOP_DELAY, LOOP_WAIT, LOOP_SAVE_FF, LOOP_SAVE_COPY, LOOP_SAVE_HW, LOOP_CMP, LOOP_BLANK, LOOP_DELAY2 };
+static inline int plain_memory(uint32_t a) { return !((a >> 28) == 0xC || (a >> 28) == 0xD || a >= 0xFF000000u); }   /* not a register: reading it does nothing */
+MEETS_COLD static uint32_t native_loop(MeetsCore *c, uint32_t pc, uint32_t room)
+{
+    const MeetsFw *f = c->fw;
+    const int thumb = (c->cpsr & F_T) != 0; const uint32_t nzcv = c->cpsr >> 28;
+    const uint64_t fit = (c->ipt && c->run_cap && c->run_cap < c->ipt) ? (uint64_t)room * c->ipt / c->run_cap : room;   /* the toy's instructions that still fit */
+    uint32_t left, per, k; int kind;
+    if (pc == f->lp_lcd && f->lp_lcd && !thumb) {                             /* mov r0,r6; mov lr,pc; bx r5; (again); subs r4,#1; bne: 2 x (3 + 13) + 2 */
+        const uint32_t ctl = mm_w(c, 0xD0500140u);
+        if (c->r[6] || c->r[0] || c->r[5] != f->lp_lcd_fn || c->r[2] != 0xD0500000u || c->r[14] != pc + 0x18 || nzcv != 2
+            || c->r[3] != ctl || ((ctl & ~0xF0u) | 0xA1u) != ctl || mm_w(c, 0xD050016Cu) || c->r[4] > 0x4000u) return 0;
+        kind = LOOP_LCD; left = c->r[4]; per = 34;
+    } else if (pc == f->lp_fill && f->lp_fill && !thumb) {                    /* strh r0,[r1],#2; subs r2,#2; bne */
+        const uint32_t off = c->r[1] - MEETS_SRAM_BASE;
+        if ((c->r[2] & 1) || c->r[2] > 0x40000u || nzcv != 2 || (c->r[1] & 1) || off >= MEETS_SRAM_SIZE || c->r[2] > MEETS_SRAM_SIZE - off) return 0;
+        kind = LOOP_FILL; left = c->r[2] / 2; per = 3;
+    } else if (f->lp_delay && pc == f->lp_delay + 0x1Cu && !thumb) {          /* 3 nops; sub r3,#1; ands r3,#0xff; bne */
+        if (c->r[3] > 0xFFu || (nzcv & 0xC)) return 0;
+        kind = LOOP_DELAY; left = c->r[3]; per = 6;
+    } else if (f->lp_delay && pc == f->lp_delay + 0x40u && !thumb) {          /* 9 nops; add r0,#1; and r0,#0xff; cmp r2,r0; bne */
+        if (c->r[2] > 0xFFu || c->r[0] >= c->r[2] || nzcv != 2) return 0;
+        kind = LOOP_DELAY2; left = c->r[2] - c->r[0]; per = 13;
+    } else if (pc == f->lp_wait && f->lp_wait && thumb) {                     /* subs r3,#1; cmp r3,#0; beq out; ldrh r2,[r1]; cmp r2,#1; bne head; nop; b head */
+        const uint32_t a = c->r[1];
+        if (!plain_memory(a) || c->r[3] > 0xFFFFu || c->r[3] < 3) return 0;
+        const uint32_t v = RD16(a);
+        if (c->r[2] != v || nzcv != (v == 1 ? 6u : v ? 2u : 8u)) return 0;      /* the flags cmp r2,#1 left */
+        kind = LOOP_WAIT; left = c->r[3] - 1; per = v == 1 ? 8 : 6;             /* (the pass that counts to 0 leaves the loop: not one of these) */
+    } else if ((pc == f->lp_save_ff || pc == f->lp_save_copy) && pc && !thumb) {
+        /* the chunk writer's two byte loops, their counter a variable on the stack ([sp,#0x14] / [sp,#0x10]) and the length at [sp,#4]:
+         *   ldr r3,[sp,#N]; strb r1,[r4,r3]; ldr r3,[sp,#N]; add r3,#1; str r3,[sp,#N]; ldr r2,[sp,#N]; ldr r3,[sp,#4]; cmp r2,r3; blo   (fill, r1 = -1)
+         *   ldr r3,[sp,#N]; ldr r2,[sp,#N]; ldrb r2,[r1,r2]; strb r2,[r4,r3]; ldr r3,[sp,#N]; add ...                                    (copy from r1) */
+        const int copy = pc == f->lp_save_copy; const uint32_t sp = c->r[13], var = sp + (copy ? 0x10u : 0x14u);
+        if (sp - MEETS_SRAM_BASE >= MEETS_SRAM_SIZE - 0x20u || (sp & 3) || nzcv != 8) return 0;
+        const uint32_t i = RD32(var), len = RD32(sp + 4), dst = c->r[4] - MEETS_SRAM_BASE;
+        if (c->r[2] != i || c->r[3] != len || i >= len || len > 0x10000u || dst >= MEETS_SRAM_SIZE || len > MEETS_SRAM_SIZE - dst) return 0;
+        if (copy && (!plain_memory(c->r[1]) || !plain_memory(c->r[1] + len))) return 0;
+        if (!copy && c->r[1] != 0xFFFFFFFFu) return 0;
+        kind = copy ? LOOP_SAVE_COPY : LOOP_SAVE_FF; left = len - i; per = copy ? 11 : 9;
+    } else if (pc == f->lp_save_hw && f->lp_save_hw && thumb) {
+        /* the save's halfword loop: ldrh r1,[r7,r4]; movs r2,#0x80; lsls r2,#0x16; movs r0,r4; bl write_halfword; subs r6,r0,#0; bne fail;
+         * adds r4,#2; adds r5,#1; cmp sb,r5; bne (11), write_halfword up to its call (18) and back (3), the call's bx (1), and the flash
+         * driver's write of two bytes as flash_write_hle counts it (1000 + 50 * 2) */
+        if (c->r[0] || c->r[6] || c->r[2] != 2 || c->r[3] != f->flash_write || c->r[1] != ((pc + 0xCu) | 1u) || c->r[14] != f->lp_save_hw_ret
+            || c->r[12] != 0xFFA90000u || nzcv != 2 || c->r[5] >= c->r[9] || (c->r[4] & 1) || c->flash_mode || !flash_hle_ready(c)) return 0;
+        if (!plain_memory(c->r[7] + c->r[4]) || c->r[13] - MEETS_SRAM_BASE >= MEETS_SRAM_SIZE - 16u || c->r[13] - MEETS_SRAM_BASE < 16u) return 0;
+        kind = LOOP_SAVE_HW; left = c->r[9] - c->r[5]; per = 1133;
+    } else if ((pc == f->lp_cmp[0] || pc == f->lp_cmp[1]) && pc && !thumb) {  /* cmp r3,r0; beq out; ldrsb lr,[r3],#1; ldrsb ip,[r1,#1]!; cmp lr,ip; beq head */
+        if (nzcv != 6 || c->r[14] != c->r[12] || c->r[3] >= c->r[0] || c->r[0] - c->r[3] > 0x100000u || !plain_memory(c->r[3]) || !plain_memory(c->r[0])
+            || !plain_memory(c->r[1]) || !plain_memory(c->r[1] + (c->r[0] - c->r[3]) + 1)) return 0;
+        kind = LOOP_CMP; left = c->r[0] - c->r[3]; per = 6;
+    } else if (pc == f->lp_blank && f->lp_blank && !thumb) {                  /* cmp r3,r0; beq out; ldrb r2,[r3,#1]!; cmp r2,#0xff; beq head */
+        if (nzcv != 6 || c->r[2] != 0xFFu || c->r[3] >= c->r[0] || c->r[0] - c->r[3] > 0x800000u || !plain_memory(c->r[3]) || !plain_memory(c->r[0] + 1)) return 0;
+        kind = LOOP_BLANK; left = c->r[0] - c->r[3]; per = 5;
+    } else return 0;
+    if (left < 2) return 0;
+    k = left - 1;
+    if (k > fit / per) k = (uint32_t)(fit / per);
+    if (kind == LOOP_SAVE_HW && k) {                                            /* only where the firmware's own check lets the write through */
+        const uint32_t a0 = c->r[4], a1 = c->r[4] + 2 * (k - 1);
+        if (a1 < a0 || !SAVE_ALLOWED(a0) || !SAVE_ALLOWED(a1) || ((a0 ^ a1) & 0xE0000000u)) return 0;
+    }
+    if (kind == LOOP_CMP) {                                                     /* only the passes that find the two bytes the same */
+        uint32_t same = 0; uint8_t last = 0;
+        while (same < k) { const uint8_t a = (uint8_t)RD8(c->r[3] + same); if (a != (uint8_t)RD8(c->r[1] + 1 + same)) break; last = a; same++; }
+        k = same;
+        if (k) { c->r[3] += k; c->r[1] += k; c->r[14] = c->r[12] = (uint32_t)(int32_t)(int8_t)last; }
+    }
+    if (kind == LOOP_BLANK) {                                                   /* only the passes that find 0xFF */
+        uint32_t ff = 0;
+        while (ff < k && (uint8_t)RD8(c->r[3] + 1 + ff) == 0xFFu) ff++;
+        k = ff; c->r[3] += k;
+    }
+    if (!k) return 0;
+    switch (kind) {
+    case LOOP_LCD: c->r[4] -= k; c->wr_n += 4 * k; break;
+    case LOOP_FILL: {
+        uint16_t *p = (uint16_t *)(void *)(c->sram + (c->r[1] - MEETS_SRAM_BASE)); const uint16_t v = (uint16_t)c->r[0];
+        for (uint32_t i = 0; i < k; i++) p[i] = v;
+        c->r[1] += 2 * k; c->r[2] -= 2 * k; c->wr_n += k; break;
+    }
+    case LOOP_DELAY: c->r[3] -= k; break;
+    case LOOP_DELAY2: c->r[0] += k; kind = LOOP_DELAY; break;
+    case LOOP_WAIT: c->r[3] -= k; break;
+    case LOOP_SAVE_FF: case LOOP_SAVE_COPY: {
+        const uint32_t var = c->r[13] + (kind == LOOP_SAVE_COPY ? 0x10u : 0x14u), i = c->r[2];
+        uint8_t *d = c->sram + (c->r[4] - MEETS_SRAM_BASE) + i;
+        if (kind == LOOP_SAVE_COPY) for (uint32_t t = 0; t < k; t++) d[t] = (uint8_t)RD8(c->r[1] + i + t);
+        else memset(d, 0xFF, k);
+        const uint32_t v = i + k; memcpy(c->sram + (var - MEETS_SRAM_BASE), &v, 4);
+        c->r[2] = v; c->wr_n += 2 * k; break;
+    }
+    case LOOP_SAVE_HW:
+        for (uint32_t t = 0; t < k; t++) {
+            const uint32_t v = RD16(c->r[7] + c->r[4] + 2 * t), a = c->r[4] + 2 * t;
+            flash_and_byte(c, a, (uint8_t)v); flash_and_byte(c, a + 1, (uint8_t)(v >> 8));
+        }
+        {   /* write_halfword's two bytes of the last of them, where it leaves them under the stack (dead, but as the interpreter leaves it) */
+            const uint32_t v = RD16(c->r[7] + c->r[4] + 2 * (k - 1)); uint8_t *under = c->sram + (c->r[13] - MEETS_SRAM_BASE) - 0xC;
+            under[0] = (uint8_t)v; under[1] = (uint8_t)(v >> 8);
+        }
+        c->flash_writes += k; c->r[4] += 2 * k; c->r[5] += k; c->wr_n += 3 * k; break;
+    default: break;                                                             /* LOOP_CMP, LOOP_BLANK: done above */
+    }
+    c->loop_passes[kind] += k;
+    return NAT_SHARE((uint64_t)k * per);
+}
 
 /* Speed test (serial M in app/meets.cpp): the step functions alone, n times on one instruction, to tell their cost from the run loop's. */
 MEETS_IRAM void meets_bench_step(MeetsCore *c, uint32_t pc, uint32_t op, int thumb, uint32_t n)
@@ -1201,7 +1340,7 @@ MEETS_IRAM static __attribute__((noinline)) uint32_t run_thumb(MeetsCore *c, uin
 {
     uint32_t pc = c->r[15];
     while (__builtin_expect(n < count, 1)) {
-        if (__builtin_expect(pc - c->win_lo >= c->win_len, 0) || __builtin_expect(c->hookmask[pc & 0xFF], 0)) break;
+        if (__builtin_expect(pc - c->win_lo >= c->win_len, 0) || __builtin_expect(c->hookmask[MEETS_HOOK_IX(pc)], 0)) break;
         const uint32_t op = *(const uint16_t *)(c->win_base + pc);
         THUMB_FN[op >> 11](c, pc, op);
         n++;
@@ -1215,7 +1354,7 @@ MEETS_IRAM static __attribute__((noinline)) uint32_t run_arm(MeetsCore *c, uint3
 {
     uint32_t pc = c->r[15];
     while (__builtin_expect(n < count, 1)) {
-        if (__builtin_expect(pc - c->win_lo >= c->win_len, 0) || __builtin_expect(c->hookmask[pc & 0xFF], 0)) break;
+        if (__builtin_expect(pc - c->win_lo >= c->win_len, 0) || __builtin_expect(c->hookmask[MEETS_HOOK_IX(pc)], 0)) break;
         arm_exec(c, pc, *(const uint32_t *)(c->win_base + pc));
         n++;
         const uint32_t npc = c->r[15];
@@ -1247,11 +1386,12 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
                 n++; continue;
             }
         }
-        if (__builtin_expect(c->hookmask[pc & 0xFF], 0)) {
+        if (__builtin_expect(c->hookmask[MEETS_HOOK_IX(pc)], 0)) {
             if (c->fw->countdown && pc == c->fw->countdown && (c->cpsr & F_T) && c->r[c->fw->countdown_reg] > 1) {
                 c->r[c->fw->countdown_reg] = 1;          /* the DOWNLOAD countdown (meets_fw.c): this pass is its last, so C works at once */
                 c->countdowns++;
             }
+            if (!c->loops_off) { const uint32_t cost = native_loop(c, pc, count - n); if (cost) { c->charged += cost; n += cost; continue; } }   /* a plain loop: its passes at the toy's pace */
             if (c->verify_ret && pc == c->verify_ret && c->r[13] == c->verify_sp) {     /* verify: the real code has just returned */
                 int ok = c->r[0] == c->verify_r0;
                 c->nat_cost[0] = (uint32_t)(c->instr + n - c->verify_t0);
@@ -1277,7 +1417,7 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
                 if (kind >= 0 && !c->verify_ret) {                                       /* verify: note the answer, let the real code run */
                     c->verify_r0 = native_answer(c, kind, c->verify_out, c->verify_val, &c->verify_writes);
                     c->verify_kind = kind; c->native_calls[kind]++;
-                    c->verify_ret = c->r[14] & ~1u; c->verify_sp = c->r[13]; c->hookmask[c->verify_ret & 0xFF] = 1;
+                    c->verify_ret = c->r[14] & ~1u; c->verify_sp = c->r[13]; c->hookmask[MEETS_HOOK_IX(c->verify_ret)] = 1;
                     c->verify_t0 = c->instr + n; c->nat_cost[1] = native_cost(c, kind);
                 }
             }

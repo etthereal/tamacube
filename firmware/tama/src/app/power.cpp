@@ -389,6 +389,15 @@ void powerTestNote(const char *note) {
 // due) the CPU runs at 80 MHz; on battery it also light-sleeps in 50 ms slices with the panel and the speaker amplifier off. The loop's
 // tick catch-up allows 300 ms of lag, so the ticks missed while asleep are run on waking and the toy's clock does not lose time. The clock
 // is checked on every pass, not only when resting: an awake toy at 80 MHz is never ahead, so it stayed slow (85 % busy, 900 ticks/s).
+// The toy asleep this long: the slow clock, the sound chip's standby and (on battery) light sleep. Short: the toy wakes itself once a minute
+// and is asleep again within a second, and with the 2 s the other loops wait, the board spent 3 s of every minute awake at 240 MHz.
+constexpr uint32_t MEETS_SETTLE_MS = 300;
+constexpr uint32_t AMP_AFTER_SOUND_CHIP_MS = 30;  // the amplifier on this long after the sound chip was set up again (as the Pix app)
+static bool soundChipDown = false;
+bool powerSoundChipDown() {
+  return soundChipDown;
+}
+
 void powerIdleStep(bool toyAsleep, bool rest) {
   static uint32_t bootMs = millis(), batteryCheckedAt = 0, asleepSince = 0;
   static bool slow = false, onBattery = false;
@@ -399,10 +408,6 @@ void powerIdleStep(bool toyAsleep, bool rest) {
     onBattery = (status & 0x08) && !(status & 0x20);
     updateDimming(onBattery, ms);
   }
-  if (amplifierOff && audioBusy()) {
-    setAmplifier(true);
-    amplifierOff = false;
-  }
   const uint32_t lastKeyMs = buttonsLastActivityMs();
   const bool keyRecent = lastKeyMs && ms - lastKeyMs < KEY_KEEPS_FAST_MS;
   const bool quiet = toyAsleep && !keyRecent && !audioBusy() && !linkRadioUp() && ms - bootMs > NO_SLEEP_AFTER_BOOT_MS;
@@ -410,7 +415,37 @@ void powerIdleStep(bool toyAsleep, bool rest) {
     asleepSince = 0;
   else if (!asleepSince)
     asleepSince = ms ? ms : 1;
-  const bool settled = asleepSince && ms - asleepSince > LOW_LOAD_BEFORE_SLEEP_MS;
+  const bool settled = asleepSince && ms - asleepSince > MEETS_SETTLE_MS;
+  // The sound chip goes into standby while the toy sleeps and comes back when a sound is due, a key was pressed or the toy shows its
+  // screen. A night on the cell with the toy asleep took 2.25 % an hour here against 0.3 to 0.6 in the Pix app, which does this (the
+  // chip in standby was measured there at about 12 mA less, more than half of what this app drew asleep; 23 November). The toy's own dark
+  // wake-ups (one a minute) leave it in standby; one that beeps sets it up again as the first note is queued (app/meets.cpp queues
+  // that note a little later then: powerSoundChipDown). The amplifier stays off until the chip has settled.
+  static bool ampHeld = false;
+#ifndef TAMA_BOARD_DEVKIT  // (no sound chip there)
+  static uint32_t ampAtMs = 0;
+  if (!soundChipDown && settled) {
+    setAmplifier(false);
+    amplifierOff = true;
+    const bool ok = boardAudioStandby();
+    soundChipDown = true;
+    Serial.printf("[pwr] sound chip in standby%s\n", ok ? "" : " (a write to it failed)");
+  } else if (soundChipDown && (audioBusy() || keyRecent || (!toyAsleep && panelOn()))) {
+    const uint32_t t0 = millis();
+    const bool ok = boardAudioResume();
+    soundChipDown = false;
+    ampAtMs = millis() + AMP_AFTER_SOUND_CHIP_MS;
+    Serial.printf("[pwr] sound chip back from standby in %lu ms%s (%s)\n", (unsigned long)(millis() - t0), ok ? "" : ", a write to it FAILED",
+                  audioBusy() ? "a sound is due" : keyRecent ? "key" : "screen shown");
+  }
+  ampHeld = soundChipDown || (ampAtMs && (int32_t)(millis() - ampAtMs) < 0);
+  if (!ampHeld)
+    ampAtMs = 0;
+#endif
+  if (amplifierOff && audioBusy() && !ampHeld) {
+    setAmplifier(true);
+    amplifierOff = false;
+  }
   if (settled && !slow) {
     setCpuFrequencyMhz(SLOW_CPU_MHZ);
     slow = true;
@@ -422,7 +457,7 @@ void powerIdleStep(bool toyAsleep, bool rest) {
                         ms - consoleLastInputMs() > NO_SLEEP_AFTER_SERIAL_MS && digitalRead(PIN_BTN_A) && digitalRead(PIN_BTN_C);
   // The toy also wakes by itself every few minutes (its clock chip's alarm) with its screen dark: on battery the panel stays off then too.
   const bool dark = onBattery && !panelOn() && !displayWebSession() && buttonsIdle();
-  setSleepHardware(canSleep, canSleep || dark);
+  setSleepHardware(canSleep || ampHeld, canSleep || dark);
   if (!rest)
     return;
   if (!canSleep) {

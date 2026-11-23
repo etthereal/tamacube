@@ -24,6 +24,9 @@ typedef struct MeetsCore MeetsCore;
 
 /* Where the loaded firmware build keeps the things the emulator hooks into and reads: found in its code when it is loaded (meets_fw.c), 0 = not found
  * (that shortcut stays off and the firmware runs its own code). */
+#define MEETS_HOOK_BITS 12
+#define MEETS_HOOK_IX(pc) (((pc) >> 1) & ((1u << MEETS_HOOK_BITS) - 1u))
+
 typedef struct MeetsFw {
     uint32_t fill_g, fill_pal;                       /* SRAM: the two entry points of the firmware's rectangle compositor (replaced by the native renderer) */
     uint32_t gate_main, gate_wait, gate_tick;        /* flash: the idle gates (main-loop pass, key-combo wait, get_tick) */
@@ -40,6 +43,11 @@ typedef struct MeetsFw {
                                                       * run on choosing DOWNLOAD in the connection list: about a minute on the board, so it is
                                                       * finished at once (meets_core.c); 0 = not in this build */
     uint8_t countdown_reg;                           /* the register it counts in */
+    uint32_t lp_save_ff, lp_save_copy, lp_save_hw, lp_save_hw_ret, lp_cmp[2], lp_blank;   /* SRAM: the save code's loops (chunk writer's fill and copy, the halfword loop
+                                                      * and where the flash write returns to under it); flash: the compare loop (twice) and the erased-check's loop */
+    uint32_t lp_lcd, lp_lcd_fn, lp_fill, lp_delay, lp_wait;   /* flash: four plain loops done at the toy's pace (meets_fw.c find_loops): the LCD clear's head and the
+                                                      * function it calls, the halfword fill's store, the delay function's entry, the 65535-pass wait's head */
+    uint8_t nat_scanned;                             /* the timer waits and the slow timer have been searched for (meets_core.c native_find) */
     uint8_t flash_scanned, sram_scanned;             /* the two searches have run (the flash one at load, the SRAM one once the firmware has copied its routines there) */
 } MeetsFw;
 void meets_fw_scan_flash(MeetsCore *c);
@@ -54,7 +62,8 @@ struct MeetsCore {
     uint64_t instr;               /* instructions executed (a Thumb BL pair counts as two) */
     int      stop;                /* set by hooks to end meets_run early */
     int      inval;               /* a flash granule was replaced: drop the cached instruction window */
-    uint8_t  hookmask[256];       /* low byte of the program counters that need a closer look (native renderer entries, idle gates) */
+    uint8_t  hookmask[1 << MEETS_HOOK_BITS];   /* program counters that need a closer look (native renderer entries, idle gates), by MEETS_HOOK_IX: 12 bits of
+                                   * the address (it was the low byte: with 20 sites one instruction in ten left the fast loop for nothing) */
     /* ---- memory ---- */
     uint8_t *rom[MEETS_NGRAN];    /* 64 KB granules of the flash image (NULL = erased) ; shared 0xFF page for untouched erased granules */
     uint8_t *rom_ff;              /* the shared erased page (may be NULL: then NULL entries read as 0xFF) */
@@ -70,6 +79,7 @@ struct MeetsCore {
     uint8_t  pending[16]; int pend_n;   /* interrupt sources waiting for the ISR's D0100028 reads */
     uint8_t  keys;                /* value read at C0000020 (bit5 A, bit6 B, bit7 C: high = pressed) */
     int      tick_n;              /* ticks offered (not reset when the toy wakes: the host's timings count in it) */
+    uint32_t ext_ms;              /* the clock chip's own milliseconds within its second (not the SoC clock's: that one restarts when it is set) */
     uint32_t key_reads;           /* reads of the key register (the host's key buffer: has the firmware looked at the keys yet?) */
     int      irq_n;               /* ticks that really entered the IRQ (every third also raises the display source) */
     int      disp_div;            /* the display (frame sync) source is raised every disp_div-th tick (0 = 3) */
@@ -118,6 +128,9 @@ struct MeetsCore {
     uint32_t hle_cost;            /* instructions a natively done routine stands for (counted against the tick) */
     uint32_t flash_writes;        /* statistics: flash driver writes done natively */
     uint32_t countdowns;          /* statistics: DOWNLOAD countdowns finished at once (fw.countdown) */
+    uint32_t loop_passes[9];      /* statistics: passes of the plain loops done at once (LCD clear, fill, delay, wait, save fill, save copy,
+                                   * save halfwords, compare, erased check) */
+    uint8_t  loops_off;           /* 1: the plain loops are interpreted (tests) */
     uintptr_t win_base; uint32_t win_lo, win_len;   /* meets_run's fetch window for its small loop: host address = win_base + pc, valid while pc - win_lo < win_len */
     uint8_t  time_st, time_step, time_keys;   /* the time-setting screen's prefill (meets_time_prefill): state, step, keys it presses (pin bits, OR them into keys) */
     uint32_t time_next, time_w[4];            /* the tick of its next step; the month, day, hour and minute it wrote */
