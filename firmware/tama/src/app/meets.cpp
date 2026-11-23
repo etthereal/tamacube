@@ -2,11 +2,13 @@
 #if TAMA_HAS_MEETS   /* the whole file: see flavor.h */
 #include "meets.h"
 
+#include <Preferences.h>
 #include <esp_heap_caps.h>
 #include <xtensa_perfmon_access.h>
 #include <xtensa/xt_perf_consts.h>
 
 #include "../meets/meets_core.h"
+#include "../meets/meets_clockkeep.h"
 #include "../meets/meets_keys.h"
 #include "audio.h"
 #include "battery_meter.h"
@@ -137,6 +139,88 @@ static void onTone(MeetsCore *c, void *, int on, double hz, uint32_t ticks) {
   lastOutput = t;
 }
 
+// ---- the clock chip, kept while this app is not running (meets/meets_clockkeep.h has the why and the rules) ----------------------------
+// One record per game in NVS ("meetsclk", key c<hash of the game's path>): the chip's registers, its count and the board time it was read
+// at. Stored when it changes (not more often than CHIP_STORE_GAP_MS), with the chip's registers as they are every CHIP_REGS_MS and
+// when the game is left (meetsSaveClock): whether the toy was asleep or awake then decides how its firmware starts next time.
+constexpr uint32_t CHIP_STORE_GAP_MS = 5000, CHIP_REGS_MS = 5 * 60 * 1000;
+static MeetsChipKeep chipKeep;
+static Preferences chipStore;
+static bool chipStoreOpen = false;
+
+// Real seconds from the board's clock, 0 while it is not set. The clock chip is asked every 30 s (`fresh`: now); in between the count
+// goes on by this chip's own timer.
+static uint32_t realEpoch(bool fresh = false) {
+  static uint32_t base = 0;
+  static uint64_t baseUs = 0;
+  const uint64_t us = esp_timer_get_time();
+  if (fresh || !baseUs || us - baseUs > 30000000) {
+    base = boardTimeEpoch();
+    baseUs = us ? us : 1;
+  }
+  return base ? base + (uint32_t)((us - baseUs) / 1000000) : 0;
+}
+static void chipStoreRecord() {
+  if (!chipStoreOpen || !chipKeep.have)
+    return;
+  char key[12];
+  snprintf(key, sizeof key, "c%08lx", (unsigned long)game.hash);
+  chipStore.putBytes(key, &chipKeep.rec, sizeof chipKeep.rec);
+  chipKeep.dirty = 0;
+}
+// At the start, before the firmware's first instruction: the chip as it was left, moved on by the real time since.
+static void chipGiveBack() {
+  chipStoreOpen = chipStore.begin("meetsclk", false);
+  static MeetsChipRecord rec;  // (273 bytes: not on the stack)
+  char key[12];
+  snprintf(key, sizeof key, "c%08lx", (unsigned long)game.hash);
+  const bool got = chipStoreOpen && chipStore.getBytesLength(key) == sizeof rec && chipStore.getBytes(key, &rec, sizeof rec) == sizeof rec;
+  const uint32_t epoch = realEpoch(true);
+  if (meets_chip_restore(&chipKeep, core, got ? &rec : nullptr, epoch, (uint32_t)core->tick_n))
+    Serial.printf("[meets] clock chip kept: given back %lu s on from where its time was last taken\n", (unsigned long)(epoch - rec.epoch));
+  else
+    Serial.printf("[meets] clock chip: nothing kept (%s)\n",
+                  !epoch ? "the board's clock is not set" : got ? "its record is from after the board's time now" : "first start of this game");
+}
+// A record was given back and the firmware may still be setting its own clock (a cold start's default, then CONTINUE): the board's clock
+// is not applied meanwhile (it would move the chip by the placeholder's error).
+static bool chipBusy() {
+  return chipKeep.have && (chipKeep.cold || (uint32_t)core->tick_n - chipKeep.start_tick < MEETS_CHIP_COLD_TICKS);
+}
+// About once a second, and at once when the firmware has set the chip.
+static void chipKeepStep(uint32_t ms) {
+  static uint32_t lastMs = 0, regsMs = 0, storedMs = 0;
+  if (core->ext_sets == chipKeep.sets_seen && ms - lastMs < 1000)
+    return;
+  lastMs = ms;
+  const uint8_t coldBefore = chipKeep.cold;
+  const uint32_t putBefore = chipKeep.put_back, takenBefore = chipKeep.taken;
+  const int32_t moved = meets_chip_keep(&chipKeep, core, realEpoch(), meets_time_screen_open(core), (uint32_t)core->tick_n);
+  const unsigned h = core->rtc_sec / 3600, m = core->rtc_sec / 60 % 60, s = core->rtc_sec % 60;
+  if (chipKeep.put_back != putBefore)
+    Serial.printf("[meets] clock: the kept time put back after the game's own (%+ld s): %02u:%02u:%02u\n", (long)moved, h, m, s);
+  else if (moved)
+    Serial.printf("[meets] clock: %ld s the game did not count made up: %02u:%02u:%02u\n", (long)moved, h, m, s);
+  else if (chipKeep.taken != takenBefore)
+    Serial.printf("[meets] clock: the game set its time (%02u:%02u:%02u): kept from now on\n", h, m, s);
+  else if (chipKeep.cold && !coldBefore)
+    Serial.println("[meets] clock: the game started from cold: its own default until CONTINUE");
+  if (ms - regsMs > CHIP_REGS_MS) {
+    regsMs = ms;
+    meets_chip_note_regs(&chipKeep, core);
+  }
+  if (chipKeep.dirty && ms - storedMs > CHIP_STORE_GAP_MS) {
+    storedMs = ms;
+    chipStoreRecord();
+  }
+}
+void meetsSaveClock() {
+  if (!core)
+    return;
+  meets_chip_note_regs(&chipKeep, core);
+  chipStoreRecord();
+}
+
 // Sets the SoC's clock to `secs` (time of day) and moves the clock chip's count by as much: about every 33 s the game copies the chip's
 // time back into the SoC clock, so setting only the SoC clock was undone each time (21 November: a save restored an hour behind was set
 // right and put back again all evening, each time with a burst of game work while the screen kept turning on). The chip's alarm moves
@@ -149,12 +233,13 @@ static int setGameClock(uint32_t secs) {
   core->ext_time += diff;
   if (core->ext_alarm_set)
     core->ext_alarm += diff;
+  meets_chip_rebase(&chipKeep, core, realEpoch());  // the kept record follows (meets_clockkeep.h)
   return diff;
 }
 // The SoC's clock (time of day in seconds) takes the board time: at the start and when the owner changed the time or the follow switch.
 // The date is kept by the game itself (its save), only the time of day is set here.
 static void applyBoardTime() {
-  if (!core || !boardTimeFollowed())
+  if (!core || !boardTimeFollowed() || chipBusy())  // (busy: the kept chip gives the game its time; the 5 s check below sees to the rest)
     return;
   BoardTime t;
   if (!boardRtcRead(&t) || !boardTimeFieldsOk(t))
@@ -191,6 +276,8 @@ static void timePrefill(uint64_t nowUs) {
   if (nowUs - lastDriftUs < 5000000)
     return;
   lastDriftUs = nowUs;
+  if (chipBusy())
+    return;
   const int boardSecs = (int)((t.hour * 3600u + t.minute * 60u + t.second + (nowUs - lastReadUs) / 1000000) % 86400);
   int diff = boardSecs - (int)core->rtc_sec;
   diff = ((diff % 86400) + 86400 + 43200) % 86400 - 43200;
@@ -228,6 +315,7 @@ void meetsStart() {
   meetsBleAttach(core);
   const uint32_t scanStartMs = millis();
   meets_reset(core);  // finds the hooks in this build's code (meets_fw.c): no list of known builds
+  chipGiveBack();
   const MeetsFw *f = core->fw;
   Serial.printf("[meets] code search %lu ms: idle gates %d/3, time screen %s, DOWNLOAD countdown %s\n", (unsigned long)(millis() - scanStartMs),
                 !!f->gate_main + !!f->gate_wait + !!f->gate_tick, f->time_sig[0] ? "found" : "NOT found",
@@ -488,8 +576,12 @@ void meetsLoop() {
   if (menuCheckHold())
     resyncWanted = true;
   if (boardTimeResyncTake() || boardTimePending) {
+    const bool atStart = boardTimePending;
     boardTimePending = false;
+    const uint32_t epoch = realEpoch(true);  // the board's clock may just have been set
     applyBoardTime();
+    if (!atStart && !boardTimeFollowed())  // "Manually select time": the game's time stays as it is, the kept record goes by the board's new clock
+      meets_chip_rebase(&chipKeep, core, epoch);
   }
   timePrefill(now);
   if (now - lastRenderUs > 33000) {
@@ -527,6 +619,7 @@ void meetsLoop() {
   }
   const uint32_t ms = millis();
   saveWhenQuiet(ms);
+  chipKeepStep(ms);
   printStats(ms);
   // Ahead of the clock: rest. The ticks are 1 ms apart, so an awake toy is rarely 2 ms ahead; a sleeping one (cheap ticks, nothing to draw)
   // rests on every pass, at 80 MHz and on battery in light sleep, and the ticks it missed are run on waking. Called on every pass all the

@@ -12,6 +12,7 @@
 #include "display.h"
 #include "emulation.h"
 #include "game.h"
+#include "meets.h"
 #include "preview.h"
 #include "romcard.h"
 #include "snapshot.h"
@@ -102,6 +103,8 @@ static void saveGame(bool withSnapshot) {
     e0c6Save();    // so do the first-generation handhelds
   else if (withSnapshot && !game.isMeets)
     snapshotSaveBlocking(SAVE_TIMEOUT_MS);
+  if (game.isMeets)
+    meetsSaveClock();  // its clock chip goes on counting while it is away
   while (emulationPersistStep()) {}
 }
 

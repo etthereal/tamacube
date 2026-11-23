@@ -305,6 +305,7 @@ static uint32_t time_frame(MeetsCore *c)
     }
     return 0;
 }
+int meets_time_screen_open(MeetsCore *c) { return c->fw && time_frame(c) != 0; }
 void meets_time_prefill(MeetsCore *c, int month, int day, int hour, int minute)
 {
     c->time_keys = 0;

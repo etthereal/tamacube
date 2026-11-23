@@ -228,7 +228,7 @@ static uint8_t ext_read(MeetsCore *c, uint8_t reg)
 static void ext_write(MeetsCore *c, uint8_t reg, uint8_t v)
 {
     c->ext[reg] = v;
-    if (reg == 0x15) { c->ext_time = ext_unpack(&c->ext[0x10]); c->ext_ms = 0; }   /* set: its second starts now */
+    if (reg == 0x15) { c->ext_time = ext_unpack(&c->ext[0x10]); c->ext_ms = 0; c->ext_sets++; }   /* set: its second starts now */
     if (reg == 0x25) { c->ext_alarm = ext_unpack(&c->ext[0x20]); c->ext_alarm_set = 1; }
 }
 

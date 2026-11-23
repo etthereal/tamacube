@@ -122,6 +122,7 @@ struct MeetsCore {
     uint8_t  ext[256];            /* the battery-backed clock chip on the I2C bus (C0090000): its registers */
     uint32_t ext_time, ext_alarm; /* its seconds count (registers 0x10-0x15 set it, 0x30-0x35 read it) and alarm (0x21-0x25) */
     int      ext_alarm_set;       /* an alarm was written and has not fired yet */
+    uint32_t ext_sets;            /* times the firmware has set the chip's count (meets_clockkeep.h tells the firmware's own sets from the player's) */
     int      ext_irq;             /* its alarm fired while the CPU was running: interrupt source 3 is waiting */
     int      powered_off;         /* the firmware cut its own power (D0000078 bit 0 = 0) to sleep; a key or the alarm restarts it */
     uint32_t wakes;               /* statistics: restarts out of sleep */
@@ -169,7 +170,8 @@ void meets_tick(MeetsCore *c);
 uint32_t meets_budget(MeetsCore *c);                       /* instructions the CPU may run this tick after the owed redraw time is paid (0 = busy all tick) */
 void meets_tick_busy(MeetsCore *c);                        /* a tick while the CPU is busy with owed work: only the interrupt handler runs */                             /* 1 ms OS tick: timers expire, IRQ entered (if enabled) */
 uint32_t meets_rd32(MeetsCore *c, uint32_t a);             /* debugger style reads (no device side effects for ROM/SRAM) */
-void meets_bench_step(MeetsCore *c, uint32_t pc, uint32_t op, int thumb, uint32_t n);   /* speed test: one instruction stepped n times, no run loop */
+void meets_bench_step(MeetsCore *c, uint32_t pc, uint32_t op, int thumb, uint32_t n);
+int meets_time_screen_open(MeetsCore *c);   /* the time-setting screen (a new game's, the one meets_time_prefill fills in) is open now */   /* speed test: one instruction stepped n times, no run loop */
 uint8_t  meets_rd8(MeetsCore *c, uint32_t a);
 void     meets_wr32(MeetsCore *c, uint32_t a, uint32_t v);
 /* The time-setting screen of a fresh save shows 1/1 12:00 AM. Call this every few ms with the real month, day, hour and minute: once the screen is
