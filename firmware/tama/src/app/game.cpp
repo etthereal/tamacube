@@ -141,8 +141,57 @@ void gameApplyConfig() {
                 gameSettings.screenMode ? "always on" : "timer");
 }
 
+// The P's unlinks a Deco Pierce that has not been plugged in for 12 hours, and here none ever is (nor a virtual one: it would have to be
+// installed again every 12 hours). This is the change the DP-PATCH download makes (Mr.Blinky, 2014): the one instruction that counts those
+// hours down, sub %r4,1, becomes a nop. Like that download it first checks eight instructions of the routine, in either of the two
+// firmware versions it knows, and only replaces the word it expects. In the ROM overlay at every start, never on the card.
+static void psKeepPiercesLinked() {
+  static const struct {
+    uint32_t target, checks[8];
+    uint16_t words[8];
+  } VERSIONS[2] = {
+      {0x509B18, {0x528602, 0x528614, 0x528624, 0x528636, 0x528660, 0x528672, 0x528696, 0x5286A8},
+       {0x6C59, 0x6C69, 0x6C19, 0x6C29, 0x6C19, 0x6C19, 0x2E19, 0x6C39}},
+      {0x509E52, {0x528972, 0x528984, 0x528994, 0x5289A6, 0x5289D0, 0x5289E2, 0x528A06, 0x528A18},
+       {0x6C59, 0x6C69, 0x6C19, 0x6C39, 0x2E19, 0x6C19, 0x2E19, 0x6C69}},
+  };
+  constexpr uint16_t COUNT_DOWN = 0x6414;  // sub %r4,1
+  const auto word = [](uint32_t offset) { return (uint16_t)(rom_ptr(E, offset)[0] | rom_ptr(E, offset + 1)[0] << 8); };
+  for (const auto &v : VERSIONS) {
+    bool known = true;
+    for (int i = 0; i < 8 && known; i++)
+      known = word(v.checks[i]) == v.words[i];
+    if (!known)
+      continue;
+    const uint16_t now = word(v.target);
+    if (now == 0) {
+      Serial.println("[rom] P's: Deco Pierces stay linked (this ROM already has the DP patch)");
+    } else if (now == COUNT_DOWN) {
+      const bool wasDirty = E->ovl_dirty[v.target >> ROM_GRAN_SHIFT];
+      const uint16_t pagesBefore = E->ovl_pages[v.target >> ROM_GRAN_SHIFT];
+      uint8_t *p = rom_wptr(E, v.target);
+      if (!p) {
+        Serial.println("[rom] P's Deco Pierce patch: no memory");
+        return;
+      }
+      p[0] = p[1] = 0;
+      E->ovl_dirty[v.target >> ROM_GRAN_SHIFT] = wasDirty;  // (rom_wptr marks the page for writing back: not wanted for this)
+      E->ovl_pages[v.target >> ROM_GRAN_SHIFT] = pagesBefore;
+      Serial.println("[rom] P's: Deco Pierces stay linked (DP patch applied in memory)");
+    } else {
+      Serial.printf("[rom] P's Deco Pierce patch: unexpected instruction %04x, left alone\n", now);
+    }
+    return;
+  }
+  Serial.println("[rom] P's Deco Pierce patch: not a firmware version it knows, left alone");
+}
+
 // Plus Color's clock "Please wait" bubble (see core/pc_waitfix.h) is patched in the ROM overlay at boot, never on the card.
 void gameApplyRomPatches() {
+  if (strcmp(E->dev.name, "ps") == 0) {
+    psKeepPiercesLinked();
+    return;
+  }
   if (strcmp(E->dev.name, "plus-color") != 0)
     return;
   if (memcmp(rom_ptr(E, PCWF_STUB_OFF), pcwf_orig, sizeof pcwf_orig) != 0)
