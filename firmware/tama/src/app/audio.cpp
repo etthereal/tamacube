@@ -5,13 +5,21 @@
 
 #include "app.h"
 #include "display.h"
+#include "game.h"
 
 constexpr uint32_t AUDIO_RATE = 48000;
 constexpr float PIEZO_HIGH_PASS_HZ =
     1500.0f;  // a piezo disc barely moves air below ~1 kHz: this low-cut makes low notes thin
 constexpr float PIEZO_GAIN = 2.25f;
 constexpr float AMPLITUDE = 4200;  // a plain 50% square wave, like tamaemu (which uses 4500 of 32767 at full volume)
-constexpr uint8_t CODEC_VOLUME = 60;
+// Volume: the Smart and Pix apps' steps (each about 10 dB, about half as loud). Medium is how loud this app always was. "Off" silences
+// the samples and leaves the codec running, so turning it back on is instant.
+constexpr int VOLUME_LEVELS = 4, VOLUME_DEFAULT = 2;
+constexpr const char *VOLUME_NAMES[VOLUME_LEVELS] = {"Off", "Low", "Medium", "High"};
+constexpr uint8_t CODEC_VOLUMES[VOLUME_LEVELS] = {52, 52, 60, 68};
+constexpr const char *VOLUME_KEY = "vol";
+static int volumeLevel = VOLUME_DEFAULT;
+static volatile bool volumeOff = false;
 constexpr int BLOCK_SAMPLES = 256;  // samples per I2S write: 5.3 ms
 constexpr float MIN_AUDIBLE_HZ = 20.0f, MAX_AUDIBLE_HZ = 20000.0f;
 constexpr float PI_F = 3.14159265f;
@@ -23,6 +31,12 @@ constexpr double GLITCH_SECONDS = 0.001;
 // When the emulator falls behind the output (a long redraw, a card write), the audio holds the current note. Held for longer than
 // this it is a drone, not a note: it goes quiet until the emulator catches up and the next event arrives.
 constexpr uint32_t HOLD_MUTE_SAMPLES = AUDIO_RATE / 16;  // 62 ms
+
+// After a hold the output is behind its target by however long it held, and at 1:1 it never got that back until the gap passed the
+// resync slack: Epson games played 151 ms (median) behind the emulator on 18 November where 40 ms is meant. Behind by more than
+// CATCH_UP_FROM, the output clock now runs fast (up to CATCH_UP_MAX) until it is back: the notes come a little closer together
+// for a second, their pitch is unchanged.
+constexpr double CATCH_UP_FROM = 0.005, CATCH_UP_GAIN = 0.8, CATCH_UP_MAX = 0.08;
 
 static I2SClass i2s;
 static bool codecOk = false;
@@ -53,6 +67,20 @@ void audioPlayJingle(const JingleNote *notes, int count, bool force) {
   jingleNotes = notes;
   jingleLength = count;
   jingleRequested = true;
+}
+
+const char *audioVolumeName() {
+  return VOLUME_NAMES[volumeLevel];
+}
+
+void audioNextVolume() {
+  volumeLevel = (volumeLevel + 1) % VOLUME_LEVELS;
+  volumeOff = volumeLevel == 0;
+  const int codecNow = codecOk ? boardAudioSetVolume(CODEC_VOLUMES[volumeLevel]) : -1;
+  prefs.putUChar(VOLUME_KEY, (uint8_t)volumeLevel);
+  static const JingleNote beep[] = {{2048.0f, 90}};  // how loud it is now
+  audioPlayJingle(beep, 1, true);
+  Serial.printf("[audio] volume %s (codec %d)\n", VOLUME_NAMES[volumeLevel], codecNow);
 }
 
 void audioSetClock(double (*clock)()) {
@@ -121,13 +149,21 @@ static double syncClock(double *target) {
   // The short follow-distance (screen on) is taken up only while no sound is pending: the screen lighting for an attention call
   // would otherwise jump the output clock forward over the first notes of the call (each jump cuts the note it lands on short).
   static bool quickFollow = false;
-  if (!panelOn())
+  bool tookUpQuick = false;
+  if (!panelOn()) {
     quickFollow = false;
-  else if (!toneOn && nextEvent == E->tone_ev_w)
+  } else if (!toneOn && nextEvent == E->tone_ev_w) {
+    tookUpQuick = !quickFollow;
     quickFollow = true;
+  }
   const bool screenOn = quickFollow;
   const double margin = screenOn ? 0.04 : 0.40, slack = screenOn ? 0.25 : 0.60;
   *target = now > margin ? now - margin : 0;
+  // Taking up the short distance: nothing is playing or waiting, so the output clock goes straight there. Caught up by running fast
+  // (CATCH_UP_MAX) instead, the notes that came next played quick: the P's start-up tune, whose screen comes on between its notes
+  // (20 November).
+  if (tookUpQuick && clockSeconds != 0 && *target > clockSeconds)
+    clockSeconds = *target;
   if (clockSeconds != 0 && *target > clockSeconds + slack)
     audioStats.resyncBehind++;
   if (clockSeconds != 0 && clockSeconds > now)
@@ -222,6 +258,15 @@ static void audioTask(void *) {
     if (written - nextEvent > TONE_EV_N)
       nextEvent = written - TONE_EV_N / 2;
 
+    // Behind real time, not behind the game's clock: an Epson game's clock runs ahead of real time in lumps (an idle CPU skips to its next
+    // interrupt), and chasing that played the P's start-up tune about 6 % quick (20 November). The catch-up is for the output falling
+    // behind after a hold. The other games' clocks are real time already.
+    double behind = target - clockSeconds;
+    if (!externalClock && !game.isTamago && !game.isE0c6 && !game.isMeets) {
+      const double wallTarget = (double)(esp_timer_get_time() - emuT0Us) / 1e6 - 0.04;
+      behind = min(behind, wallTarget - clockSeconds);
+    }
+    const double step = (1.0 + (behind > CATCH_UP_FROM ? min(CATCH_UP_MAX, (behind - CATCH_UP_FROM) * CATCH_UP_GAIN) : 0.0)) / AUDIO_RATE;
     for (int i = 0; i < BLOCK_SAMPLES; i++) {
       applyToneEvents(written);
       if (jingleRequested) {
@@ -236,11 +281,11 @@ static void audioTask(void *) {
 
       hpOut = highPassCoef * (hpOut + x - hpIn);  // the piezo-like high-pass
       hpIn = x;
-      const float o = constrain(hpOut * AMPLITUDE * PIEZO_GAIN, -30000.0f, 30000.0f);
+      const float o = volumeOff ? 0.0f : constrain(hpOut * AMPLITUDE * PIEZO_GAIN, -30000.0f, 30000.0f);
       stereo[2 * i] = stereo[2 * i + 1] = (int16_t)o;
 
       if (clockSeconds + 1.0 / AUDIO_RATE <= target) {
-        clockSeconds += 1.0 / AUDIO_RATE;
+        clockSeconds = min(clockSeconds + step, target);
         audioStats.holdRun = 0;
       } else {  // hold when the emulator is behind (a held tone = a stretched note)
         audioStats.holdSamples++;
@@ -299,7 +344,11 @@ static void audioTask(void *) {
 }
 
 bool audioBegin() {
-  codecOk = boardAudioBegin(i2s, AUDIO_RATE, CODEC_VOLUME, "audio");
+  volumeLevel = prefs.getUChar(VOLUME_KEY, VOLUME_DEFAULT);
+  if (volumeLevel >= VOLUME_LEVELS)
+    volumeLevel = VOLUME_DEFAULT;
+  volumeOff = volumeLevel == 0;
+  codecOk = boardAudioBegin(i2s, AUDIO_RATE, CODEC_VOLUMES[volumeLevel], "audio");
   if (!codecOk)
     return false;
   xTaskCreatePinnedToCore(audioTask, "audio", 4096, NULL, 2, NULL, 0);

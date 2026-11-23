@@ -1,6 +1,6 @@
 // TamaTown Tama-Go and Tamagotchi Friends (6502-class GeneralPlus chip, core in src/tamago). A small handheld whose Tamagotchi is joined by the characters of its
 // "figures": little stands with a serial ROM that the handheld reads. Here a figure is a .bin file on the card, put on the stage from the
-// menu (Load figure). The game's own state (RAM, EEPROM, clocks) is saved next to the ROM as "<rom>.sav".
+// menu (Load figure). The game's own state (RAM, EEPROM, clocks) is saved next to the ROM in two slots, "<rom>.sav" and "<rom>.sav2" (cardsave.h).
 #pragma once
 #include <Arduino.h>
 #include <FS.h>
@@ -24,12 +24,12 @@ bool tamagoRomLoad(File &f, size_t size);
 
 void tamagoStart();  // after the ROM is loaded: core, saved state, the figure that was on the stage
 void tamagoLoop();   // one pass of the main loop
-void tamagoSave();   // the game's state to "<rom>.sav" (the card must be mounted)
+void tamagoSave();   // the game's state into its older save slot (the card must be mounted)
 void tamagoWipeSave();
 bool tamagoPersistStep();  // always false: nothing is written page by page
 bool tamagoInTestMode();
 void tamagoEnterTestMode();  // the toy's factory test (A+B+C at power-on); the game is saved first and autosaves stop
-void tamagoLeaveTestMode();  // back to the game from its .sav
+void tamagoLeaveTestMode();  // back to the game from its newest save
 void tamagoLinkSet(bool on);              // serial Y1 / Y0: the packet link for the link page (Tama-Go only)
 void tamagoLinkGive(const char *hex);     // serial Z<64 hex>: a packet from the other side
 void tamagoBenchmark();    // serial M: how fast the core runs a power-on (a copy of the game; the game itself is not touched)
@@ -50,7 +50,8 @@ void tamagoIcons(uint8_t *shades);              // 10 bytes, 0 (off) .. 3 (on)
 uint32_t tamagoIconRow(int icon, int row);      // one row of icon `icon`'s 24 x 24 art (the Tama-Go's or the Friends' set), bit 23 = leftmost pixel
 
 // ---- figures ----
-int tamagoListFigures(FigureEntry *out, int max);  // figures found on the card, sorted by name
+// Figures found on the card, sorted by name. `progress`, if given, is called for every file and folder passed.
+int tamagoListFigures(FigureEntry *out, int max, void (*progress)(int seen, int found) = nullptr);
 bool tamagoInsertFigure(const char *path);          // puts a figure on the stage; false when it is not a figure
 void tamagoRemoveFigure();
 const char *tamagoFigurePath();  // "" when the stage is empty

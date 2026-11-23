@@ -219,6 +219,10 @@ void consoleHandleLine(bool romReady) {
     case 'X':
       switchToTamagotchiApp();
       return;  // the same as Switch Tamagotchi in the menu
+    case '~':  // holds C long enough to open the menu, as '~' does in every app (TamaBoard's board_menu.h)
+      menuSerialInject(MENU_KEY_C, MENU_SERIAL_OPEN_MS);
+      Serial.println("[inject] C held 3.5 s (opens the menu)");
+      return;
     case 'Z': {  // Z<rounds>,<pages a round>: card stress test (pages re-saved unchanged)
       int rounds = 0, perRound = 0;
       if (sscanf(line.c_str() + 1, "%d,%d", &rounds, &perRound) == 2) {

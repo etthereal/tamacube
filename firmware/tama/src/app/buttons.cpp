@@ -6,6 +6,7 @@ static uint8_t injectedMask = 0;
 static uint32_t injectedUntilMs = 0;
 static uint8_t heldKeys = 0;
 static uint8_t latchedKeys = 0;
+static uint8_t swallowedKeys = 0;  // still held from closing the menu: not seen until let go
 static uint32_t lastActivityMs = 0;
 
 static bool keysSwapped = true;  // see buttons.h
@@ -44,7 +45,9 @@ uint8_t buttonsNow() {
 }
 
 bool buttonsPoll(uint8_t *pressed) {
-  const uint8_t now = buttonsNow();
+  uint8_t now = buttonsNow();
+  swallowedKeys &= now;  // let go: counts again from the next press
+  now &= (uint8_t)~swallowedKeys;
   *pressed = now & (uint8_t)~heldKeys;
   latchedKeys |= *pressed;
   const bool changed = now != heldKeys;
@@ -73,4 +76,8 @@ uint8_t buttonsForGame() {
 void buttonsClear() {
   heldKeys = 0;
   latchedKeys = 0;
+}
+
+void buttonsSwallowUntilReleased(uint8_t mask) {
+  swallowedKeys |= mask;
 }

@@ -161,6 +161,7 @@ static void stopWithMessage(const char *line1, const char *line2) {
   if (stopped)
     return;
   stopped = true;
+  boardLoadingForget();
   Serial.printf("[pix] STOPPED: %s %s\n", line1, line2 ? line2 : "");
   screenSetMenuOpen(true);  // the renderer stays off the panel from now on
   delay(80);
@@ -290,6 +291,8 @@ void setup() {
 
   if (!screenBegin())
     Serial.println("[pix] no memory for the display buffers");
+  boardLoadingShow(gfx, "Pix");  // the name the Tamagotchi app's switch showed: the words stay as they are  // TamaBoard's loading screen until the toy runs (the switch to here was black for seconds)
+  boardLoadingProgress(gfx, 25);
   memMark("screen");
   boardBegin();
   prefs.begin("tama", false);
@@ -309,15 +312,19 @@ void setup() {
   else if (!toyRamBegin(TOY_RAM_PAGES))
     problem = "No memory for the toy's RAM";
   memMark("state+toy RAM");
+  boardLoadingProgress(gfx, 50);
   if (!soundBegin())
     Serial.println("[pix] no sound");
   memMark("sound");
   pixFlashLoaded();  // the main code is in, and the read-ahead's stack is internal RAM again before the tasks and the fast-RAM pool
+  boardLoadingProgress(gfx, 90);
   memMark("read-ahead");
   if (!problem && !cameraBegin())
     Serial.println("[pix] no memory for the camera picture: the camera sees black");
   memMark("camera");
   screenSetStatus("");  // no title over the toy's screen (the owner asked for "Tamagotchi Pix" to go, 13 November); the strip stays for the shutter's pill
+  boardLoadingForget();  // the loading screen off: from here the renderer owns the panel
+  gfx->fillScreen(RGB565_BLACK);
   screenStartTask();  // before the core: its stack is internal RAM, and the toy's fast-RAM pages take what is left
   memMark("screen task");
   startDrawTask();
@@ -344,8 +351,11 @@ void setup() {
 // Holding C alone for 2 s opens the menu, as in the other two apps; the toy is paused while it is open.
 static void checkMenuHold() {
   static uint32_t heldSince = 0;
+  static bool waitRelease = false;  // the menu closed while C was held (a held C closes it): holding on must not reopen it
   const RawKeys keys = inputKeys();
-  if (screenMenuOpen() || !keys.c || keys.a || keys.b) {
+  if (waitRelease && !keys.c)
+    waitRelease = false;
+  if (waitRelease || screenMenuOpen() || !keys.c || keys.a || keys.b) {
     heldSince = 0;
     return;
   }
@@ -355,6 +365,7 @@ static void checkMenuHold() {
     heldSince = 0;
     soundSetSupply(SOUND_SUPPLY_NONE);  // the toy is paused: a sound cut short now is not the toy's speed
     menuRun();
+    waitRelease = true;
     dueUs = esp_timer_get_time();  // the toy was paused: it goes on from now, not racing to catch up
   }
 }
@@ -1216,6 +1227,11 @@ static void console() {
     }
     if (c == 'F' && !running) {  // a card without the game's image: the files can be put on it
       receivePicture(Serial.readStringUntil('\n'));
+      continue;
+    }
+    if (c == '~' && running) {  // holds C long enough to open the menu, as '~' does in every app (TamaBoard's board_menu.h)
+      menuSerialInject(MENU_KEY_C, MENU_SERIAL_OPEN_MS);
+      Serial.println("[inject] C held 3.5 s (opens the menu)");
       continue;
     }
     if (c == 'Q' && (!running || stopped)) {

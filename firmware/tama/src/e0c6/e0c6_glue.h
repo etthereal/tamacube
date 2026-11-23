@@ -22,6 +22,7 @@ uint32_t e0c6g_run(uint32_t ticks);
 void e0c6g_key(int key, int down);  // 0 left, 1 middle, 2 right
 const uint8_t *e0c6g_lcd(void);     // 16 rows of 32 dots, 1 = dark
 const uint8_t *e0c6g_icons(void);   // 8 icons, 1 = on
+int e0c6g_is_digimon(void);         // a Digital Monster: its own icons (status, food, training, battle / clean, light, medical, call)
 int e0c6g_crashed(void);            // an op-code the core does not know stopped it
 uint32_t e0c6g_crash_pc(void);
 uint32_t e0c6g_state_size(void);
@@ -34,6 +35,8 @@ int e0c6g_clock_known(void);
 int e0c6g_clock_pulse(int *window_s);  // a nibble that changes while the clock runs (-1: none), and how long it may stay still
 int e0c6g_clock_get(int *hour, int *minute, int *second);  // 1: exact seconds, 2: only tens of seconds, 0: nonsense in RAM
 void e0c6g_clock_set(int hour, int minute, int second);
+// The game's own sound setting back on (P1, P2, Angel, Morino; nothing for the others). Called after a start or a resume.
+void e0c6g_sound_on(void);
 void e0c6g_ram_set(int nibble_addr, int value);
 
 #ifdef __cplusplus

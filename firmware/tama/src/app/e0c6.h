@@ -1,6 +1,6 @@
 // The first-generation handhelds (Epson E0C6S46 / E0C6S48 chip, 12-bit ROM): Tamagotchi P1 and P2, Digimon V1-V3, Yasashii and the other old
 // 12 / 16 KB dumps. A 32 x 16 dot LCD with 8 icons, a buzzer and three keys. The core is TamaLIB (src/e0c6, GPL-2.0-or-later). The game's state
-// (CPU, RAM, timers) is saved next to the ROM as "<rom>.sav".
+// (CPU, RAM, timers) is saved next to the ROM in two slots, "<rom>.sav" and "<rom>.sav2" (cardsave.h).
 #pragma once
 #include <Arduino.h>
 #include <FS.h>
@@ -13,7 +13,7 @@ bool e0c6RomLoad(File &f, size_t size);  // reads the ROM into memory; the file 
 
 void e0c6Start();  // after the ROM is loaded: core, saved state
 void e0c6Loop();   // one pass of the main loop
-void e0c6Save();   // the game's state to "<rom>.sav" (the card must be mounted)
+void e0c6Save();   // the game's state into its older save slot (the card must be mounted)
 void e0c6WipeSave();
 
 // ---- picture: the LCD drawn 12x in the middle of the square, the eight icons in a row above it and a row below ----

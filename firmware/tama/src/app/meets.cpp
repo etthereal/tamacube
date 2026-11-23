@@ -115,6 +115,20 @@ static void onTone(MeetsCore *c, void *, int on, double hz, uint32_t ticks) {
   lastOutput = t;
 }
 
+// Sets the SoC's clock to `secs` (time of day) and moves the clock chip's count by as much: about every 33 s the game copies the chip's
+// time back into the SoC clock, so setting only the SoC clock was undone each time (21 November: a save restored an hour behind was set
+// right and put back again all evening, each time with a burst of game work while the screen kept turning on). The chip's alarm moves
+// with it, so the next wake-up stays the same distance away. Returns how many seconds the clock moved.
+static int setGameClock(uint32_t secs) {
+  int diff = (int)secs - (int)core->rtc_sec;
+  diff = ((diff % 86400) + 86400 + 43200) % 86400 - 43200;
+  core->rtc_sec = secs;
+  core->rtc_ms = 0;
+  core->ext_time += diff;
+  if (core->ext_alarm_set)
+    core->ext_alarm += diff;
+  return diff;
+}
 // The SoC's clock (time of day in seconds) takes the board time: at the start and when the owner changed the time or the follow switch.
 // The date is kept by the game itself (its save), only the time of day is set here.
 static void applyBoardTime() {
@@ -123,8 +137,7 @@ static void applyBoardTime() {
   BoardTime t;
   if (!boardRtcRead(&t) || !boardTimeFieldsOk(t))
     return;
-  core->rtc_sec = (uint32_t)t.hour * 3600 + (uint32_t)t.minute * 60 + t.second;
-  core->rtc_ms = 0;
+  setGameClock((uint32_t)t.hour * 3600 + (uint32_t)t.minute * 60 + t.second);
   Serial.printf("[meets] clock set to the board time %02d:%02d:%02d\n", t.hour, t.minute, t.second);
 }
 // The time-setting screen of a fresh save opens with 1/1 12:00 AM: the core writes the real time into it (meets_time_prefill). Called every pass.
@@ -160,8 +173,7 @@ static void timePrefill(uint64_t nowUs) {
   int diff = boardSecs - (int)core->rtc_sec;
   diff = ((diff % 86400) + 86400 + 43200) % 86400 - 43200;
   if (diff > 3 || diff < -3) {
-    core->rtc_sec = (uint32_t)boardSecs;
-    core->rtc_ms = 0;
+    setGameClock((uint32_t)boardSecs);
     Serial.printf("[meets] clock was %d s off: set to the board time %02d:%02d:%02d\n", diff, boardSecs / 3600, boardSecs / 60 % 60, boardSecs % 60);
   }
 }
@@ -457,7 +469,10 @@ void meetsLoop() {
 
 // Speed test: tight loops running from SRAM (Thumb, then ARM).
 static void speedTest() {
-  static MeetsCore saved;
+  MeetsCore *copy = (MeetsCore *)heap_caps_malloc(sizeof(MeetsCore), MALLOC_CAP_SPIRAM);  // only during the test
+  if (!copy)
+    return;
+  MeetsCore &saved = *copy;
   memcpy(&saved, core, sizeof saved);
   const uint32_t savedWords[2] = {meets_rd32(core, 0xF8000100u), meets_rd32(core, 0xF8000104u)};
   for (int arm = 0; arm < 2; arm++) {
@@ -482,6 +497,7 @@ static void speedTest() {
   meets_wr32(core, 0xF8000100u, savedWords[0]);
   meets_wr32(core, 0xF8000104u, savedWords[1]);
   memcpy(core, &saved, sizeof saved);
+  heap_caps_free(copy);
   core->hle = 1;
   core->idle_passes = 1;
 }

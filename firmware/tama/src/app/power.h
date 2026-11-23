@@ -29,6 +29,11 @@ void powerTestLogTick();
 // clock) it also stands in for the loop's delay(1), and on battery light-sleeps in 50 ms slices with the panel and the speaker amplifier off.
 void powerIdleStep(bool toyAsleep, bool rest);
 
+// For the Tama-Go, Friends and first-generation loops, in place of their delay(1): with the screen dark (`dark`, from the screen timer)
+// the panel sleeps, the CPU goes to 80 MHz when it is mostly idle, and on battery it light-sleeps in 50 ms slices. `caughtUp` false (the
+// pass could not keep up with the toy's time) puts it back to full speed for a few seconds.
+void powerMonoStep(bool dark, bool caughtUp);
+
 // On battery: a "# <seconds> <note>" line in /power.csv (sleep / wake of the toy and the like), so a stopped log shows what came last.
 void powerTestNote(const char *note);
 

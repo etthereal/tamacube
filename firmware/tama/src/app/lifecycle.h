@@ -6,13 +6,13 @@
 enum SwitchKind : uint8_t {
   SWITCH_NONE,
   SWITCH_ROM,     // another ROM on the card
-  SWITCH_RELOAD,  // the running ROM again, from its reset (the saved game is dropped)
+  SWITCH_RELOAD,  // the running ROM picked again: in a game the menu just closes (menuRun); lifecycleSwitch would restart it and drop its saved game
   SWITCH_SMART,   // the Tamagotchi Smart app, the second program on the chip (app1)
   SWITCH_PIX      // the Tamagotchi Pix app, the third (app2)
 };
 struct SwitchRequest {
   SwitchKind kind;
-  char path[48];
+  char path[64];
 };
 
 // Is the Smart app installed in the chip's second app slot (app1)?

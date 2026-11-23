@@ -12,6 +12,7 @@ bool snapshotInit();
 // Chooses the place for the ROM with this path hash, registering it (and wiping the place) the first time it is seen.
 // Four ROMs have a place at a time; a fifth takes over the oldest registration.
 void snapshotSelectGame(uint32_t pathHash);
+bool snapshotRenameGame(uint32_t fromHash, uint32_t toHash);  // a ROM moved on the card keeps its place; false: no place to take over
 void snapshotForgetGame(uint32_t pathHash);  // a ROM that keeps no snapshot (the Meets) gives its place up
 
 // Restores the newest valid slot into *E. False when there is none (a cold start follows).

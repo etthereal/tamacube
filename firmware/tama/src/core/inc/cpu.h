@@ -478,6 +478,7 @@ static __attribute__((noinline)) void IRAM_ATTR exec_insn(Emu *e, uint16_t hw, u
                     e->pc = fr32(e, e->ttbr + vec * 4);
                     break; }
                 case 19: { /* reti */ TMC(e, 4); psr_unpack(e, pop32(e)); e->pc = pop32(e);
+                    if (hle_stall && e->il <= hle_stall_il) e->hle_stalled = 1;   /* back in a native renderer's wait: not a loop (core/idle.h) */
                     trace_ret(e, e->pc); break; }
                 case 24: /* call rd */ TMC(e, 3); push32(e, e->pc); trace_call(e, e->r[rd], iaddr);
                     e->pc = e->r[rd]; break;
@@ -730,7 +731,7 @@ static __attribute__((noinline)) void IRAM_ATTR exec_insn(Emu *e, uint16_t hw, u
 
 void IRAM_ATTR cpu_reset(Emu *e)
 {
-    hle_stall = 0; e->hle_stalled = 0;      /* a pending native-renderer wait belongs to the code that is being reset */
+    hle_stall = 0; e->hle_stalled = 0; hlepc_job.active = 0; hle_job.active = 0;      /* a pending native-renderer wait belongs to the code that is being reset */
     memset(e->r, 0, sizeof e->r);
     e->sp = 0; e->alr = e->ahr = 0;
     e->ttbr = e->dev.ttbr_reset;

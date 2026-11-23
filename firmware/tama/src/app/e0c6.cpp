@@ -9,15 +9,17 @@
 #include "battery_meter.h"
 #include "boardtime.h"
 #include "buttons.h"
+#include "cardsave.h"
 #include "core_exports.h"
 #include "display.h"
+#include "power.h"
 #include "game.h"
 #include "layout.h"
 #include "menus.h"
 #include "tamago.h"
 #include "ui.h"
 
-constexpr uint32_t KEY_HOLD_MS = 120;     // a tap is held at least this long: the game reads its keys on an interrupt
+constexpr uint32_t KEY_HOLD_MS = 80;      // a tap is held at least this long: the game reads its keys on a timer, the P1 every 27 ms
 constexpr uint64_t RUN_MAX_US = 100000;   // never catch up more than this after a menu or a card write
 constexpr uint64_t RUN_SLICE_US = 8000;   // wall time spent in the core per pass
 constexpr uint32_t CHUNK_TICKS = 164;     // ~5 ms of toy time between two looks at the clock
@@ -103,15 +105,7 @@ static void onSound(uint32_t freqDhz, int enable) {
   }
 }
 
-// ---- saved game ---------------------------------------------------------------------------------------------------------------------
-
-static void savePath(char *out, size_t size) {
-  strlcpy(out, game.path, size);
-  const size_t length = strlen(out);
-  if (length > 4 && !strcasecmp(out + length - 4, ".bin"))
-    out[length - 4] = 0;
-  strlcat(out, ".sav", size);
-}
+// ---- saved game: two slots beside the ROM, the newer one kept until the next save is whole (cardsave.cpp) ----------------------------
 
 void e0c6Save() {
   if (!ready)
@@ -121,44 +115,22 @@ void e0c6Save() {
   if (!blob)
     return;
   e0c6g_state_save(blob);
-  char path[64];
-  savePath(path, sizeof path);
-  SD.remove(path);
-  File f = SD.open(path, FILE_WRITE);
-  if (f) {
-    const size_t written = f.write(blob, size);
-    f.close();
-    Serial.printf("[e0c6] saved %s (%s)\n", path, written == size ? "ok" : "WRITE FAILED");
-  } else {
-    Serial.printf("[e0c6] can't write %s\n", path);
-  }
+  const int slot = cardSaveWrite(game.path, blob, size);
+  char path[80];
+  cardSavePath(game.path, slot < 0 ? 0 : slot, path, sizeof path);
+  if (slot >= 0)
+    Serial.printf("[e0c6] saved %s (ok)\n", path);
+  else
+    Serial.printf("[e0c6] can't write the save: the one before it is kept\n");
   free(blob);
 }
 
 void e0c6WipeSave() {
-  char path[64];
-  savePath(path, sizeof path);
-  Serial.printf("[e0c6] %s %s\n", SD.remove(path) ? "deleted" : "no saved game:", path);
+  Serial.printf("[e0c6] %s %s\n", cardSaveWipe(game.path) ? "deleted the saved game of" : "no saved game:", game.path);
 }
 
 static bool loadSave() {
-  char path[64];
-  savePath(path, sizeof path);
-  File f = SD.open(path, FILE_READ);
-  if (!f)
-    return false;
-  const uint32_t size = e0c6g_state_size();
-  bool ok = false;
-  if ((uint32_t)f.size() == size) {
-    uint8_t *blob = (uint8_t *)malloc(size);
-    if (blob) {
-      ok = f.read(blob, size) == size && e0c6g_state_load(blob, size);
-      free(blob);
-    }
-  }
-  f.close();
-  Serial.printf("[e0c6] %s %s\n", ok ? "resumed from" : "ignored (not for this build):", path);
-  return ok;
+  return cardSaveLoad(game.path, e0c6g_state_size(), [](const uint8_t *state, uint32_t size) { return e0c6g_state_load(state, size) != 0; });
 }
 
 // ---- picture and icons --------------------------------------------------------------------------------------------------------------
@@ -186,17 +158,76 @@ static const char *const LIGHT_ART[E0C6_ICON_ART] = {
     "........................", "........................", "........................", "........................",
 };
 
+// The Digital Monster's glass has icons of its own: status, food, training, battle / clean, light, medical, call. Drawn from the Digimon
+// face of BrickEmuPy (github.com/azya52/BrickEmuPy, assets/DigimonV1J.svg, CC0 1.0) at this size.
+static const char *const DIGIMON_ART[E0C6_ICONS][E0C6_ICON_ART] = {
+    {"........................", "........................", "........................", "............#...........",
+     "......############......", "....#######...######....", "..#####.....#.....####..", ".###........#......####.",
+     ".##....##...#...#....##.", "###.#..##...#..##..#.##.", ".#..##..#.#.#..#..##.##.", ".##.##...##.#.....##.##.",
+     ".##..#...##......##..##.", ".##......###.........##.", "..##.....###........##..", "..##.....###........##..",
+     "..###....###.......##...", "...##..............##...", "...###.##########.##....", "....######...#######....",
+     ".................#......", "........................", "........................", "........................"},
+    {"........................", "........................", "........................", "........................",
+     "...####...###...........", "..##.##..#####..........", "..##.##..######.........", "..##.##..##########.....",
+     ".###..##.##########.....", ".#...###############....", ".###############.##.....", ".####..############.....",
+     "......#############.##..", ".....##################.", "....################..#.", ".....#############...##.",
+     ".....##############.###.", ".........#######.##.##..", "..........######.##.##..", "...........####..####...",
+     "........................", "........................", "........................", "........................"},
+    {"....##..................", "....###.........##......", "....###........#####....", "...####.......######....",
+     "..#######.....######....", ".########.....######....", ".########......####.....", ".#######.#..............",
+     ".######.#############...", ".######.#############...", ".######..##...#######...", ".#######......######....",
+     ".#########....######....", ".#########....######....", ".#########.....#####....", ".#########.....#####....",
+     ".#########....#######...", ".#########....###.###...", ".#########...###..###...", ".#########..###....###..",
+     ".########....###...###..", "..#######....###...###..", "...#####......###...###.", "........................"},
+    {".................#......", ".......###.....####.....", "......#####...######....", ".....######...######....",
+     ".....######....#####....", "......#####....####.....", ".......###..............", ".....##...#....######...",
+     "....####.############...", "....####.############...", "....####.##...######....", "...######......#####....",
+     "...#######.....#####....", "...###########.#####....", "...#####.#####.#####....", "...######.....#######...",
+     "...######.....###.###...", "....#####....###..###...", "...######....###..####..", "...######....###...###..",
+     "..####.###....##...###..", "..###..###....###..###..", ".####..###....###...###.", "..#.....#......#.....#.."},
+    {"........................", ".........#..............", ".........##.............", ".........###............",
+     ".........#####..........", "........########........", "......###########.......", "......###########.......",
+     ".......#########........", ".........#####..........", ".....##.........###.....", "....################....",
+     "....################....", "....################....", ".....##############.....", "..#....##########.......",
+     ".####..............####.", ".#######........#######.", ".######################.", ".######################.",
+     "..####################..", "....#################...", "......#############.....", "........................"},
+    {"........................", "..........###...........", ".....#....###....##.....", "....###....#.....###....",
+     ".....##..........##.....", ".........#######.....#..", ".##....##########...##..", ".###..############.###..",
+     ".....#############......", ".....#######...###......", ".....###.....#..##......", ".#...###.###.##.##......",
+     ".###.###.#.#.##.##..####", ".#...###.##..##.##...###", ".....###.######.##......", "......###.####.###......",
+     "....#..##..###.##..#....", "..###...##.....#...###..", "...##..............###..", "........########........",
+     ".........###............", "........########........", ".........#######........", "........................"},
+    {"........................", ".......##.....###.......", "......####...#####......", ".....######.#######.....",
+     "....####.######..###....", "...####...####....###...", "..###.....###......###..", ".###.....###........###.",
+     ".####...###........####.", "..####.###........####..", "...######........####...", "....####........####....",
+     "....###........#####....", "...###........#######...", "..###........####..###..", ".###........####....###.",
+     ".###.......####.....###.", ".####.....####.....###..", "..####...#####....###...", "...####.#######..###....",
+     ".....######..######.....", "......####....####......", ".......##......##.......", "........................"},
+    {"........................", "........................", "........................", "........................",
+     "........................", "...........#............", "...........##...........", "...........###..........",
+     "...........##########...", ".##..##....###########..", "..######...############.", "....#####..############.",
+     ".....#.......##########.", "...............########.", ".................######.", "....#####....##########.",
+     "....###....############.", "...####.....##########..", "..####.......#######....", "........................",
+     "........................", "........................", "........................", "........................"},
+};
+
 uint32_t e0c6IconRow(int icon, int row) {
   static const int8_t GO_ICON[E0C6_ICONS] = {1, -1, 3, 6, 2, 0, 4, 5};  // -1: the light bulb above
-  static uint32_t lightMask[E0C6_ICON_ART];
+  static uint32_t lightMask[E0C6_ICON_ART], digimonMask[E0C6_ICONS][E0C6_ICON_ART];
   static bool built = false;
   if (!built) {
     for (int y = 0; y < E0C6_ICON_ART; y++)
-      for (int x = 0; x < E0C6_ICON_ART; x++)
+      for (int x = 0; x < E0C6_ICON_ART; x++) {
         if (LIGHT_ART[y][x] == '#')
           lightMask[y] |= 1u << (E0C6_ICON_ART - 1 - x);
+        for (int i = 0; i < E0C6_ICONS; i++)
+          if (DIGIMON_ART[i][y][x] == '#')
+            digimonMask[i][y] |= 1u << (E0C6_ICON_ART - 1 - x);
+      }
     built = true;
   }
+  if (ready && e0c6g_is_digimon())
+    return digimonMask[icon][row];
   return GO_ICON[icon] < 0 ? lightMask[row] : tamagoIconRow(GO_ICON[icon], row);
 }
 
@@ -252,11 +283,23 @@ void e0c6Start() {
   e0c6g_init(program, onSound);
   ready = true;
   const bool resumed = loadSave();
+  e0c6g_sound_on();  // on by default (the owner, 20 November): the game's own mute can still be set while it runs
   soundStartUs = esp_timer_get_time() - 1000000;
   startedUs = esp_timer_get_time();
   prefillActive = true;
   prefillWritten = false;
   prefillMinute = -1;
+  // A saved game's RAM is in place now: its clock goes to the board time here, behind the loading screen, instead of once the game had
+  // been seen running (it showed the old time first, then jumped; the owner, 20 November). A new game waits for its start-up code
+  // (PREFILL_AFTER_US) as before.
+  BoardTime t;
+  int h, m, s;
+  if (resumed && boardTimeFollowed() && e0c6g_clock_known() && e0c6g_clock_get(&h, &m, &s) && boardRtcRead(&t)) {
+    e0c6g_clock_set(t.hour, t.minute, t.second);
+    prefillWritten = true;  // the setting-screen prefill counts this as its first write
+    prefillMinute = t.minute;
+    Serial.printf("[e0c6] game clock %02d:%02d:%02d set to the board time %02d:%02d:%02d at start\n", h, m, s, t.hour, t.minute, t.second);
+  }
   Lcd *lcd = &E->lcd;  // the panel code looks at these
   lcd->sleep_out = true;
   lcd->disp_on = true;
@@ -369,14 +412,17 @@ void e0c6Loop() {
     ticksOwed = maxOwed;
 
   const uint32_t ms = millis();
-  const uint8_t tapped = buttonsForGame();
+  const bool dark = displayMonoScreenTick();  // before the keys: a key that wakes the screen is not the game's
+  const uint8_t tapped = buttonsForGame();  // held now, or tapped since the last pass
   if (tapped && prefillWritten)
     prefillActive = false;  // the player has started: the fields are theirs from here
+  // A key is down while it is held, and a quick tap at least KEY_HOLD_MS from when it went down. The minimum used to restart on
+  // every pass while the key was held, so each key was let go 120 ms late; these games act when a key is let go (20 November).
   uint8_t held = 0;
   for (int i = 0; i < 3; i++) {
-    if (tapped & (1 << i))
-      keyHeldUntil[i] = ms + KEY_HOLD_MS;
-    if ((int32_t)(keyHeldUntil[i] - ms) > 0)
+    if ((tapped & (1 << i)) && !(keysDown & (1 << i)) && (int32_t)(keyHeldUntil[i] - ms) <= 0)
+      keyHeldUntil[i] = ms + KEY_HOLD_MS;  // a new press
+    if ((tapped & (1 << i)) || (int32_t)(keyHeldUntil[i] - ms) > 0)
       held |= (uint8_t)(1 << i);
   }
   for (int i = 0; i < 3; i++) {
@@ -423,5 +469,5 @@ void e0c6Loop() {
     lastSaveMs = ms;
     e0c6Save();
   }
-  delay(1);  // let the other tasks (and the CPU) rest: a sleeping game leaves almost nothing to do
+  powerMonoStep(dark, ticksOwed <= 0);  // rests (delay(1)); with the screen dark, a slower clock and on battery light sleep
 }

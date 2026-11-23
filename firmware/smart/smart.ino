@@ -187,6 +187,8 @@ void setup() {
 
   if (!screenBegin())
     Serial.println("[smart] no memory for the display buffers");
+  boardLoadingShow(gfx, "Smart");  // TamaBoard's loading screen until the game runs (the switch to here was black for seconds)
+  boardLoadingProgress(gfx, 20);
   memMark("screen");
   boardBegin();
   memMark("board");
@@ -205,14 +207,15 @@ void setup() {
   Serial.printf("[smart] touch %s\n", touchOk ? "ok" : "missing");
   memMark("touch");
 
+  boardLoadingProgress(gfx, 35);
   romStatus = romCacheBegin();
   memMark("card+cache");
-  if (romStatus == RomStatus::NoCard) {
-    screenMessage("No microSD card");
-    return;
-  }
-  if (romStatus == RomStatus::FileMissing) {
-    screenMessage("/smart.bin missing");
+  if (romStatus != RomStatus::NoCard && romStatus != RomStatus::FileMissing) {
+    boardLoadingProgress(gfx, 70);
+  } else {
+    boardLoadingForget();  // the loading screen off for the message
+    gfx->fillScreen(RGB565_BLACK);
+    screenMessage(romStatus == RomStatus::NoCard ? "No microSD card" : "/smart.bin missing");
     return;
   }
   sm_set_flash_words(SMART_FLASH_WORDS);
@@ -235,6 +238,8 @@ void setup() {
 
   soundBegin();
   memMark("sound");
+  boardLoadingForget();  // the loading screen off: from here the renderer owns the panel
+  gfx->fillScreen(RGB565_BLACK);
   screenStartTask();
   memMark("screen task");
   romCacheSetRendererTask(screenTask());
@@ -249,8 +254,11 @@ void setup() {
 // Smart's game does not see the keys while it is open.
 static void checkMenuHold() {
   static uint32_t heldSince = 0;
+  static bool waitRelease = false;  // the menu closed while C was held (a held C closes it): holding on must not reopen it
   const RawKeys keys = inputKeys();
-  if (screenMenuOpen() || !keys.c || keys.a || keys.b) {
+  if (waitRelease && !keys.c)
+    waitRelease = false;
+  if (waitRelease || screenMenuOpen() || !keys.c || keys.a || keys.b) {
     heldSince = 0;
     return;
   }
@@ -259,6 +267,7 @@ static void checkMenuHold() {
   else if (millis() - heldSince > INPUT_MENU_HOLD_MS) {
     heldSince = 0;
     menuRun();
+    waitRelease = true;
   }
 }
 

@@ -20,6 +20,7 @@
 #include "meets.h"
 #include "petting.h"
 #include "power.h"
+#include "preview.h"
 #include "romcard.h"
 #include "snapshot.h"
 #include "e0c6.h"
@@ -83,7 +84,7 @@ static void cmdInjectKey(int key) {
   Serial.printf("[inject] button %c\n", key);
 }
 static void cmdInjectHoldC(int) {
-  buttonsInject(KEY_C, 3500);
+  buttonsInject(KEY_C, MENU_SERIAL_OPEN_MS);
   Serial.println("[inject] C held 3.5 s (opens the menu)");
 }
 static void cmdToneLog(int) {
@@ -166,41 +167,13 @@ static void cmdTouchCalibration(int) {
 // The picture as the handheld drew it, 128x128 RGB565 (plus the petting hearts for Plus Color).
 static void cmdScreenshot(int) {
   static uint16_t *image = nullptr;
-  static uint32_t *rgba = nullptr;
   if (!image)
     image = (uint16_t *)heap_caps_malloc(GRAM_W * GRAM_H * 2, MALLOC_CAP_8BIT);
-  if (!image) {
-    Serial.println("[lcd] no memory for a capture");
-    return;
-  }
-  if (game.isMeets) {
-    meetsCopyPicture(image);
-    sendImage("lcd", image, 128, 128);
-    return;
-  }
-  if (game.isTamago) {
-    tamagoCopyPicture(image);
-    sendImage("lcd", image, 128, 128);
-    return;
-  }
-  if (game.isE0c6) {
-    e0c6CopyPicture(image);
-    sendImage("lcd", image, 128, 128);
-    return;
-  }
-  if (!rgba)
-    rgba = (uint32_t *)heap_caps_malloc(GRAM_W * GRAM_H * 4, MALLOC_CAP_8BIT);
-  if (!rgba) {
-    Serial.println("[lcd] no memory for a capture");
-    return;
-  }
   int w = 0, h = 0;
-  lcd_render(E, rgba, &w, &h);
-  for (int i = 0; i < w * h; i++) {
-    const uint32_t p = rgba[i];
-    image[i] = ((p >> 8) & 0xF800) | ((p >> 5) & 0x07E0) | ((p >> 3) & 0x001F);
+  if (!image || !gameCopyPicture(image, &w, &h)) {
+    Serial.println("[lcd] no memory for a capture");
+    return;
   }
-  pettingPaintOnCapture(image, w, h);
   sendImage("lcd", image, w, h);
 }
 
@@ -419,8 +392,10 @@ static void cmdDlcWrite(int) {
   const int comma = line.indexOf(',');
   const uint32_t offset = strtoul(line.c_str(), 0, 16);
   const uint32_t length = comma > 0 ? (uint32_t)atoi(line.c_str() + comma + 1) : 0;
-  static uint8_t page[4096];
-  if (!gameIsIdl()) {
+  uint8_t *page = (uint8_t *)malloc(4096);  // only while the command runs: internal RAM is short when the radio starts
+  if (!page) {
+    Serial.println("[dlc] no memory");
+  } else if (!gameIsIdl()) {
     Serial.println("[dlc] iD L only: switch to an iD L ROM first");
   } else if (comma <= 0 || length == 0 || length > 4096 || offset < DLC_BASE || offset + length > DLC_END ||
              (offset >> 12) != ((offset + length - 1) >> 12)) {
@@ -437,6 +412,7 @@ static void cmdDlcWrite(int) {
       Serial.printf("[dlc] write failed (got %u of %u bytes)\n", (unsigned)got, (unsigned)length);
     }
   }
+  free(page);
 }
 
 static void cmdDlcInstall(int) {
@@ -450,19 +426,22 @@ static void cmdCardSend(int) {
   String path = Serial.readStringUntil('\n');
   path.trim();
   File f = SD.open(path.c_str(), FILE_READ);
-  static uint8_t buffer[4096];
-  if (!f) {
+  constexpr size_t BUFFER_BYTES = 4096;
+  uint8_t *buffer = f ? (uint8_t *)malloc(BUFFER_BYTES) : nullptr;  // only while the command runs
+  if (!buffer) {
     Serial.printf("[sdget] can't open %s\n", path.c_str());
+    f.close();
     return;
   }
   uint32_t crc = 0;
-  for (size_t got; (got = f.read(buffer, sizeof buffer)) > 0;)
+  for (size_t got; (got = f.read(buffer, BUFFER_BYTES)) > 0;)
     crc = esp_rom_crc32_le(crc, buffer, got);
   f.seek(0);
   Serial.printf("[sdget] %u %08x#", (unsigned)f.size(), (unsigned)crc);
-  for (size_t got; (got = f.read(buffer, sizeof buffer)) > 0;)
+  for (size_t got; (got = f.read(buffer, BUFFER_BYTES)) > 0;)
     writeBinary(buffer, got);
   f.close();
+  free(buffer);
   Serial.println();
 }
 
@@ -475,7 +454,8 @@ static void cmdCardDeleteJpeg(int) {
 
 // ---- the table ---------------------------------------------------------------------------------------------------------------
 
-enum : uint8_t { EPSON = 1, MEETS = 2, ANY = 3 };  // which games a command is for
+// Which games a command is for. The Tama-Go and classic games also take the EPSON ones (as before); a MONO entry listed first wins.
+enum : uint8_t { EPSON = 1, MEETS = 2, MONO = 4, ANY = 7 };
 
 static void cmdHelp(int);
 
@@ -491,6 +471,7 @@ static const struct Command {
     {'b', ANY, cmdInjectKey, ""},
     {'c', ANY, cmdInjectKey, ""},
     {'Z', ANY, cmdInjectHoldC, "hold C for 3.5 s: opens the menu"},
+    {'~', ANY, cmdInjectHoldC, "the same: opens the menu (the same key in every app)"},
     {'L', ANY, cmdScreenshot, "screenshot of the handheld's picture (128x128 RGB565 after a '[lcd] w h#' line)"},
     {'$', ANY, [](int) { pettingCapturePanel(); }, "screenshot of the panel's picture area, 384x384 (shows the pixel grid)"},
     {'J', ANY, cmdRomList, "list the ROMs on the card"},
@@ -507,6 +488,12 @@ static const struct Command {
     {'j', EPSON, [](int) { powerAllowSleepOnUsb(); }, "allow light sleep for 40 s even on USB"},
     {'=', ANY, [](int) { powerTestArm(Serial.readStringUntil('\n').startsWith("1")); }, "=1 / =0: arm / cancel the automatic power test (unplug to start)"},
     {'t', ANY, cmdBoardTime, "t: the board clock (RTC); t<Y> <M> <D> <h> <m> <s> sets it"},
+    {'S', MONO, [](int) { game.isTamago ? tamagoSave() : e0c6Save(); }, "Tama-Go / classic: save the game to its .sav now"},
+    {'q', MONO, [](int) {
+       if (!game.isTamago)
+         return;
+       tamagoInTestMode() ? tamagoLeaveTestMode() : tamagoEnterTestMode();
+     }, "Tama-Go / Friends: factory test mode on / off (for debugging figures; the game is saved first)"},
     {'S', EPSON, cmdSnapshot, "save a snapshot now"},
     {'W', EPSON, cmdWipeArm, "W! wipes the saved game and restarts"},
     {'^', EPSON, [](int) { lifecycleRestart(); }, "save and restart"},
@@ -551,11 +538,11 @@ static const struct Command {
 };
 
 static void cmdHelp(int) {
-  Serial.println("--- serial commands (a '*' marks Epson-core games only, '#' the Meets only) ---");
+  Serial.println("--- serial commands (a '*' marks Epson-core games only, '#' the Meets only, '+' the Tama-Go and classic games) ---");
   for (const Command &c : COMMANDS) {
     if (!c.help[0])
       continue;
-    Serial.printf("  %c %c  %s\n", c.key, c.games == ANY ? ' ' : c.games == EPSON ? '*' : '#', c.help);
+    Serial.printf("  %c %c  %s\n", c.key, c.games == ANY ? ' ' : c.games == EPSON ? '*' : c.games == MONO ? '+' : '#', c.help);
   }
   Serial.println("--- end ---");
 }
@@ -574,7 +561,7 @@ static void dispatch(int key) {
       tamagoLinkGive(line.c_str());
     return;
   }
-  const uint8_t mine = game.isMeets ? MEETS : EPSON;
+  const uint8_t mine = game.isMeets ? MEETS : (game.isTamago || game.isE0c6) ? (MONO | EPSON) : EPSON;
   for (const Command &c : COMMANDS) {
     if (c.key == key && (c.games & mine)) {
       c.run(key);

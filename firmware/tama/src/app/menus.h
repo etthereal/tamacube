@@ -1,5 +1,7 @@
 // The menu (hold C for 2 s): Game selection on top, then the per-game settings. Opens over the paused game.
 #pragma once
+#include <board_menu.h>
+
 #include "lifecycle.h"
 
 // Runs the menu until it is closed. Returns true when the owner picked another game (or the Smart app, or "reload");
@@ -17,7 +19,20 @@ bool menuCacheReady();
 void menuCacheRelease(bool acquired);
 void menuDrawPanel(uint16_t *canvas, bool full);
 void menuPushPanel(uint16_t *canvas, bool full);
-void menuServiceSerial(const uint16_t *canvas);  // serial a / b / c press that key, U dumps the canvas
+// A loading bar on the menu panel while something reads the card (shown only once it has taken 150 ms). Begin, then Step for each
+// file or item passed (it draws at most every 50 ms), then End: true if it was shown (the panel is on the screen with `title`).
+// `one` / `many` name what was found ("figure", "figures"); nullptr for no count. `expected`: what the last time passed, 0 if not known.
+void menuLoadingBegin(uint16_t *canvas, const char *title, const char *line, const char *one, const char *many, int expected,
+                      bool panelShown);
+void menuLoadingStep(int seen, int found);
+bool menuLoadingEnd();
+void menuServiceSerial(const uint16_t *canvas);  // serial a / b / c press that key, C holds C (back), U dumps the canvas
+
+// The keys of every list in the menus, the same in all three apps: TamaBoard's board_menu.h. These read this app's buttons.
+void menuKeysBegin(MenuKeys *k);
+uint8_t menuKeysPoll(MenuKeys *k);  // MENU_* bits: what the keys ask for on this pass
+// The line under a list; `choose` is what B does there ("choose", "change", "install" ...).
+void menuKeysHint(int y, const char *choose, const char *back = "back");
 
 // Call every pass of the main loop: opens the menu once C has been held alone for 2 seconds. If the owner picks another
 // game this saves and restarts into it (and does not return); otherwise it resumes the game. True if the menu was shown.

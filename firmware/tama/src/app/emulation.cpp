@@ -38,6 +38,7 @@ constexpr double RESYNC_LAG_S = 0.5;        // further behind than this: drop th
 constexpr double LINK_RESYNC_LAG_S = 0.06;  // ... or this far while a link window is open but no data moves
 constexpr uint64_t INPUT_POLL_US = 12000;
 constexpr uint64_t RENDER_INTERVAL_US = 33000;
+constexpr uint64_t PUSH_WAIT_SLICE_US = 2000;  // the game's turns while the rest of a pass waits for the panel
 constexpr uint32_t ROM_WRITE_QUIET_MS =
     2000;  // game saves go to the card once its flash writes have been quiet this long
 constexpr uint32_t SNAPSHOT_INTERVAL_MS = 300000;
@@ -271,7 +272,7 @@ static void tickPeripherals(bool *hold) {
 constexpr uint32_t NFC_DRIVER_4UP = 0x0252C400, NFC_DRIVER_4U = 0x024F4250, NFC_DRIVER_BYTES = 0x2000;
 constexpr uint32_t NFC_DRIVER_EXTRA_CYCLES = 63;  // more doesn't help: 400 stayed under 20%, and the driver's own delay loops kept its start-up after a boot that slow for over 10 s
 constexpr double NFC_DRIVER_QUIET_SECONDS = 0.25;
-static uint32_t nfcDriverLo = 0xFFFFFFFF;  // nothing but the 4U family has it: E->pc - this is never below NFC_DRIVER_BYTES then
+static uint32_t nfcDriverLo = 0xFFFFFFFF;  // nothing but the 4U family has it (checked by value: E->pc - 0xFFFFFFFF is E->pc + 1, so every pc below 0x1FFF matched it)
 
 // Each wake-up restarts the NFC chip through plain delay loops ("nop ; add r4,1 ; cmp r4,rN ; jrule back", up to 50,000 rounds): milliseconds at 30 MHz,
 // seconds here, with the note that was playing held all that time (the attention call). They jump ahead with the same emulated time; the last rounds run.
@@ -794,7 +795,7 @@ static void stepOnce(bool traced) {
       fastForwards++;
   }
   // Not while a sound plays: the game steps its sound between calls to this driver, and the extra time stretched a 135 ms chime into a slow tune.
-  if (E->pc - nfcDriverLo < NFC_DRIVER_BYTES) {
+  if (nfcDriverLo != 0xFFFFFFFF && E->pc - nfcDriverLo < NFC_DRIVER_BYTES) {  // (the Plus Color's IR code in RAM at 0x00-0x5c ran 63 cycles an instruction slow: links failed, 2026-11-20)
     const bool charged = E->emu_secs - E->tone_ev[(E->tone_ev_w - 1) % TONE_EV_N].t > NFC_DRIVER_QUIET_SECONDS;
     if (charged)
       E->cycles += NFC_DRIVER_EXTRA_CYCLES;
@@ -811,8 +812,18 @@ static void stepOnce(bool traced) {
 // Runs the CPU until emulated time catches up with the wall clock, or the slice is used up.
 static void runCpu(double wall, uint32_t tickCycles, uint64_t sliceEnd) {
   bool hold = linkShouldHold();  // check BEFORE running: a held board must not run even one tick per loop() call
+  if (lw.fast)
+    tickCycles = TICK_CYCLES_LINK;  // switched on below by an earlier call in this pass
   while (!E->stopped && E->emu_secs < wall && !hold) {
     for (int i = 0; i < STEPS_PER_TIME_CHECK; i++) {
+      // The fast IR ticks from the step a pulse starts, not from the next pass: lw.fast is worked out once per pass, which on
+      // the link screen (0.2x) is milliseconds of game time, and the starter's first pulse came out at the slow tick, 1.6 ms
+      // instead of 0.45. Its game dropped the message and tried again 0.3 s later, for ever (2026-11-20). Stays on until the
+      // next pass decides.
+      if (!lw.fast && E->link && (E->irg_tx_burst || E->irg_rx_have)) {
+        lw.fast = true;
+        tickCycles = TICK_CYCLES_LINK;
+      }
       if (E->halted) {
         E->cycles += tickCycles - 16;  // idle: wake checks only need to happen once per tick
       } else {
@@ -940,13 +951,18 @@ static void printStats(uint32_t ms, uint64_t nowUs) {
   lastMs = ms;
 }
 
+// The status line's maxgap: the longest stretch in which the game was not given the CPU.
+static void noteGameTurn(uint64_t nowUs) {
+  static uint64_t last = 0;
+  if (last && nowUs - last > maxLoopGapUs)
+    maxLoopGapUs = nowUs - last;
+  last = nowUs;
+}
+
 void emulationLoop() {
   static uint64_t lastInputUs = 0, lastRenderUs = 0;
   uint64_t nowUs = esp_timer_get_time();
-  static uint64_t lastLoopUs = 0;
-  if (lastLoopUs && nowUs - lastLoopUs > maxLoopGapUs)
-    maxLoopGapUs = nowUs - lastLoopUs;
-  lastLoopUs = nowUs;
+  noteGameTurn(nowUs);
 
   // pace: emulated time follows wall time
   double wall = (nowUs - emuT0Us) / 1e6;
@@ -964,7 +980,33 @@ void emulationLoop() {
   stopRadioWhenIdle(millis());
   traceLink(millis());
 
-  runCpu(wall, lw.fast ? TICK_CYCLES_LINK : TICK_CYCLES, sliceEnd);
+  // The picture goes to the panel on the other core while the game runs on (display.cpp). Nothing else may draw until it is out, so
+  // the rest of this pass (keys, menus, the battery meter, the console) waits for it; the game does not. With a link window open
+  // the game is not run past what this pass was allowed.
+  if (nowUs - lastRenderUs > RENDER_INTERVAL_US) {
+    lastRenderUs = nowUs;
+    displayPushStart(pettingNeedsFullRedraw());
+  }
+  const uint32_t tickCycles = lw.fast ? TICK_CYCLES_LINK : TICK_CYCLES;
+  runCpu(wall, tickCycles, sliceEnd);
+  uint64_t waitedUs = 0;
+  while (displayPushBusy()) {
+    const uint64_t t = esp_timer_get_time();
+    noteGameTurn(t);
+    const double wallNow = lw.open ? wall : (t - emuT0Us) / 1e6, before = E->emu_secs;
+    if (!E->stopped && before < wallNow)
+      runCpu(wallNow, tickCycles, t + PUSH_WAIT_SLICE_US);
+    if (E->emu_secs == before) {  // caught up, or held for the link partner: nothing to run
+      delay(1);
+      waitedUs += esp_timer_get_time() - t;
+    }
+  }
+  {
+    uint32_t longest;
+    renderUs += displayPushTakeUs(&longest);
+    if (longest > renderMaxUs)
+      renderMaxUs = longest;
+  }
 
   recordStalls(millis());
   if (queuedCall && E->halted && !E->pending_irq) {  // serial 'k'
@@ -978,7 +1020,7 @@ void emulationLoop() {
     queuedCall = 0;
   }
   nowUs = esp_timer_get_time();
-  emuUs += nowUs - emulationStart;
+  emuUs += nowUs - emulationStart - waitedUs;
 
   if (nowUs - lastInputUs > INPUT_POLL_US) {
     batteryMeterTick();
@@ -1003,15 +1045,6 @@ void emulationLoop() {
   wakeScreenOnAttentionCall();
   displayUpdateWakePolicy();
   pettingPoll();
-  if (nowUs - lastRenderUs > RENDER_INTERVAL_US) {
-    lastRenderUs = nowUs;
-    renderLcd(pettingNeedsFullRedraw());
-    const uint32_t took = (uint32_t)(esp_timer_get_time() - nowUs);
-    renderUs += took;
-    if (took > renderMaxUs)
-      renderMaxUs = took;
-  }
-
   const uint32_t ms = millis();
   saveWhenDue(ms);
   printStats(ms, nowUs);

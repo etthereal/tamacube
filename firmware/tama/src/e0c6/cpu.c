@@ -210,6 +210,10 @@ static u8_t prog_timer_data = 0;
 static u8_t prog_timer_rld = 0;
 
 static u32_t tick_counter = 0;
+/* The buzzer: on from R43 (low = on), or for a moment from the one-shot (REG_BUZZER_CTRL2). Not in the saved state: a one-shot lasts
+ * 62.5 ms at most, and adding it would make every saved game unreadable. */
+static u8_t buzzer_r43 = 0, one_shot_on = 0;
+static u32_t one_shot_until = 0;
 static u32_t ts_freq;
 static u8_t speed_ratio = 1;
 static timestamp_t ref_ts;
@@ -473,7 +477,7 @@ static u4_t get_io(u12_t n)
 
 		case REG_BUZZER_CTRL2:
 			/* Buzzer config 2 */
-			return GET_IO_MEMORY(memory, n) & 0x3; // Buzzer ready
+			return (GET_IO_MEMORY(memory, n) & 0x3) | (one_shot_on ? 0x8 : 0); // BZSHOT reads 1 while the one-shot rings
 
 		case REG_CLK_WD_TIMER_CTRL:
 			/* Clock/Watchdog timer reset */
@@ -520,14 +524,14 @@ static void set_io(u12_t n, u4_t v)
 
 		case REG_SERIAL_INT_MASKS:
 			/* Serial interface interrupt masks */
-			/* Assume all INT disabled */
-			interrupts[INT_K10_K13_SLOT].mask_reg = v;
+			/* (was stored in the K10-K13 slot, and the K00-K03 masks in this one: no key interrupt was ever enabled, and the
+			 * Digital Monster, which sleeps until a key wakes it, saw a key only at its next half-second tick. 20 November) */
+			interrupts[INT_SERIAL_SLOT].mask_reg = v;
 			break;
 
 		case REG_K00_K03_INT_MASKS:
 			/* Input (K00-K03) interrupt masks */
-			/* Assume all INT disabled */
-			interrupts[INT_SERIAL_SLOT].mask_reg = v;
+			interrupts[INT_K00_K03_SLOT].mask_reg = v;
 			break;
 
 		case REG_K10_K13_INT_MASKS:
@@ -568,7 +572,8 @@ static void set_io(u12_t n, u4_t v)
 		case REG_R40_R43_BZ_OUTPUT_PORT:
 			/* Output port (R40-R43) */
 			//g_hal->log(LOG_INFO, "Output/Buzzer: 0x%X\n", v);
-			hw_enable_buzzer(!(v & 0x8));
+			buzzer_r43 = !(v & 0x8);
+			hw_enable_buzzer(buzzer_r43 || one_shot_on);
 			break;
 
 		case REG_CPU_OSC3_CTRL:
@@ -608,7 +613,13 @@ static void set_io(u12_t n, u4_t v)
 			break;
 
 		case REG_BUZZER_CTRL2:
-			/* Buzzer config 2 */
+			/* Buzzer config 2: BZSHOT (bit 3) rings the one-shot buzzer, 31.25 ms, or 62.5 ms with SHOTPW (bit 3 of config 1). The
+			 * Digital Monster beeps only this way (it never drives R43): it was silent. */
+			if ((v & 0x8) && !one_shot_on) {
+				one_shot_on = 1;
+				one_shot_until = tick_counter + ((GET_IO_MEMORY(memory, REG_BUZZER_CTRL1) & 0x8) ? 2048 : 1024);
+				hw_enable_buzzer(1);
+			}
 			break;
 
 		case REG_CLK_WD_TIMER_CTRL:
@@ -1801,6 +1812,11 @@ __attribute__((unused)) static void print_state(u8_t op_num, u12_t op, u13_t add
 
 static void handle_timers(void)
 {
+	if (one_shot_on && (int32_t)(tick_counter - one_shot_until) >= 0) {
+		one_shot_on = 0;
+		hw_enable_buzzer(buzzer_r43);
+	}
+
 	/* Handle timers using the internal tick counter */
 	if (tick_counter - clk_timer_2hz_timestamp >= TIMER_2HZ_PERIOD) {
 		do {
@@ -1920,6 +1936,7 @@ void cpu_reset(void)
 	y = 0; // undef
 	sp = 0; // undef
 	flags = 0;
+	buzzer_r43 = one_shot_on = 0;
 
 	/* Init RAM to zeros */
 	for (i = 0; i < MEM_BUFFER_SIZE; i++) {

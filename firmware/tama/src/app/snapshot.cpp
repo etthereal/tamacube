@@ -191,6 +191,23 @@ void snapshotSelectGame(uint32_t pathHash) {
   placeSlots = place < FIRST_ONE_SLOT_PLACE ? SLOT_COUNT : 1;
 }
 
+bool snapshotRenameGame(uint32_t fromHash, uint32_t toHash) {
+  char key[8];
+  for (int i = 0; i < PLACE_COUNT; i++) {  // the new path already has a place: nothing to take over
+    snprintf(key, sizeof key, "sdh%d", i);
+    if (prefs.getUInt(key, 0) == toHash)
+      return false;
+  }
+  for (int i = 0; i < PLACE_COUNT; i++) {
+    snprintf(key, sizeof key, "sdh%d", i);
+    if (prefs.getUInt(key, 0) == fromHash) {
+      prefs.putUInt(key, toHash);
+      return true;
+    }
+  }
+  return false;
+}
+
 void snapshotForgetGame(uint32_t pathHash) {
   char key[8];
   for (int i = 0; i < PLACE_COUNT; i++) {

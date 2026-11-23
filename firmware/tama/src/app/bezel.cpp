@@ -7,8 +7,8 @@ const char *const BEZEL_NAMES[BEZEL_COUNT] = {"None",     "Shell",    "Candy",  
                                               "Stars",    "Bubbles",  "Strawberry", "Paws",       "Egg Pink",
                                               "Egg Mint", "Egg Lime", "Egg Blue",   "Egg Purple", "Egg Yellow",
                                               "Friends"};
-// Dimmer than the handheld's picture so the frame does not compete with the game.
-const uint8_t BEZEL_LEVELS[BEZEL_LEVEL_COUNT] = {60, 80, 100};
+// Dimmer than the handheld's picture so the frame does not compete with the game. 20 and 40 since 20 November (the owner).
+const uint8_t BEZEL_LEVELS[BEZEL_LEVEL_COUNT] = {20, 40, 60, 80, 100};
 
 uint8_t bezelTheme = 0;
 uint8_t bezelLevel = 1;

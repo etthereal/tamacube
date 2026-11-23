@@ -47,6 +47,7 @@ static int h_handler(void) { return 0; }
 
 hal_t *g_hal;
 static void clockSelect(const uint16_t *program);
+static const uint16_t *program_words;  /* the ROM: which game this is (e0c6g_sound_on) */
 static hal_t hal = {h_malloc, h_free, h_halt, h_log_on, h_log, h_sleep, h_timestamp, h_update, h_matrix, h_icon, h_frequency, h_play, h_handler};
 
 void e0c6g_init(const uint16_t *program, E0c6Sound sound) {
@@ -62,6 +63,7 @@ void e0c6g_init(const uint16_t *program, E0c6Sound sound) {
 	for (int i = 0; i < ICON_NUM; i++) {
 		icons[i] = 0;
 	}
+	program_words = program;
 	hw_select_device(program);
 	clockSelect(program);
 	cpu_init(program, NULL, 1000000);
@@ -103,6 +105,7 @@ void e0c6g_key(int key, int down) {
 
 const uint8_t *e0c6g_lcd(void) { return &lcd[0][0]; }
 const uint8_t *e0c6g_icons(void) { return icons; }
+int e0c6g_is_digimon(void) { return hw_is_digimon(); }
 int e0c6g_crashed(void) { return crashed; }
 uint32_t e0c6g_crash_pc(void) { return crashPc; }
 uint32_t e0c6g_state_size(void) { return cpu_state_size(); }
@@ -116,7 +119,15 @@ int e0c6g_state_load(const uint8_t *in, uint32_t size) {
 	for (int i = 0; i < ICON_NUM; i++) {
 		icons[i] = 0;
 	}
-	return cpu_state_load(in, size) == 0;  // the load pushes the display memory to the LCD again
+	if (cpu_state_load(in, size) != 0) {  // the load pushes the display memory to the LCD again
+		return 0;
+	}
+	/* Nothing is held when a game comes back. A save made on the way out through the menu has C down (holding C opens the menu),
+	 * and the app, which starts with no key down, never let it go: the Digital Monster saw every key with C held (20 November). */
+	for (int key = 0; key < 3; key++) {
+		e0c6g_key(key, 0);
+	}
+	return 1;
 }
 
 int e0c6g_ram_get(int n) {
@@ -198,6 +209,22 @@ int e0c6g_clock_get(int *hour, int *minute, int *second) {
 	*minute = mt * 10 + mu;
 	*second = st * 10 + (c->secU >= 0 ? su : 5);
 	return c->secU >= 0 ? 1 : 2;
+}
+
+/* The games' own sound setting: the nibble their code checks before it starts a sound (0 = muted). Found 20 November by setting each
+ * RAM nibble in a running game and counting the beeps of its keys; the P1 reads it at 0x0C0. The owner's P1 and P2 saves were all
+ * muted. Not found for Genjintchi, Mothra, Umino, Yasashii or the Digimon (which have none, or keep it elsewhere). */
+static const struct { uint16_t word0, word1, nibble; } soundSwitches[] = {
+	{0x0FA2, 0x0C87, 0x07B},  /* Tamagotchi P1 (two dumps), P2 */
+	{0x0FC4, 0x0FC5, 0x07B},  /* Angel, Morino */
+};
+
+void e0c6g_sound_on(void) {
+	for (unsigned i = 0; i < sizeof soundSwitches / sizeof soundSwitches[0]; i++) {
+		if (program_words[0] == soundSwitches[i].word0 && program_words[1] == soundSwitches[i].word1) {
+			e0c6g_ram_set(soundSwitches[i].nibble, 0xF);
+		}
+	}
 }
 
 void e0c6g_clock_set(int hour, int minute, int second) {

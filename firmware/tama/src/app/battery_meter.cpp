@@ -23,6 +23,7 @@ constexpr uint16_t COLOUR_GOOD = 0x07E0;
 constexpr uint16_t COLOUR_LOW = 0xFD20;
 constexpr uint16_t COLOUR_EMPTY = 0xF800;
 constexpr uint16_t COLOUR_BOLT = 0xFFE0;
+constexpr uint16_t ZERO_PERCENT_MAX_MV = 3500;  // a gauge reading of 0% above this voltage is a misread
 
 static BatteryStatus battery = {false, false, false, -2, 0};
 static bool redrawWanted = true;
@@ -36,6 +37,16 @@ static bool pretending(uint32_t nowMs) {
 
 static BatteryStatus readBattery() {
   BatteryStatus b = pmuReadBattery();
+  // A failed I2C read comes back as 0 (pmuRead), and the icon showed 0% now and then on a charged battery (20 November). A cell
+  // really at 0% sits between about 3.0 and 3.5 V: a 0 the voltage does not back up (outside that, a failed voltage read too) keeps the last
+  // good reading.
+  static int8_t lastGood = -1;
+  if (b.present && b.percent == 0 && (b.millivolts < 2500 || b.millivolts > ZERO_PERCENT_MAX_MV) && lastGood > 0) {
+    Serial.printf("[batt] gauge read 0%% at %u mV: taken as a misread, still %d%%\n", (unsigned)b.millivolts, lastGood);
+    b.percent = lastGood;
+  } else if (b.present && b.percent >= 0) {
+    lastGood = b.percent;
+  }
   if (pretending(millis())) {
     b.present = true;
     b.charging = pretendValue > 100;

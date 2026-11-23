@@ -1,5 +1,7 @@
 #include "ui.h"
 
+#include <esp_heap_caps.h>
+
 #include "screen.h"
 #include "../ui/ui_fonts.h"
 
@@ -39,8 +41,15 @@ uint16_t uiBlend(uint16_t a, uint16_t b, int t) {
                     ((ab * (16 - t) + bb * t) >> 4));
 }
 
+static int clipTop = 0, clipBottom = UI_H;
+
+void uiClipRows(int y0, int y1) {
+  clipTop = max(0, y0);
+  clipBottom = min(UI_H, y1);
+}
+
 static inline void blendPixel(int x, int y, uint16_t colour, int t) {
-  if ((unsigned)x >= UI_W || (unsigned)y >= (unsigned)targetH || t <= 0)
+  if ((unsigned)x >= UI_W || y < clipTop || y >= clipBottom || y >= targetH || t <= 0)
     return;
   uint16_t *p = target + y * UI_W + x;
   *p = t >= 16 ? colour : uiBlend(*p, colour, t);
@@ -51,12 +60,12 @@ void uiFillRect(int x, int y, int w, int h, uint16_t colour) {
     w += x;
     x = 0;
   }
-  if (y < 0) {
-    h += y;
-    y = 0;
+  if (y < clipTop) {
+    h -= clipTop - y;
+    y = clipTop;
   }
   w = min(w, UI_W - x);
-  h = min(h, targetH - y);
+  h = min(h, min(targetH, clipBottom) - y);
   for (int j = 0; j < h; j++) {
     uint16_t *row = target + (y + j) * UI_W + x;
     for (int i = 0; i < w; i++)
@@ -84,13 +93,49 @@ static int roundRectCoverage(float px, float py, float x0, float y0, float x1, f
   return n;
 }
 
+// The coverage of one corner of a rounded rectangle of this radius, worked out once: sampling every corner pixel 4x4 on every draw
+// was most of a menu redraw in the Tamagotchi app (its ui.cpp has the same). The four corners are mirror images of each other. All in
+// PSRAM, the list of tables too: this app's internal RAM has nothing to spare.
+constexpr int CORNER_TABLE_MAX_RADIUS = 40;
+static const uint8_t *cornerTable(int radius) {
+  static uint8_t **tables = nullptr;
+  if (!tables)
+    tables = (uint8_t **)heap_caps_calloc(CORNER_TABLE_MAX_RADIUS + 1, sizeof *tables, MALLOC_CAP_SPIRAM);
+  if (!tables)
+    return nullptr;
+  if (!tables[radius]) {
+    uint8_t *t = (uint8_t *)heap_caps_malloc((size_t)radius * radius, MALLOC_CAP_SPIRAM);
+    if (!t)
+      return nullptr;
+    for (int j = 0; j < radius; j++) {
+      for (int i = 0; i < radius; i++)
+        t[j * radius + i] = (uint8_t)roundRectCoverage(i, j, 0, 0, 2 * radius + 2, 2 * radius + 2, radius);
+    }
+    tables[radius] = t;
+  }
+  return tables[radius];
+}
+
+// How much (0..16) of pixel (i, j) a w x h rounded rectangle with its corner at (0, 0) covers. -1: no table for it, sample it.
+static int roundCoverage(int i, int j, int w, int h, int radius) {
+  if (i < 0 || j < 0 || i >= w || j >= h)
+    return 0;
+  const int ci = i < radius ? i : i >= w - radius ? w - 1 - i : -1;
+  const int cj = j < radius ? j : j >= h - radius ? h - 1 - j : -1;
+  if (ci < 0 || cj < 0)
+    return 16;
+  const uint8_t *t = radius <= CORNER_TABLE_MAX_RADIUS && 2 * radius <= w && 2 * radius <= h ? cornerTable(radius) : nullptr;
+  return t ? t[cj * radius + ci] : -1;
+}
+
 void uiFillRound(int x, int y, int w, int h, int radius, uint16_t colour, int alpha) {
   const float x0 = x, y0 = y, x1 = x + w, y1 = y + h;
-  for (int j = 0; j < h; j++) {
-    const bool edgeRow = j < radius || j >= h - radius;
+  const int j0 = max(0, clipTop - y), j1 = min(h, clipBottom - y);
+  for (int j = j0; j < j1; j++) {
     for (int i = 0; i < w; i++) {
-      const int coverage =
-          (!edgeRow || (i >= radius && i < w - radius)) ? 16 : roundRectCoverage(x + i, y + j, x0, y0, x1, y1, radius);
+      int coverage = roundCoverage(i, j, w, h, radius);
+      if (coverage < 0)
+        coverage = roundRectCoverage(x + i, y + j, x0, y0, x1, y1, radius);
       if (coverage)
         blendPixel(x + i, y + j, colour, coverage * alpha / 16);
     }
@@ -98,15 +143,20 @@ void uiFillRound(int x, int y, int w, int h, int radius, uint16_t colour, int al
 }
 
 void uiStrokeRound(int x, int y, int w, int h, int radius, int thickness, uint16_t colour, int alpha) {
-  for (int j = 0; j < h; j++) {
+  const int innerRadius = radius > thickness ? radius - thickness : 0;
+  const int j0 = max(0, clipTop - y), j1 = min(h, clipBottom - y);
+  for (int j = j0; j < j1; j++) {
     for (int i = 0; i < w; i++) {
       const bool insideA = i >= thickness + radius && i < w - thickness - radius && j >= thickness && j < h - thickness;
       const bool insideB = j >= thickness + radius && j < h - thickness - radius && i >= thickness && i < w - thickness;
       if (insideA || insideB)
         continue;  // far from the outline
-      const int outer = roundRectCoverage(x + i, y + j, x, y, x + w, y + h, radius);
-      const int inner = roundRectCoverage(x + i, y + j, x + thickness, y + thickness, x + w - thickness,
-                                          y + h - thickness, radius > thickness ? radius - thickness : 0);
+      int outer = roundCoverage(i, j, w, h, radius);
+      if (outer < 0)
+        outer = roundRectCoverage(x + i, y + j, x, y, x + w, y + h, radius);
+      int inner = roundCoverage(i - thickness, j - thickness, w - 2 * thickness, h - 2 * thickness, innerRadius);
+      if (inner < 0)
+        inner = roundRectCoverage(x + i, y + j, x + thickness, y + thickness, x + w - thickness, y + h - thickness, innerRadius);
       const int coverage = outer - inner;
       if (coverage > 0)
         blendPixel(x + i, y + j, colour, coverage * alpha / 16);
@@ -172,6 +222,8 @@ static int textWidth(const UiFont &f, const char *s) {
 }
 
 static void drawGlyph(const UiFont &f, const UiGlyph *g, int x, int y, uint16_t colour) {
+  if (y + g->yo + g->h <= clipTop || y + g->yo >= clipBottom)
+    return;  // nothing of it in the rows being drawn
   const uint8_t *bits = f.bits + g->off;
   const int rowBytes = (g->w + 1) / 2;
   for (int j = 0; j < g->h; j++) {

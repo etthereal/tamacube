@@ -34,3 +34,6 @@ bool buttonsIdle();  // nothing held and nothing waiting to be seen by the game
 uint8_t buttonsForGame();
 // Forgets everything held or latched (after a menu, so the key that closed it does not reach the game).
 void buttonsClear();
+// These keys are not seen (by the game, or by the hold that opens the menu) until they have been let go: the menu closes while
+// C is still held, and holding on must not reopen it.
+void buttonsSwallowUntilReleased(uint8_t mask);

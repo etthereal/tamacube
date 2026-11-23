@@ -5,7 +5,7 @@
 #include <Arduino.h>
 
 constexpr int BEZEL_COUNT = 16;
-constexpr int BEZEL_LEVEL_COUNT = 3;
+constexpr int BEZEL_LEVEL_COUNT = 5;
 
 extern const char *const BEZEL_NAMES[BEZEL_COUNT];
 extern const uint8_t BEZEL_LEVELS[BEZEL_LEVEL_COUNT];  // brightness steps in percent of the theme's colours

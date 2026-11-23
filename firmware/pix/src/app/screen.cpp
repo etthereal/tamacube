@@ -1,6 +1,7 @@
 #include "screen.h"
 
 #include <TamaBoard.h>
+#include <board_panel.h>
 #include <driver/spi_master.h>
 
 #include "core.h"
@@ -28,7 +29,7 @@ constexpr uint16_t COLOUR_PILL = uiRgb(44, 40, 70), COLOUR_PILL_LIT = uiRgb(110,
 
 // Shared: the bands go out through their own device on the same bus (as in the Smart app).
 static Arduino_DataBus *bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3, true);
-Arduino_CO5300 *gfx = new Arduino_CO5300(bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEIGHT, 0, 0, 0, 0);
+Arduino_CO5300 *gfx = new BoardPanel(bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEIGHT, 0, 0, 0, 0);  // keeps the loading screen through a switch
 
 static uint16_t *band;       // DMA band buffer (internal RAM)
 static uint16_t *picture;    // the picture being drawn (PSRAM)
@@ -41,11 +42,15 @@ static spi_device_handle_t bandDevice = NULL;
 
 bool screenBegin() {
   pictureMutex = xSemaphoreCreateMutex();
+  const bool keep = boardLoadingSurvivedRestart();  // a switch's loading screen is on the panel: it stays (no reset, no clearing)
   if (!gfx->begin(PANEL_BUS_HZ))
     Serial.println("[pix] gfx begin failed");
+  boardPanelReleasePins();
   bus->writeC8D8(0x36, boardMadctl());  // the screen direction chosen at first-run setup (in the Tamagotchi app)
-  gfx->setBrightness(BOOT_BRIGHTNESS);
-  gfx->fillScreen(RGB565_BLACK);
+  if (!keep) {
+    gfx->setBrightness(BOOT_BRIGHTNESS);
+    gfx->fillScreen(RGB565_BLACK);
+  }
   spi_device_interface_config_t device = {};
   device.command_bits = 8;
   device.address_bits = 24;

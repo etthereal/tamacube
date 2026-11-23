@@ -19,6 +19,10 @@ void audioSetClock(double (*clock)());
 // A key was just pressed: the next tone is its click beep.
 void audioKeyPressed();
 
+// Volume (menu Settings): Off, Low, Medium or High, the Smart and Pix apps' steps; one setting for the board.
+const char *audioVolumeName();
+void audioNextVolume();  // the next step, saved, with a short beep at the new loudness
+
 // ---- extra jingles played by the app itself (the petting scene) -------------------------------------------------------
 struct JingleNote {
   float hz;  // 0 = silence

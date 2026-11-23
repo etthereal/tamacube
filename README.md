@@ -147,7 +147,8 @@ Picking up work on the Smart app, the card handling or the iD L-family saves? St
 * *The installer cannot talk to the chip*: unplug the cable, hold the **BOOT** button (key A) while plugging it in, run the installer
   again. Close any serial monitor first.
 * *"Put Tamagotchi ROMs on the SD card"*: the card has no recognised ROM yet. Run the installer's ROM step, or copy the `.bin` files to the
-  card with a PC (top folder or `/roms`).
+  card with a PC (top folder, `/roms`, or any folder in `/roms`: the board makes one per family on a new card, and each folder
+  is a folder in the game list).
 * *"No microSD card found"*: use a FAT32 card (not exFAT) and push it in until it clicks.
 * *The picture is upside down*: menu, *Screen direction*.
 * *The board was left running a game that misbehaves after switching ROMs*: send `W!` over the serial console to wipe the saved
