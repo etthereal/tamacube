@@ -1,4 +1,4 @@
-# Tama-emu32
+# Tamacube
 
 Tamagotchi emulators for the **Waveshare ESP32-S3-Touch-AMOLED-2.16** (480x480 AMOLED, 16 MB flash, 8 MB PSRAM, microSD slot).
 The handheld's 128x128 picture is shown 3x as large in the middle of the panel; the three keys on the board are the three
