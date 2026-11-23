@@ -187,7 +187,14 @@ static void stretchNext(int16_t *out) {
 }
 
 static void soundTask(void *) {
-  static int16_t stereo[BLOCK_SAMPLES * 2];
+  // In PSRAM beside the app's other sound buffers: internal RAM is full, and as a static this 1 KB block no longer linked (the I2S driver
+  // copies what it is given into its own buffers).
+  constexpr size_t STEREO_BYTES = BLOCK_SAMPLES * 2 * sizeof(int16_t);
+  int16_t *stereo = (int16_t *)heap_caps_malloc(STEREO_BYTES, MALLOC_CAP_SPIRAM);
+  if (!stereo) {
+    Serial.println("[sound] no memory for the output block: no sound");
+    vTaskDelete(NULL);
+  }
   for (;;) {
     if (asleep) {
       vTaskDelay(pdMS_TO_TICKS(ASLEEP_POLL_MS));
@@ -209,7 +216,7 @@ static void soundTask(void *) {
         if (captureUsed >= captureWanted)
           captureT1 = millis();
       }
-      i2s.write((uint8_t *)stereo, sizeof stereo);
+      i2s.write((uint8_t *)stereo, STEREO_BYTES);
     }
   }
 }

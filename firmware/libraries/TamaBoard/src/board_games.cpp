@@ -303,7 +303,8 @@ bool boardViewHolds(uint8_t view, uint8_t gameView) {
 // The game pictures the last boardScanCard walked past, as hashes of their paths: a list tells a game without a picture without
 // opening a file for it (an SD open for every row moved over made the game list lag, 19 November).
 constexpr int KNOWN_PREVIEWS_MAX = 64;
-static uint32_t knownPreviews[KNOWN_PREVIEWS_MAX];
+static uint32_t *knownPreviews = nullptr;  // (with strayPreviews: taken with the folder table in boardScanCard, in PSRAM where there is any. As statics
+                                           // the two cost 1 KB of internal RAM in every app, and the Smart app, which has none to spare, no longer linked)
 static int knownPreviewCount = 0;
 static bool knownPreviewsComplete = false;  // false: no scan yet, one stopped early, or too many pictures: a picture not noted may exist
 
@@ -316,17 +317,18 @@ static uint32_t pathHash(const char *path) {
 
 // Pictures still beside their games (where they were kept until 22 November), moved into BOARD_PREVIEW_FOLDER after the scan.
 constexpr int STRAY_PREVIEWS_MAX = 8;  // more than this: the rest move at the next scan
-static char strayPreviews[STRAY_PREVIEWS_MAX][96];
+constexpr size_t STRAY_PATH_BYTES = 96;
+static char (*strayPreviews)[STRAY_PATH_BYTES] = nullptr;
 static int strayPreviewCount = 0;
 static void moveStrayPreviews();
 
 static void notePreview(const char *path) {
   const size_t length = strlen(path);
-  if (length <= 4 || strcasecmp(path + length - 4, ".prv"))
+  if (length <= 4 || strcasecmp(path + length - 4, ".prv") || !knownPreviews || !strayPreviews)
     return;
   if (strncasecmp(path, BOARD_PREVIEW_FOLDER "/", strlen(BOARD_PREVIEW_FOLDER) + 1)) {
-    if (strayPreviewCount < STRAY_PREVIEWS_MAX && length < sizeof strayPreviews[0])
-      strlcpy(strayPreviews[strayPreviewCount++], path, sizeof strayPreviews[0]);
+    if (strayPreviewCount < STRAY_PREVIEWS_MAX && length < STRAY_PATH_BYTES)
+      strlcpy(strayPreviews[strayPreviewCount++], path, STRAY_PATH_BYTES);
     return;
   }
   if (knownPreviewCount < KNOWN_PREVIEWS_MAX)
@@ -380,6 +382,16 @@ void boardScanCard(bool (*onFile)(File &f, void *context), void *context, const 
     folders = (BoardFolder *)heap_caps_malloc(BOARD_FOLDERS_MAX * sizeof *folders, MALLOC_CAP_SPIRAM);
   if (!folders)  // a board without PSRAM
     folders = (BoardFolder *)malloc(BOARD_FOLDERS_MAX * sizeof *folders);
+  if (!knownPreviews) {
+    knownPreviews = (uint32_t *)heap_caps_malloc(KNOWN_PREVIEWS_MAX * sizeof *knownPreviews, MALLOC_CAP_SPIRAM);
+    if (!knownPreviews)
+      knownPreviews = (uint32_t *)malloc(KNOWN_PREVIEWS_MAX * sizeof *knownPreviews);
+  }
+  if (!strayPreviews) {
+    strayPreviews = (char (*)[STRAY_PATH_BYTES])heap_caps_malloc(STRAY_PREVIEWS_MAX * STRAY_PATH_BYTES, MALLOC_CAP_SPIRAM);
+    if (!strayPreviews)
+      strayPreviews = (char (*)[STRAY_PATH_BYTES])malloc(STRAY_PREVIEWS_MAX * STRAY_PATH_BYTES);
+  }
   folderCount = 0;
   knownPreviewCount = 0;
   knownPreviewsComplete = false;
@@ -395,7 +407,7 @@ void boardScanCard(bool (*onFile)(File &f, void *context), void *context, const 
   moveStrayPreviews();
   if (!scanFolder(BOARD_PREVIEW_FOLDER, 0, false, onFile, context, onlyEnding))
     return;
-  knownPreviewsComplete = knownPreviewCount < KNOWN_PREVIEWS_MAX;
+  knownPreviewsComplete = knownPreviews && knownPreviewCount < KNOWN_PREVIEWS_MAX;
 }
 
 bool boardPreviewMaybe(const BoardGame &g) {

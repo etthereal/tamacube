@@ -1,6 +1,6 @@
 {
   "version": "1.2.0",
-  "built": "2026-11-23 13:13",
+  "built": "2026-11-23 13:33",
   "offsets": {
     "bootloader": "0x0",
     "partitions": "0x8000",
@@ -29,8 +29,8 @@
       "md5": "addcd11aed6f7432c1718236129e79d8"
     },
     "smart.bin": {
-      "bytes": 946656,
-      "md5": "875274af74b1096c003d0fdbc41079c3"
+      "bytes": 951440,
+      "md5": "4b10c1322bb05e82e022fdd8e7d8fcec"
     },
     "pix.bin": {
       "bytes": 898096,
