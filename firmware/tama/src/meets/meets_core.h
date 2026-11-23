@@ -69,7 +69,8 @@ struct MeetsCore {
     uint32_t tmr_ctr;
     uint8_t  pending[16]; int pend_n;   /* interrupt sources waiting for the ISR's D0100028 reads */
     uint8_t  keys;                /* value read at C0000020 (bit5 A, bit6 B, bit7 C: high = pressed) */
-    int      tick_n;              /* ticks offered */
+    int      tick_n;              /* ticks offered (not reset when the toy wakes: the host's timings count in it) */
+    uint32_t key_reads;           /* reads of the key register (the host's key buffer: has the firmware looked at the keys yet?) */
     int      irq_n;               /* ticks that really entered the IRQ (every third also raises the display source) */
     int      disp_div;            /* the display (frame sync) source is raised every disp_div-th tick (0 = 3) */
     int      ch2_div, ch2_cnt;    /* ch2 (sound tick) expires every ch2_div ticks */

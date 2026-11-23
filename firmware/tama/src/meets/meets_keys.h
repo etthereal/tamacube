@@ -25,6 +25,13 @@
  * (meets_keys_first_frame says when). Only that first frame comes sooner: the countdown the firmware starts for the next frame is left
  * alone, and so is every one not started by a key press, and every one the firmware draws a picture before or right after starting
  * (opening the icon menu does: there the next press still has to wait for the redraws, see above).
+ *
+ * And a press that wakes the toy is not lost. Asleep, the toy is powered down; a key powers it up and the firmware starts from cold (a
+ * fresh boot that finds its sleep state in its saved data), and only after its boot (about 55,000 instructions) does it look at the keys,
+ * which then have to stay down about 50 ticks more for it to count a press. Seeing none, it takes the wake-up for one of its own and is
+ * off again within a second ("I have to double click to make it turn on for real", 2026-11-22). On the toy the boot takes 3 ticks and any
+ * real press outlasts it; here it takes 30 to 90, longer than a quick tap. So a press that wakes the toy stays down for the firmware
+ * (meets_keys_woke) until the firmware has read the keys in MEETS_KEY_WAKE_SCANS ticks (meets_keys_scanned, after each tick that read them).
  * Shared by the firmware (app/meets.cpp) and the PC test (budget.c).
  */
 #ifndef MEETS_KEYS_H
@@ -42,6 +49,10 @@
 #define MEETS_KEY_WATCH_TICKS   30     /* down this long: from here on the firmware may take the press (it does at about 39) */
 #define MEETS_KEY_FRAME_TICKS 300     /* ... and a frame countdown it starts within this long, with nothing drawn since, is run out */
 #define MEETS_KEY_FRAME_COUNT 500     /* the frame countdown: the firmware's slow timer set to this */
+#ifndef MEETS_KEY_WAKE_SCANS
+#define MEETS_KEY_WAKE_SCANS   80     /* a press that woke the toy stays down until the firmware has read the keys in this many ticks */
+#endif
+#define MEETS_KEY_WAKE_MAX   3000     /* ... or this long at most */
 #define MEETS_KEY_FRESH_TICKS 100     /* ... and no redraw is waited for this long after it is given: the firmware takes it at 40, and now and then
                                        * draws one more frame of the animation before it acts on it (the menu then came 0.25 s late) */
 
@@ -64,6 +75,9 @@ typedef struct MeetsKeys {
     uint32_t watch_from, watch_pics;/* since which tick; the host's picture count then */
     uint32_t count_before;          /* the slow timer's count after the tick before */
     uint32_t frames_early;          /* statistics: frame countdowns run out for a key press */
+    uint8_t  wake;                  /* the keys that woke the toy: down for the firmware until it has read them for long enough */
+    uint32_t wake_scans, wake_from; /* ticks in which it read them since; the tick it woke */
+    uint32_t wakes_by_key;          /* statistics */
 } MeetsKeys;
 
 /* Call once per tick, before the tick runs. `keys`: the real keys now. `redraw`: this tick pays for a redraw (the firmware's main loop
@@ -86,7 +100,7 @@ static inline uint8_t meets_keys_tick(MeetsKeys *k, uint8_t keys, int redraw, in
         if (k->down & bit) {
             if (tick - k->down_at[i] == MEETS_KEY_WATCH_TICKS) { k->watch = 1; k->watch_new = 1; k->armed = 0; k->watch_from = tick; }
             if (tick - k->down_at[i] == MEETS_KEY_TAKEN_TICKS) { k->busy = 1; k->busy_redraw = 0; k->busy_from = tick; k->quiet = 0; }
-            if (tick - k->down_at[i] >= MEETS_KEY_HOLD_TICKS && (!(keys & bit) || (k->waiting & bit))) {   /* let go (or the next press waits) */
+            if (tick - k->down_at[i] >= MEETS_KEY_HOLD_TICKS && !(k->wake & bit) && (!(keys & bit) || (k->waiting & bit))) {   /* let go (or the next press waits) */
                 k->down &= (uint8_t)~bit; k->up_at[i] = tick; k->was_up |= bit;
             }
         }
@@ -96,6 +110,7 @@ static inline uint8_t meets_keys_tick(MeetsKeys *k, uint8_t keys, int redraw, in
             else if (after_pause) { k->fresh = 1; k->fresh_from = tick; }
         }
     }
+    if (k->wake && tick - k->wake_from >= MEETS_KEY_WAKE_MAX) k->wake = 0;
     if (k->fresh) { if (tick - k->fresh_from <= MEETS_KEY_FRESH_TICKS) k->skip_wait = 1; else k->fresh = 0; }
     if (keys || k->down) k->last_key = tick;
     k->before = keys;
@@ -121,6 +136,19 @@ static inline int meets_keys_first_frame(MeetsKeys *k, uint32_t tick, uint32_t c
     }
     k->count_before = count;
     return expire;
+}
+
+/* Call after a tick that woke the toy from sleep (MeetsCore.wakes went up). The keys the firmware saw down then woke it: they stay down
+ * until it has looked at them for long enough (a cold start takes longer than a quick tap). */
+static inline void meets_keys_woke(MeetsKeys *k, uint32_t tick)
+{
+    k->wake = k->down; k->wake_scans = 0; k->wake_from = tick;
+    if (k->wake) k->wakes_by_key++;
+}
+/* Call after each tick in which the firmware read the key register (MeetsCore.key_reads went up). */
+static inline void meets_keys_scanned(MeetsKeys *k)
+{
+    if (k->wake && ++k->wake_scans >= MEETS_KEY_WAKE_SCANS) k->wake = 0;
 }
 
 #endif

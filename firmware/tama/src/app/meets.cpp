@@ -334,12 +334,14 @@ static void runDueTicks(uint64_t *nextTickUs) {
     core->keys = (uint8_t)(pressed << 5) | core->time_keys;  // (time_keys: the time-setting screen's virtual B presses, meets_time_prefill)
     uint64_t executed = 0;
     endedAtGate = false;
+    const uint32_t wakesBefore = core->wakes, keyReadsBefore = core->key_reads;
     if (budget < 200) {
       meets_tick_busy(core);
     } else {
       const uint32_t fits = t > *nextTickUs + BEHIND_US ? MIN_TICK_INSTRUCTIONS
                                                         : max(MIN_TICK_INSTRUCTIONS, (uint32_t)(TICK_WORK_US / usPerInstruction));
       const uint32_t allowed = min(budget, fits);
+      const bool wasAsleep = core->powered_off;
       executed = meets_run(core, allowed);
       if (executed >= allowed) {
         noteHotSpot(core->r[15]);
@@ -353,8 +355,17 @@ static void runDueTicks(uint64_t *nextTickUs) {
         meets_run(core, 1);
       }
       meets_tick(core);
-      usPerInstruction += ((float)(esp_timer_get_time() - r0) / max<uint64_t>(executed, 1) - usPerInstruction) * 0.05f;
+      // Asleep, a tick runs no instructions and its time over 1 drove the estimate up to 10 us or more: the toy then woke with 1000
+      // instructions a tick (the least), about half its share, for the first 70 or so ticks of its cold start. Only awake ticks count.
+      if (!wasAsleep)
+        usPerInstruction += ((float)(esp_timer_get_time() - r0) / max<uint64_t>(executed, 1) - usPerInstruction) * 0.05f;
     }
+    // A key that woke the toy stays down for it until its cold start has looked at the keys (meets/meets_keys.h): a quick tap ended
+    // before that, and the toy went straight back to sleep.
+    if (core->key_reads != keyReadsBefore)
+      meets_keys_scanned(&keyBuffer);
+    if (core->wakes != wakesBefore)
+      meets_keys_woke(&keyBuffer, (uint32_t)core->tick_n);
     // Leaving the icon menu with C, the firmware starts its frame countdown (500 ticks) and only draws the room when that has run out:
     // half a second of nothing on the toy itself. A countdown it starts for a key press and then just waits for is run out at once.
     if (meets_keys_first_frame(&keyBuffer, (uint32_t)core->tick_n, meets_slow_timer(core), picturesSent, endedAtGate))

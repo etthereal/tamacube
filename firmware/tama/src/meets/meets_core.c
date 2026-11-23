@@ -272,7 +272,7 @@ MEETS_IRAM static uint32_t mmio_read(MeetsCore *c, uint32_t a, int size)
     else if (a - 0xC0040000u < 0x100u) { v = rtc_read(c, w - 0xC0040000u); }
     else {
         switch (w) {
-        case 0xC0000020u: mm_set(c, w, c->keys); break;
+        case 0xC0000020u: mm_set(c, w, c->keys); c->key_reads++; break;
         case 0xD000003Cu: mm_set(c, w, (mm_w(c, 0xD000001Cu) & 0x8000) ? 2 : 1); break;
         case 0xD0000064u: mm_set(c, w, 0); break;
         case 0xC0150004u: mm_set(c, w, 0); break;
@@ -1128,7 +1128,8 @@ void meets_reset(MeetsCore *c)
     memset(c->r, 0, sizeof c->r); memset(c->spsr, 0, sizeof c->spsr); memset(c->r13b, 0, sizeof c->r13b); memset(c->r14b, 0, sizeof c->r14b);
     memset(c->r8_12_fiq, 0, sizeof c->r8_12_fiq); memset(c->r8_12_usr, 0, sizeof c->r8_12_usr);
     c->cpsr = 0x400001D3u; c->r[15] = 0x20000048u; c->instr = 0; c->stop = 0;
-    memset(c->tmr, 0, sizeof c->tmr); c->tmr_ctr = 0; c->pend_n = 0; c->keys = 0; c->tick_n = 0; c->irq_n = 0; c->spi_cs = 0; c->spi_cmd = -1; c->spi_wel = 0; c->spi_ext = 0; c->spi_pending = 0;
+    memset(c->tmr, 0, sizeof c->tmr); c->tmr_ctr = 0; c->pend_n = 0; c->keys = 0; c->irq_n = 0;   /* (tick_n runs on: the host's key and sound timings count in it across the toy's cold starts) */
+    c->spi_cs = 0; c->spi_cmd = -1; c->spi_wel = 0; c->spi_ext = 0; c->spi_pending = 0;
     c->tone_on = 0; c->idle_count = 0; c->fix_done = 0; c->inval = 1; c->win_len = 0;
     c->time_st = 0; c->time_step = 0; c->time_keys = 0; c->time_next = 0;
     c->rtc_ms = 0; c->rtc_pend = 0; c->rtc_irq = 0;                             /* rtc_sec runs on, as the real clock does across a reset */
