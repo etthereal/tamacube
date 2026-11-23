@@ -305,15 +305,17 @@ static void runCardList(uint16_t *canvas) {
     delay(1000);
 }
 
-void switchToTamagotchiApp() {
-  Serial.println("[smart] switching to the Tamagotchi app");
+void switchToTamagotchiApp(bool save) {
+  Serial.printf("[smart] switching to the Tamagotchi app%s\n", save ? "" : " (from a stop screen: nothing is saved)");
   const bool menuWasOpen = screenMenuOpen();
   screenSetMenuOpen(true);  // the renderer task stops drawing: two tasks must not use the display bus at once
   delay(80);
   gfx->fillScreen(RGB565_BLACK);  // black while it saves, as when the Tamagotchi app switches games
-  if (!resumeSave())  // coming back, the Smart goes on where it was
-    romCacheSaveAll();
-  clocksSave();
+  if (save) {
+    if (!resumeSave())  // coming back, the Smart goes on where it was
+      romCacheSaveAll();
+    clocksSave();
+  }
   prefs.putBool("pickgame", true);  // the Tamagotchi app opens its game list first (the same "tama" namespace)
   prefs.putBool("fromsmart", true);  // ... with the Smart marked as the game being played
   const esp_partition_t *app = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
@@ -321,7 +323,8 @@ void switchToTamagotchiApp() {
   if (!app || esp_partition_read(app, 0, &first, 1) != ESP_OK || first != IMAGE_MAGIC ||
       esp_ota_set_boot_partition(app) != ESP_OK) {
     Serial.println("[smart] the Tamagotchi app is not installed");
-    resumeDrop();  // the game goes on here: the state just saved would soon be out of date
+    if (save)
+      resumeDrop();  // the game goes on here: the state just saved would soon be out of date
     prefs.putBool("pickgame", false);
     prefs.putBool("fromsmart", false);
     gfx->setTextSize(3);

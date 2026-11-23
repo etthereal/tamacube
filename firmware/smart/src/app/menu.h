@@ -8,4 +8,4 @@ void menuRun();
 
 // Saves the game and boots the Tamagotchi app at its own game list (serial X; the menu shows the list itself). Returns only if that
 // app is not installed.
-void switchToTamagotchiApp();
+void switchToTamagotchiApp(bool save = true);  // save false: from a stop screen, where no game is running and the card may not answer

@@ -174,6 +174,36 @@ static void memMark(const char *step) {
   memBefore = now;
 }
 
+// A stop screen (no card, no /smart.bin, a card that stopped answering) used to have no way out: the keys were not read any more, and
+// after a power cycle the board starts this app again (found reading the code, 23 November). Holding C alone, as for the menu, now
+// opens the Tamagotchi app's game list, the one "Game selection" shows. Nothing is saved on the way (switchToTamagotchiApp(false)): no
+// game is running, its clocks may never have been loaded, and the card may be why it stopped.
+bool smartGameRunning() {
+  return romStatus == RomStatus::Ready && !romCacheFailed();
+}
+static void stoppedHint() {
+  gfx->setTextSize(2);
+  gfx->setCursor(20, 260);
+  gfx->print("Hold C: game list");
+}
+static void stoppedCheckLeave() {
+  static uint32_t heldSince = 0;
+  const RawKeys keys = inputKeys();
+  if (!keys.c || keys.a || keys.b) {
+    heldSince = 0;
+    return;
+  }
+  if (!heldSince) {
+    heldSince = millis() | 1;
+    return;
+  }
+  if (millis() - heldSince <= INPUT_MENU_HOLD_MS)
+    return;
+  heldSince = 0;
+  switchToTamagotchiApp(false);  // does not return unless that app is missing
+  stoppedHint();
+}
+
 void setup() {
   const uint32_t memAtStart = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   Serial.setRxBufferSize(4096);
@@ -216,6 +246,7 @@ void setup() {
     boardLoadingForget();  // the loading screen off for the message
     gfx->fillScreen(RGB565_BLACK);
     screenMessage(romStatus == RomStatus::NoCard ? "No microSD card" : "/smart.bin missing");
+    stoppedHint();
     return;
   }
   sm_set_flash_words(SMART_FLASH_WORDS);
@@ -357,6 +388,7 @@ void loop() {
   if (romStatus != RomStatus::Ready) {
     while (Serial.available())
       consoleHandleLine(false);
+    stoppedCheckLeave();
     delay(10);
     return;
   }
@@ -367,9 +399,11 @@ void loop() {
       screenSetMenuOpen(true);  // the renderer stops drawing over the message
       delay(60);
       screenMessage("SD card error: restart");
+      stoppedHint();
     }
     while (Serial.available())
       consoleHandleLine(false);
+    stoppedCheckLeave();
     delay(50);
     return;
   }

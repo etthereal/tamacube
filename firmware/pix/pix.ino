@@ -32,6 +32,7 @@
 #include <Preferences.h>
 #include <SD.h>
 #include <TamaBoard.h>
+#include <board_games.h>
 #include <driver/gpio.h>
 #include <esp_sleep.h>
 #include <sys/time.h>
@@ -170,6 +171,39 @@ static void stopWithMessage(const char *line1, const char *line2) {
   screenMessage(line1, 210);
   if (line2)
     screenMessage(line2, 240);
+  screenMessage("Hold C: game list", 290);  // (stoppedCheckLeave)
+}
+
+// A stop screen used to have no way out: the keys were not read any more, and after a power cycle the board starts this app again (found
+// reading the code, 23 November). Holding C alone, as for the menu, now opens the Tamagotchi app's game list, the one "Game selection"
+// shows. Nothing is saved on the way: no toy is running, and the card may be why it stopped.
+static void stoppedCheckLeave() {
+  static uint32_t heldSince = 0;
+  const RawKeys keys = inputKeys();
+  if (!keys.c || keys.a || keys.b) {
+    heldSince = 0;
+    return;
+  }
+  if (!heldSince) {
+    heldSince = millis() | 1;
+    return;
+  }
+  if (millis() - heldSince <= INPUT_MENU_HOLD_MS)
+    return;
+  heldSince = 0;
+  Serial.println("[pix] stopped, C held: to the Tamagotchi app's game list");
+  static BoardGame g;  // (zeroed; too big for this task's stack to be worth it)
+  g.app = BOARD_APP_TAMA;
+  strlcpy(g.path, prefs.getString("sdpath", "").c_str(), sizeof g.path);  // the game that app played last goes on if it is picked
+  if (!boardGamesStart(g, prefs)) {
+    screenMessage("The Tamagotchi app is not installed", 320);
+    return;
+  }
+  prefs.putBool("pickgame", true);  // its list first (tama.ino), with the Pix as the game it was opened from
+  prefs.putBool("frompix", true);
+  boardAudioOff();
+  delay(100);
+  ESP.restart();
 }
 
 // ---- start-up ---------------------------------------------------------------------------------------------------------------------
@@ -1382,6 +1416,8 @@ void loop() {
   profilerPoll();
   if (!running || stopped || cardHold) {
     static uint32_t saidMs = 0;
+    if (stopped)
+      stoppedCheckLeave();
     if (cardHold && millis() - lastSerialMs > CARD_HOLD_MS) {
       cardHold = false;
       Serial.println("[card] hold ended: nothing came over serial for 15 minutes");
