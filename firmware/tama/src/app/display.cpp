@@ -435,6 +435,44 @@ bool displayMonoScreenTick() {
   return monoDark;
 }
 
+// ---- the screen coming on, painted out of sight -------------------------------------------------------------------------------------
+// The frame's four strips and then the picture take about 160 ms to paint, and on a lit panel that was seen piece by piece: the shell's
+// strips around a black middle for eight camera frames, then the picture filling in from the top (the user's video of the P's leaving
+// idle, 23 November). So for that one painting the panel's brightness goes to nothing and comes back when the whole screen is there. The
+// screen coming on counts as a key for the dimming (power.cpp updateDimming, which leaves the brightness alone meanwhile), so it comes
+// back at the chosen brightness.
+// Two things showed before the rest in the first build of this (the user's second video, same day): the battery meter, which the main
+// loop drew as soon as the game lit its screen, one pass before this painting began, and the first rows of the shell's top strip, painted
+// before the panel had taken the new brightness (it takes it a frame or two after the command). So the meter waits until the picture is
+// there (displayPictureLit) and is painted here with the rest, and the painting waits BRIGHTNESS_TAKES_MS after the brightness command.
+constexpr uint32_t BRIGHTNESS_TAKES_MS = 34;  // two of the panel's 60 Hz frames
+static volatile bool paintHidden = false;
+bool displayPaintHidden() {
+  return paintHidden;
+}
+static void hidePainting(bool hide) {
+  if (hide == paintHidden)
+    return;
+  if (hide) {
+    paintHidden = true;
+    gfx->setBrightness(0);
+    delay(BRIGHTNESS_TAKES_MS);
+    return;
+  }
+  batteryMeterPaint();
+  gfx->setBrightness((uint8_t)(gameSettings.brightness * 51));
+  paintHidden = false;
+}
+
+// The game's screen is lit and its picture is on the panel (not: lit, and the painting still to come or under way).
+bool displayPictureLit() {
+  if (paintHidden)
+    return false;
+  if (game.isTamago || game.isE0c6)
+    return !monoPaintedDark;
+  return prevFlags == 0xFFFFFFFF || (prevFlags & 1);
+}
+
 void renderLcd(bool force) {
   if (webSession)  // the notice is up: the picture waits behind it
     return;
@@ -446,21 +484,22 @@ void renderLcd(bool force) {
       monoPaintedDark = true;
       return;
     }
+    const bool comingOn = monoPaintedDark;
     if (monoPaintedDark) {  // back on: the whole picture again
       monoPaintedDark = false;
       force = true;
     }
-  }
-  if (game.isTamago) {
-    renderTamago(force);
-    return;
-  }
-  if (game.isE0c6) {
-    renderE0c6(force);
+    hidePainting(comingOn);
+    if (game.isTamago)
+      renderTamago(force);
+    else
+      renderE0c6(force);
+    hidePainting(false);
     return;
   }
   Lcd *lcd = &E->lcd;
   const bool lit = panelOn();
+  hidePainting(lit && prevFlags != 0xFFFFFFFF && !(prevFlags & 1));  // lit now, dark at the last painting
   bezelUpdate(lit);
 
   const bool inverted = lcd->inverted, bgr = (lcd->madctl & 0x08) != 0;
@@ -492,6 +531,7 @@ void renderLcd(bool force) {
     }
     gfx->draw16bitRGBBitmap(LCD_X0, LCD_Y0 + g * BAND_DST, displayBand, LCD_PX, BAND_DST);
   }
+  hidePainting(false);
 }
 
 // ---- the picture on the other core ---------------------------------------------------------------------------------------------

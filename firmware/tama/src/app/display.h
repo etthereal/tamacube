@@ -21,6 +21,8 @@ bool displayAllocFrameCopy();  // the "previous frame" copy in PSRAM (allocated 
 // Is the handheld's own screen showing? (Stay-awake draws it even when the game turned its display off.)
 // In "Timer" screen mode a screen the game lights by itself (no key press, no sound) is kept dark, see below.
 bool panelOn();
+bool displayPictureLit();   // the game's screen is lit and its picture has been painted since it came on
+bool displayPaintHidden();  // the screen is coming on and being painted with the panel's brightness at nothing (display.cpp)
 
 // Call once per main-loop pass. The Plus Color game lights its screen on its own about once an hour, silently and for a few seconds; a
 // real handheld's owner never sees that in a pocket, and on battery it costs power. So when the game's screen goes on without a key press

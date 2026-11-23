@@ -248,6 +248,41 @@ static bool linkShouldHold() {
   return false;
 }
 
+// ---- Screen "always on": the game's own idle timer ---------------------------------------------------------------------------------
+// Clearing the device row's sleep flag every tick (below) keeps the 4U, 4U+, Plus Color and Hexagontchi awake, but not the iD, iD
+// Melody, iD L, 15th, Spacey and P's: there the flag is the sleep STATE, and by the tick it is cleared the game has already gone on to
+// switch its LCD off (PC run of the board's core, 23 November: LCD off 40 to 48 s after the last key with the setting on, and the panel,
+// kept lit by the setting, showed a still picture until a key). What sends them to sleep is the same few instructions in every one of
+// these firmwares, run once a second: a byte counts up, and above 30 the sleep state is set (cmp %r4,30 / jrule / ld.w %r5,2 / ld.b
+// [flag],%r5 ... add %r4,1 / ld.b [timer],%r4; the flag it writes is the device row's sleep_flag in all ten ROMs). Holding that byte at
+// 0, as a key press does, keeps the game awake: ten minutes on the PC for each, the room animating on. The addresses were read from
+// that code in each ROM and are listed by reset vector, so a build that is not listed keeps the old behaviour and nothing is written
+// to an address that was not checked. (The Japanese iD L and the iD v43 dump were not at hand.)
+struct IdleTimer {
+  uint32_t resetVector, address;
+};
+static const IdleTimer IDLE_TIMERS[] = {
+    {0x024FDFE6u, 0x00001455u},  // P's
+    {0x024CAA72u, 0x000840E1u},  // iD L E
+    {0x024BD18Au, 0x000840E1u},  // iD L 15th
+    {0x024C14F6u, 0x000840E1u},  // Spacey
+    {0x00C907FAu, 0x0008406Du},  // iD
+    {0x00C939EAu, 0x0008406Du},  // iD Melody
+};
+static uint32_t idleTimerAddress() {
+  static int forProfile = -2;
+  static uint32_t address = 0;
+  if (forProfile != game.profile) {
+    forProfile = game.profile;
+    address = 0;
+    for (const IdleTimer &t : IDLE_TIMERS) {
+      if (game.profile >= 0 && ROM_PROFILES[game.profile].resetVector == t.resetVector)
+        address = t.address;
+    }
+  }
+  return address;
+}
+
 // One peripheral tick: timers, RTC, keys, idle detection, polling-loop skipping.
 static void tickPeripherals(bool *hold) {
   const uint64_t t = esp_timer_get_time();
@@ -259,6 +294,8 @@ static void tickPeripherals(bool *hold) {
   // Screen "always on": the firmware never gets to its idle sleep (like the desktop emulator's --stay-awake).
   if (E->stay_awake && E->dev.has_sleep_flag)
     E->a0ram[E->dev.sleep_flag - E->dev.a0ram_base] = 0;
+  if (E->stay_awake && idleTimerAddress())
+    mem_write8(E, idleTimerAddress(), 0);
   if (!(game.isIdlFamily && idleDetector.mode))
     spinwaitSkip(lw.fast);
   if (linkShouldHold())

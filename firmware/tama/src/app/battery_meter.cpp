@@ -158,9 +158,15 @@ void batteryMeterInvalidate() {
   redrawWanted = true;
 }
 
+void batteryMeterPaint() {
+  if (battery.percent == -2 || !panelOn())  // never read yet (the tick draws it), or a picture taken of a dark screen
+    return;
+  drawMeter();
+}
+
 void batteryMeterTick() {
   static uint32_t lastReadMs = 0;
-  static bool wasPretending = false;
+  static bool wasPretending = false, readForWake = false;
   static uint32_t bezelSeen = 0;
   const uint32_t ms = millis();
 
@@ -169,6 +175,19 @@ void batteryMeterTick() {
       clearMeter();
       shown = false;
       Serial.println("[batt] meter hidden (screen off)");
+    }
+    redrawWanted = true;
+    readForWake = false;
+    return;
+  }
+  // Lit, but its picture is not on the panel yet: the meter would show alone on a black screen for a few frames (it did, in the user's
+  // video of 23 November). display.cpp paints it with the rest (batteryMeterPaint); what is done here is the reading, so that the
+  // number it paints is not the one from before the screen went off.
+  if (!displayPictureLit()) {
+    if (!readForWake) {
+      readForWake = true;
+      lastReadMs = ms;
+      battery = readBattery();
     }
     redrawWanted = true;
     return;
