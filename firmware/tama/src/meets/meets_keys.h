@@ -1,0 +1,126 @@
+/* Key presses for the Meets / On, given to the firmware when it can take them.
+ *
+ * The firmware takes a key about 40 ticks after it goes down (its beep), acts on it and redraws (the icon bar: 400 ms on the toy).
+ * A press made while that redraw is under way is thrown away, however long the key stays down. On the toy that window is short
+ * enough to pass for the toy's pace. Here the game's own code runs at a fraction of the toy's speed between redraws, a key is often
+ * followed by two or three of them with short pauses between (opening the icon menu from the room: 1.3 s in all), and presses made
+ * at an ordinary pace went missing ("sometimes an input gets eaten", 2026-11-19).
+ *
+ * So after a press has been taken, the next one is held back until the redraw it set off is over: the firmware has not redrawn and
+ * has been back at its main loop's gate for MEETS_KEY_QUIET_TICKS. It is then given as a new press. A press outside that time is
+ * passed on at once, as before (the firmware does take keys during the redraws of an animation). A press is given once, or not at
+ * all when the firmware stays busy for MEETS_KEY_BUSY_TICKS (a connection attempt): given then, it would act on another screen.
+ *
+ * A press also does not wait for a redraw to be paid for (the toy's CPU is slow: the picture is drawn at once here and the time the
+ * toy needed for it is waited out afterwards, with the main loop standing still). The picture is there already, so that wait is
+ * dropped (skip_wait: the host clears MeetsCore.debt) at the moment a key goes down, and for a press after a pause also while the
+ * firmware takes it: the room's animation redraws every half second, and the icon menu opened up to 0.3 s late when the press fell
+ * into one ("a delay when the menu opens ... only sometimes"). Without a key press nothing is skipped, and in a row of quick
+ * presses only the wait under way at each press, so games keep their pace.
+ *
+ * And a press is not answered with half a second of nothing. Leaving the icon menu with C, the firmware starts its slow countdown
+ * (MeetsCore slow timer: 500 ticks, the room animation's frame time) and draws the room only when that has run out: 0.54 s on the toy
+ * itself ("the C button feels delayed when exiting the menu", 2026-11-19). When the firmware starts that countdown right after taking a
+ * press and then goes back to waiting in its main loop without having drawn anything, the host runs the countdown out at once
+ * (meets_keys_first_frame says when). Only that first frame comes sooner: the countdown the firmware starts for the next frame is left
+ * alone, and so is every one not started by a key press, and every one the firmware draws a picture before or right after starting
+ * (opening the icon menu does: there the next press still has to wait for the redraws, see above).
+ * Shared by the firmware (app/meets.cpp) and the PC test (budget.c).
+ */
+#ifndef MEETS_KEYS_H
+#define MEETS_KEYS_H
+
+#include <stdint.h>
+
+#define MEETS_KEY_HOLD_TICKS   45     /* a tap is held at least this long: the firmware's press event needs about 40 ticks */
+#define MEETS_KEY_TAKEN_TICKS  40     /* down this long: the firmware has taken the press and its redraw is coming */
+#define MEETS_KEY_GAP_TICKS    50     /* the firmware needs the key up about this long before it takes the next press */
+#define MEETS_KEY_QUIET_TICKS  40     /* at the gate this many ticks without a redraw: the one the key set off is over */
+#define MEETS_KEY_START_TICKS  80     /* no redraw this long after a press was taken: it set none off */
+#define MEETS_KEY_BUSY_TICKS 2000     /* the longest a press is held back: after that it is dropped */
+#define MEETS_KEY_PAUSE_TICKS 300     /* no key for this long: the next press is one "after a pause" */
+#define MEETS_KEY_WATCH_TICKS   30     /* down this long: from here on the firmware may take the press (it does at about 39) */
+#define MEETS_KEY_FRAME_TICKS 300     /* ... and a frame countdown it starts within this long, with nothing drawn since, is run out */
+#define MEETS_KEY_FRAME_COUNT 500     /* the frame countdown: the firmware's slow timer set to this */
+#define MEETS_KEY_FRESH_TICKS 100     /* ... and no redraw is waited for this long after it is given: the firmware takes it at 40, and now and then
+                                       * draws one more frame of the animation before it acts on it (the menu then came 0.25 s late) */
+
+typedef struct MeetsKeys {
+    uint8_t  before;                /* the real keys at the last tick (bit 0 A, 1 B, 2 C) */
+    uint8_t  waiting;               /* presses not yet given to the firmware */
+    uint8_t  down;                  /* the keys the firmware sees pressed */
+    uint8_t  was_up;                /* the firmware has seen the key go up at least once */
+    uint8_t  busy, busy_redraw;     /* the firmware is dealing with a press it took; a redraw has been seen since */
+    uint8_t  skip_wait;             /* this tick: the host drops the redraw time that is owed */
+    uint8_t  fresh;                 /* a press after a pause is being taken */
+    uint32_t busy_from, quiet;      /* since when; ticks at the gate since the last redraw */
+    uint32_t last_key, fresh_from;  /* the last tick a key was down (real or given); the tick the press after a pause was given */
+    uint32_t since[3];              /* the tick a waiting press was made */
+    uint32_t down_at[3];            /* the tick the press was given */
+    uint32_t up_at[3];              /* the tick the firmware last saw the key go up */
+    uint32_t held_back, late;       /* statistics: presses held back; dropped because BUSY_TICKS ran out */
+    uint8_t  watch, watch_new;      /* a press is being taken and nothing has been drawn since; the picture count is still to be noted */
+    uint8_t  armed;                 /* ... and the firmware has started its frame countdown since */
+    uint32_t watch_from, watch_pics;/* since which tick; the host's picture count then */
+    uint32_t count_before;          /* the slow timer's count after the tick before */
+    uint32_t frames_early;          /* statistics: frame countdowns run out for a key press */
+} MeetsKeys;
+
+/* Call once per tick, before the tick runs. `keys`: the real keys now. `redraw`: this tick pays for a redraw (the firmware's main loop
+ * stands still). `at_gate`: the tick before ended with the main loop idle at its gate. Returns the keys the firmware is to see;
+ * afterwards k->skip_wait says whether the redraw time owed is to be dropped. */
+static inline uint8_t meets_keys_tick(MeetsKeys *k, uint8_t keys, int redraw, int at_gate, uint32_t tick)
+{
+    const int after_pause = tick - k->last_key >= MEETS_KEY_PAUSE_TICKS;
+    k->skip_wait = 0;
+    if (redraw) k->quiet = 0; else if (at_gate) k->quiet++;
+    if (k->busy) {
+        const uint32_t age = tick - k->busy_from;
+        if (redraw) k->busy_redraw = 1;
+        if (k->busy_redraw ? k->quiet >= MEETS_KEY_QUIET_TICKS : age >= MEETS_KEY_START_TICKS) k->busy = 0;
+        else if (age >= MEETS_KEY_BUSY_TICKS) { k->busy = 0; if (k->waiting) { k->waiting = 0; k->late++; } }
+    }
+    for (int i = 0; i < 3; i++) {
+        const uint8_t bit = (uint8_t)(1u << i);
+        if ((keys & bit) && !(k->before & bit)) { k->waiting |= bit; k->since[i] = tick; k->skip_wait = 1; }   /* pressed: to be given */
+        if (k->down & bit) {
+            if (tick - k->down_at[i] == MEETS_KEY_WATCH_TICKS) { k->watch = 1; k->watch_new = 1; k->armed = 0; k->watch_from = tick; }
+            if (tick - k->down_at[i] == MEETS_KEY_TAKEN_TICKS) { k->busy = 1; k->busy_redraw = 0; k->busy_from = tick; k->quiet = 0; }
+            if (tick - k->down_at[i] >= MEETS_KEY_HOLD_TICKS && (!(keys & bit) || (k->waiting & bit))) {   /* let go (or the next press waits) */
+                k->down &= (uint8_t)~bit; k->up_at[i] = tick; k->was_up |= bit;
+            }
+        }
+        if ((k->waiting & bit) && !(k->down & bit) && !k->busy && (!(k->was_up & bit) || tick - k->up_at[i] >= MEETS_KEY_GAP_TICKS)) {
+            k->waiting &= (uint8_t)~bit; k->down |= bit; k->down_at[i] = tick;
+            if (tick != k->since[i]) k->held_back++;
+            else if (after_pause) { k->fresh = 1; k->fresh_from = tick; }
+        }
+    }
+    if (k->fresh) { if (tick - k->fresh_from <= MEETS_KEY_FRESH_TICKS) k->skip_wait = 1; else k->fresh = 0; }
+    if (keys || k->down) k->last_key = tick;
+    k->before = keys;
+    return k->down;
+}
+
+/* Call once per tick, after the tick has run. `count`: the firmware's slow timer (meets_slow_timer). `pictures`: how many pictures the
+ * firmware has sent to the LCD so far. `at_gate`: the tick ended with the main loop idle at its gate. Returns 1 when the host is to run
+ * the countdown out (meets_slow_timer_expire): the firmware started it at MEETS_KEY_FRAME_COUNT for a press it took, has drawn nothing
+ * since the press, and is now idle, waiting for it. */
+static inline int meets_keys_first_frame(MeetsKeys *k, uint32_t tick, uint32_t count, uint32_t pictures, int at_gate)
+{
+    int expire = 0;
+    if (k->watch) {
+        if (k->watch_new) { k->watch_new = 0; k->watch_pics = pictures; }
+        if (pictures != k->watch_pics || tick - k->watch_from > MEETS_KEY_FRAME_TICKS) k->watch = 0;
+        else if (!k->armed) { if (count == MEETS_KEY_FRAME_COUNT && k->count_before != count) k->armed = 1; }
+        else if (!count) k->watch = 0;      /* stopped again */
+        if (k->watch && k->armed && at_gate) {
+            expire = 1; k->watch = 0; k->frames_early++;
+            k->busy = 0;                    /* the frame that comes now is the answer to the press, and the firmware is idle: the next press need not wait */
+        }
+    }
+    k->count_before = count;
+    return expire;
+}
+
+#endif

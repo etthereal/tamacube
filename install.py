@@ -12,8 +12,6 @@ Options:
     --no-firmware      do not flash, only copy ROMs
     --no-roms          do not copy ROMs
     --overwrite-roms   replace ROMs that are already on the card (the saved games inside them are lost!)
-    --flash-rom FILE   put one ROM of up to 4 MB in the chip's own flash, for a board without a card (replaces the one there and its saved game!)
-    --flash-smart FILE pack the Smart ROM into the chip's own flash, for a board without a card (replaces its saved game!); use with --smart
     --console          open the serial console when done
 
 What it needs: Python 3.8+, `pip install pyserial esptool` (it offers to do that for you), a USB cable, and a microSD card (FAT32)
@@ -61,17 +59,16 @@ KNOWN_ROMS = {
 }
 SMART_ROM = ("smart.bin", "Tamagotchi Smart")
 
-DEFAULT_OFFSETS = {"bootloader": 0x0, "partitions": 0x8000, "tama": 0x10000, "smart": 0x310000, "pix": 0x210000}
-# The app slots (partition table since 2026-11-11: app0 shrank from 0x2F0000 to 0x200000 and its end became app2, the Pix's).
-APP_SLOTS = {"tama": ("app0", 0x10000, 0x200000), "smart": ("app1", 0x310000, 0x100000), "pix": ("app2", 0x210000, 0xF0000)}
+DEFAULT_OFFSETS = {"bootloader": 0x0, "partitions": 0x8000, "tama": 0x10000, "meets": 0x610000, "smart": 0x310000, "pix": 0xB10000}
+# The app slots (partition table since 2026-11-21: the areas that held ROMs in the flash, "rom" and "smartrom", are gone; app0 is 0x2F0000
+# again, app1 grew where it is, and app2, the Pix's, is the end of what was "smartrom").
+APP_SLOTS = {"tama": ("app0", 0x10000, 0x2F0000), "meets": ("app3", 0x610000, 0x300000), "smart": ("app1", 0x310000, 0x300000),
+             "pix": ("app2", 0xB10000, 0x2F0000)}
 OTADATA = (0x300000, 0x2000)  # erased so the board boots the Tamagotchi app first
-ROM_PARTITION = (0x410000, 0x400000)  # the "rom" partition: a ROM that needs no card
-SMART_PARTITION = (0x810000, 0x5F0000)  # the "smartrom" partition: the packed Smart ROM and its saves
 STATE_PARTITION = (0xE00000, 0x200000)  # the "state" partition: snapshots of the running games
-SMART_MIN_SAVE_ROOM = 0x100000  # keep this much of the partition free for the Smart's saves
-# The partitions that hold the owner's saves and ROM copies, which a firmware update must never move: label -> (offset, size).
-FIXED_PARTITIONS = {"nvs": (0x9000, 0x5000), "otadata": OTADATA, "app1": APP_SLOTS["smart"][1:], "rom": ROM_PARTITION,
-                    "smartrom": SMART_PARTITION, "state": STATE_PARTITION}
+# The partitions that hold the owner's settings and saves, which a firmware update must never move: label -> (offset, size).
+# (app1 is not one of them any more: it grew on 2026-11-21. It still starts where it did.)
+FIXED_PARTITIONS = {"nvs": (0x9000, 0x5000), "otadata": OTADATA, "state": STATE_PARTITION}
 
 
 def ask(question, default=True, assume_yes=False):
@@ -155,6 +152,10 @@ def flash_firmware(port, with_smart, with_pix, manifest):
     offsets = dict(DEFAULT_OFFSETS)
     offsets.update({k: int(v, 0) if isinstance(v, str) else v for k, v in manifest.get("offsets", {}).items()})
     parts = [("bootloader", "bootloader.bin"), ("partitions", "partitions.bin"), ("tama", "tama.bin")]
+    if os.path.exists(os.path.join(pre, "meets.bin")):  # the Meets / On games have a program of their own since 2026-11-21
+        parts.append(("meets", "meets.bin"))
+    else:
+        print("prebuilt/meets.bin is not here: the Meets and On games will not start (build it: python tools/build.py meets).")
     if with_smart and not os.path.exists(os.path.join(pre, "smart.bin")):
         print("prebuilt/smart.bin is not here (the Smart app needs code generated from your own Smart dump): installing without it.")
         with_smart = False
@@ -184,48 +185,6 @@ def flash_firmware(port, with_smart, with_pix, manifest):
     esptool(["--chip", "esp32s3", "erase-region", hex(OTADATA[0]), hex(OTADATA[1])], port, check=False)
     esptool(["--chip", "esp32s3", "--after", "hard-reset", "chip-id"], port, check=False, capture=True)
     print("Firmware installed.")
-
-
-def flash_rom(port, path):
-    size = os.path.getsize(path)
-    if size > ROM_PARTITION[1]:
-        sys.exit("%s is %.1f MB: the flash has room for %.1f MB." % (path, size / 1048576, ROM_PARTITION[1] / 1048576))
-    print("\nPutting %s in the chip's flash (about a minute) ..." % os.path.basename(path))
-    # erased first: the board takes everything in the partition for the ROM, and erased granules for unused ones
-    if esptool(["--chip", "esp32s3", "erase-region", hex(ROM_PARTITION[0]), hex(ROM_PARTITION[1])], port, check=False) != 0:
-        sys.exit("Erasing failed. See the messages above.")
-    args = ["--chip", "esp32s3", "--baud", "921600", "write-flash", "--flash-mode", "keep", "--flash-freq", "keep", "--flash-size", "keep",
-            hex(ROM_PARTITION[0]), path]
-    if esptool(args, port, check=False) != 0:
-        sys.exit("Writing the ROM failed. See the messages above.")
-    print("ROM installed.")
-
-
-def flash_smart_rom(port, path):
-    import smartpack
-    with open(path, "rb") as f:
-        rom = f.read()
-    print("\nPacking %s ..." % os.path.basename(path))
-    pack = smartpack.build_pack(rom)
-    for i in range(smartpack.PAGE_COUNT):
-        if smartpack.unpack_page(pack, i) != rom[i * smartpack.PAGE:(i + 1) * smartpack.PAGE].ljust(smartpack.PAGE, b"\xff"):
-            sys.exit("Packing failed: page %d does not unpack to the original." % i)
-    print("  %.2f MB packed, %.2f MB left for saved games" % (len(pack) / 1048576, (SMART_PARTITION[1] - len(pack)) / 1048576))
-    if len(pack) + SMART_MIN_SAVE_ROOM > SMART_PARTITION[1]:
-        sys.exit("That does not leave enough room in the flash for the saved games.")
-    out = os.path.join(HERE, "build", "smart.pack")
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    with open(out, "wb") as f:
-        f.write(pack)
-    print("Putting it in the chip's flash (about a minute) ...")
-    # erased first: the save area behind the pack must be blank
-    if esptool(["--chip", "esp32s3", "erase-region", hex(SMART_PARTITION[0]), hex(SMART_PARTITION[1])], port, check=False) != 0:
-        sys.exit("Erasing failed. See the messages above.")
-    args = ["--chip", "esp32s3", "--baud", "921600", "write-flash", "--flash-mode", "keep", "--flash-freq", "keep", "--flash-size", "keep",
-            hex(SMART_PARTITION[0]), out]
-    if esptool(args, port, check=False) != 0:
-        sys.exit("Writing the Smart ROM failed. See the messages above.")
-    print("Smart ROM installed.")
 
 
 def find_roms(with_smart):
@@ -309,9 +268,11 @@ def main():
         flash_firmware(port, with_smart, with_pix, manifest)
 
     if args.flash_rom:
-        flash_rom(port, args.flash_rom)
+        sys.exit("--flash-rom is gone (2026-11-21): the flash no longer has room set aside for a ROM. "
+                 "Put it on the card instead: python tools/sdput.py <file>")
     if args.flash_smart:
-        flash_smart_rom(port, args.flash_smart)
+        sys.exit("--flash-smart is gone (2026-11-21): the flash no longer has room set aside for the Smart's ROM. "
+                 "Put it on the card as /smart.bin instead: python tools/sdput.py roms/smart.bin")
 
     if not args.no_roms:
         copy_roms(port, with_smart, args.yes, args.overwrite_roms)

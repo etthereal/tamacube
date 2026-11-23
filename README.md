@@ -39,13 +39,10 @@ python install.py --pix                      also install the Tamagotchi Pix app
                                              python tools/sdput.py roms/pix_party.bin; the installer does not copy it)
 python install.py --no-firmware              only copy ROMs
 python install.py --overwrite-roms           replace ROMs already on the card (their saved games are lost!)
-python install.py --no-roms --flash-rom roms/plus_color.bin    no card: one ROM of up to 4 MB in the chip's own flash
-python install.py --no-roms --smart --flash-smart roms/smart.bin    no card: the Smart app, with its ROM compressed into the flash
 ```
 
-A ROM in flash shows up as "Built-in" in *Game selection*, next to whatever is on the card. Its saved game lives in the flash, and
-`--flash-rom` replaces it. The Smart uses `/smart.bin` when the card has one, else the copy in flash; `--flash-smart` replaces that copy's saved game.
-Putting a fresh `/smart.bin` on the card later moves the game saved in flash into it at the next start, once.
+Every ROM lives on the microSD card, the Smart's too (`/smart.bin`): since 21 November 2026 the chip's own flash holds no ROM, and a
+board needs a card to play anything.
 
 The installer keeps everything you have on the board: saved games, per-game settings and the touch calibration are not touched.
 

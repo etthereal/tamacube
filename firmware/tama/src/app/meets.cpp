@@ -1,8 +1,13 @@
+#include "../flavor.h"
+#if TAMA_HAS_MEETS   /* the whole file: see flavor.h */
 #include "meets.h"
 
 #include <esp_heap_caps.h>
+#include <xtensa_perfmon_access.h>
+#include <xtensa/xt_perf_consts.h>
 
 #include "../meets/meets_core.h"
+#include "../meets/meets_keys.h"
 #include "audio.h"
 #include "battery_meter.h"
 #include "boardtime.h"
@@ -10,6 +15,7 @@
 #include "core_exports.h"
 #include "display.h"
 #include "game.h"
+#include "meets_ble.h"
 #include "menus.h"
 #include "power.h"
 #include "romcard.h"
@@ -20,7 +26,6 @@
 constexpr double SOUND_STRETCH = 1.094;
 constexpr uint32_t INSTRUCTIONS_PER_MS = 22000;  // what the real CPU runs per ms (from the real unit's redraw times)
 constexpr uint32_t TICK_COUNTER_ADDRESS = 0xF8013200u;
-constexpr int KEY_HOLD_TICKS = 45;  // a tap is held at least this many ticks: the firmware's press event needs about 40
 constexpr uint32_t TICK_US = 1000;
 constexpr uint64_t RESYNC_LAG_US = 300000;  // far behind (a menu, a long SD write): drop the lag instead of racing it
 constexpr uint64_t SLICE_US = 8000;
@@ -58,10 +63,13 @@ static bool frameIsBlank(const uint16_t *frame) {
   return true;
 }
 
+static uint32_t picturesSent = 0;  // pictures the firmware has sent to its LCD (the key buffer asks whether one came since a press)
+
 static void onFlush(MeetsCore *c, void *) {
   const uint32_t pointer = meets_picture_addr(c);  // where the LCD transfer reads its 128 x 128 RGB565 picture from
   if (!pointer)
     return;
+  picturesSent++;
   const uint16_t *frame = (const uint16_t *)(c->sram + (pointer - 0xF8000000u));
   if (holdPicture) {
     if (millis() - holdSinceMs < HOLD_PICTURE_MS && frameIsBlank(frame))
@@ -71,6 +79,17 @@ static void onFlush(MeetsCore *c, void *) {
   }
   for (int y = 0; y < 128; y++)
     memcpy(&E->lcd.gram[y][0], frame + y * 128, 256);
+}
+
+// The connection chime (Download, App, Visit) is C-E-G two octaves below the menu sound's C-E-G: 262 / 330 / 392 Hz, the game's lowest notes.
+// The piezo-like filter turns a square wave that low into a buzz of clicks that sounds deep and distorted on the board's speaker, so those three
+// notes play two octaves up, like the menu sound (user's choice, 22 November). The other low sounds (the 185 Hz cancel beep, 294 Hz) stay as they are.
+static double chimeNote(double hz) {
+  static const double low[] = {261.8, 329.8, 392.0};
+  for (double n : low)
+    if (fabs(hz - n) < 1.5)
+      return hz * 4;
+  return hz;
 }
 
 static void pushToneEvent(double t, float hz, uint8_t on) {
@@ -110,7 +129,7 @@ static void onTone(MeetsCore *c, void *, int on, double hz, uint32_t ticks) {
   }
   if (t < lastOutput)
     t = lastOutput;
-  pushToneEvent(t, (float)hz, on ? 1 : 0);
+  pushToneEvent(t, (float)chimeNote(hz), on ? 1 : 0);
   lastTick = tick;
   lastOutput = t;
 }
@@ -179,6 +198,9 @@ static void timePrefill(uint64_t nowUs) {
 }
 static bool boardTimePending = true;  // applied in the first loop pass: the game's settings (follow switch) are loaded after meetsStart()
 
+// When each 4 KB page of the game's flash was last written to the card (persistStep). MEETS_NGRAN * 16 of them, in PSRAM (meetsStart): 8 KB of internal memory the Bluetooth radio needs
+static uint32_t *pageSavedMs = nullptr;
+
 void meetsStart() {
   // The CPU state is touched on every instruction: keep it out of PSRAM.
   core = (MeetsCore *)heap_caps_calloc(1, sizeof(MeetsCore), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -197,11 +219,16 @@ void meetsStart() {
   core->idle_passes = 1;
   core->on_flush = onFlush;
   core->on_tone = onTone;
+  pageSavedMs = (uint32_t *)heap_caps_calloc(MEETS_NGRAN * 16, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+  if (!pageSavedMs)
+    fatalScreen("no memory for Meets");
+  meetsBleAttach(core);
   const uint32_t scanStartMs = millis();
   meets_reset(core);  // finds the hooks in this build's code (meets_fw.c): no list of known builds
   const MeetsFw *f = core->fw;
-  Serial.printf("[meets] code search %lu ms: idle gates %d/3, time screen %s\n", (unsigned long)(millis() - scanStartMs),
-                !!f->gate_main + !!f->gate_wait + !!f->gate_tick, f->time_sig[0] ? "found" : "NOT found");
+  Serial.printf("[meets] code search %lu ms: idle gates %d/3, time screen %s, DOWNLOAD countdown %s\n", (unsigned long)(millis() - scanStartMs),
+                !!f->gate_main + !!f->gate_wait + !!f->gate_tick, f->time_sig[0] ? "found" : "NOT found",
+                f->countdown ? "found" : "not in this build");
 
   Lcd *lcd = &E->lcd;
   lcd->sleep_out = true;
@@ -218,7 +245,6 @@ void meetsStart() {
 // same bytes as before. Pages whose bytes did not change are not written at all, and the background save writes the same page at most
 // every PAGE_REWRITE_MS: a flash sector erased every minute would wear out within months. Saves the owner asks for write everything.
 constexpr uint32_t PAGE_REWRITE_MS = 15 * 60 * 1000;
-static uint32_t pageSavedMs[MEETS_NGRAN * 16];
 
 static bool persistStep(bool background) {
   if (!romIsOpen())
@@ -277,41 +303,37 @@ static void noteHotSpot(uint32_t pc) {
 // The toy's CPU runs 22 million instructions a second and this interpreter about 2.4: a tick that took all it wanted took about 10 ms, and the
 // game's clock and its sound (which the tick's interrupt drives) slowed to a tenth, with silent gaps. Ticks now keep real time and the main loop
 // gets what is left: a busy game draws fewer frames, but its clock and sound stay right.
-constexpr uint32_t TICK_WORK_US = 600;           // of each millisecond: the screen and the rest of the loop need the others
+constexpr uint32_t TICK_WORK_US = 900;           // of each millisecond (600 while the picture was pushed on this core: the push now runs on the other)
 constexpr uint32_t MIN_TICK_INSTRUCTIONS = 1000;  // the interrupt handler takes about 460: it must always finish, or the next tick is lost
 constexpr uint64_t BEHIND_US = 2000;             // this late: only the interrupt handler until it has caught up
 constexpr uint32_t ARM_MODE_IRQ = 0x12;
 constexpr int IRQ_FINISH_STEPS = 3000;
 
+static MeetsKeys keyBuffer;
+
 // Runs the ticks that are due, one millisecond of the toy each.
 static void runDueTicks(uint64_t *nextTickUs) {
   static float usPerInstruction = 0.6f;
-  static uint32_t keyHeldUntil[3] = {0, 0, 0};
-  static uint8_t keysBefore = 0;
+  static bool endedAtGate = false;  // the tick before left the main loop idle at its gate
   const uint64_t sliceEnd = esp_timer_get_time() + SLICE_US;
   uint64_t t;
   while ((t = esp_timer_get_time()) >= *nextTickUs && t < sliceEnd) {
-    // A press lasts at least KEY_HOLD_TICKS from when it started; a longer one ends when the key is let go. (It used to run on for
-    // KEY_HOLD_TICKS after the release: fast tapping left the key up for ~20 ms between taps, under the ~50 ms the firmware needs to see
-    // a release, so Surfing counted almost none of them.)
-    const uint8_t keys = buttonsForGame();
-    for (int i = 0; i < 3; i++) {
-      if ((keys & (1 << i)) && !(keysBefore & (1 << i)))
-        keyHeldUntil[i] = (uint32_t)core->tick_n + KEY_HOLD_TICKS;
-    }
-    keysBefore = keys;
-    uint8_t pins = 0;
-    for (int i = 0; i < 3; i++) {
-      if ((keys & (1 << i)) || (uint32_t)core->tick_n < keyHeldUntil[i])
-        pins |= (uint8_t)(0x20 << i);
-    }
-    pins |= core->time_keys;  // the time-setting screen's virtual B presses (meets_time_prefill)
-    core->keys = pins;
-
     const uint64_t r0 = esp_timer_get_time();
     // The toy's CPU is slow: what the native renderer drew instantly is paid for in ticks first.
-    const uint32_t budget = meets_budget(core);
+    uint32_t budget = meets_budget(core);
+    // The keys go through a small buffer (meets/meets_keys.h): a press lasts at least 45 ticks from when it started (a longer one ends
+    // when the key is let go), and one made while the firmware is still redrawing for the press before is given when that is over,
+    // instead of being thrown away by the firmware.
+    const uint8_t pressed = meets_keys_tick(&keyBuffer, buttonsForGame(), budget < 200, endedAtGate, (uint32_t)core->tick_n);
+    // A key press does not wait for a redraw to be paid for: the picture is on the screen already, and the icon menu opened up to
+    // 0.3 s late when the press fell into the room animation's redraw.
+    if (keyBuffer.skip_wait && core->debt) {
+      core->debt = 0;
+      budget = meets_budget(core);
+    }
+    core->keys = (uint8_t)(pressed << 5) | core->time_keys;  // (time_keys: the time-setting screen's virtual B presses, meets_time_prefill)
     uint64_t executed = 0;
+    endedAtGate = false;
     if (budget < 200) {
       meets_tick_busy(core);
     } else {
@@ -322,6 +344,8 @@ static void runDueTicks(uint64_t *nextTickUs) {
       if (executed >= allowed) {
         noteHotSpot(core->r[15]);
         stats.fullTicks++;
+      } else {
+        endedAtGate = core->at_gate;
       }
       // The instructions ran out inside the interrupt handler: it finishes first, or the next tick would find interrupts masked and be lost.
       for (int k = 0; k < IRQ_FINISH_STEPS && (core->cpsr & 0x1F) == ARM_MODE_IRQ; k++) {
@@ -331,6 +355,10 @@ static void runDueTicks(uint64_t *nextTickUs) {
       meets_tick(core);
       usPerInstruction += ((float)(esp_timer_get_time() - r0) / max<uint64_t>(executed, 1) - usPerInstruction) * 0.05f;
     }
+    // Leaving the icon menu with C, the firmware starts its frame countdown (500 ticks) and only draws the room when that has run out:
+    // half a second of nothing on the toy itself. A countdown it starts for a key press and then just waits for is run out at once.
+    if (meets_keys_first_frame(&keyBuffer, (uint32_t)core->tick_n, meets_slow_timer(core), picturesSent, endedAtGate))
+      meets_slow_timer_expire(core);
     stats.runUs += esp_timer_get_time() - r0;
     stats.runs++;
     stats.instructions += executed;
@@ -373,6 +401,14 @@ static void printStats(uint32_t ms) {
   Serial.printf(" flash %d calls %u %u bytes %u ok %u bad %u", core->flash_mode, (unsigned)core->flash_calls[0], (unsigned)core->flash_calls[1], (unsigned)core->flash_bytes, (unsigned)core->flash_ok, (unsigned)core->flash_bad);
   memset(core->flash_calls, 0, sizeof core->flash_calls);
   core->flash_bytes = 0;
+  static uint32_t heldBackSeen = 0;
+  if (keyBuffer.held_back != heldBackSeen)
+    Serial.printf(", keys held back %u (late %u)", (unsigned)(keyBuffer.held_back - heldBackSeen), (unsigned)keyBuffer.late);
+  heldBackSeen = keyBuffer.held_back;
+  static uint32_t framesEarlySeen = 0;
+  if (keyBuffer.frames_early != framesEarlySeen)
+    Serial.printf(", first frames early %u", (unsigned)(keyBuffer.frames_early - framesEarlySeen));
+  framesEarlySeen = keyBuffer.frames_early;
   if (core->native == 2) {
     Serial.printf(" verify ok %u bad %u", (unsigned)core->verify_ok, (unsigned)core->verify_bad);
     if (core->verify_bad)
@@ -410,6 +446,7 @@ void meetsLoop() {
     nextTickUs = now;
   const uint64_t emulationStart = now;
   runDueTicks(&nextTickUs);
+  meetsBleTick(millis());  // the game's Bluetooth module (meets_ble.h): what it and the radio have for each other
   static bool scanReported = false;
   if (!scanReported && core->fw->sram_scanned) {  // the second search (SRAM) runs once the firmware has copied its routines there
     scanReported = true;
@@ -454,7 +491,21 @@ void meetsLoop() {
       }
     }
     displayUpdateWakePolicy();
-    renderLcd(false);
+    // The picture goes to the panel on the other core (display.cpp) and the toy's ticks carry on meanwhile: a whole picture takes about
+    // 23 ms, in which the ticks used to wait and then make up with the least they may run. Nothing else may draw until it is out, so the
+    // rest of this pass waits here.
+    displayPushStart(false);
+    while (displayPushBusy()) {
+      const uint64_t t0 = esp_timer_get_time();
+      runDueTicks(&nextTickUs);
+      E->emu_secs = wallSeconds();
+      const uint64_t t1 = esp_timer_get_time();
+      stats.wallUs += t1 - t0;
+      if (nextTickUs > t1 + 1500)
+        delay(1);
+      else if (nextTickUs > t1)
+        delayMicroseconds((uint32_t)(nextTickUs - t1));
+    }
   }
   const uint32_t ms = millis();
   saveWhenQuiet(ms);
@@ -462,44 +513,176 @@ void meetsLoop() {
   // Ahead of the clock: rest. The ticks are 1 ms apart, so an awake toy is rarely 2 ms ahead; a sleeping one (cheap ticks, nothing to draw)
   // rests on every pass, at 80 MHz and on battery in light sleep, and the ticks it missed are run on waking. Called on every pass all the
   // same: the clock must go back to 240 MHz the moment the toy wakes.
-  powerIdleStep(core->powered_off, core->powered_off || nextTickUs > esp_timer_get_time() + 2000);
+  powerIdleStep(core->powered_off && !meetsBleBusy(), core->powered_off || nextTickUs > esp_timer_get_time() + 2000);  // (no sleep with the radio on)
 }
 
 // ---- serial commands that only make sense for the Meets ----------------------------------------------------------------
 
-// Speed test: tight loops running from SRAM (Thumb, then ARM).
-static void speedTest() {
-  MeetsCore *copy = (MeetsCore *)heap_caps_malloc(sizeof(MeetsCore), MALLOC_CAP_SPIRAM);  // only during the test
-  if (!copy)
-    return;
-  MeetsCore &saved = *copy;
-  memcpy(&saved, core, sizeof saved);
-  const uint32_t savedWords[2] = {meets_rd32(core, 0xF8000100u), meets_rd32(core, 0xF8000104u)};
-  for (int arm = 0; arm < 2; arm++) {
+// The same small loop twice, once in internal RAM (IRAM, where the interpreter is) and once in flash: is code in IRAM slower? (2026-11-22)
+static IRAM_ATTR __attribute__((noinline)) uint32_t loopInIram(const volatile uint32_t *p, int n) {
+  uint32_t s = 0;
+  for (int i = 0; i < n; i++)
+    s += *p ^ (uint32_t)i;
+  return s;
+}
+static __attribute__((noinline)) uint32_t loopInFlash(const volatile uint32_t *p, int n) {
+  uint32_t s = 0;
+  for (int i = 0; i < n; i++)
+    s += *p ^ (uint32_t)i;
+  return s;
+}
+
+// The chip's own performance counters (2026-11-22): what one emulated instruction costs in machine instructions, and where the cycles
+// that are not instructions go. Runs the test loop at `at` (set up by speedTest) once per pair of counters.
+struct PerfPair {
+  const char *what;
+  uint16_t sel0, mask0, sel1, mask1;
+};
+static void perfLoops(uint32_t at, int arm) {
+  static const PerfPair pairs[] = {
+      {"machine instructions / cycles", XTPERF_CNT_INSN, XTPERF_MASK_INSN_ALL, XTPERF_CNT_CYCLES, XTPERF_MASK_CYCLES},
+      {"data stalls / instruction stalls", XTPERF_CNT_D_STALL, XTPERF_MASK_D_STALL_ALL, XTPERF_CNT_I_STALL, XTPERF_MASK_I_STALL_ALL},
+      {"bubbles / exceptions", XTPERF_CNT_BUBBLES, XTPERF_MASK_BUBBLES_ALL, XTPERF_CNT_EXR, XTPERF_MASK_EXR_ALL},
+      {"register-dependency holds / jump bubbles", XTPERF_CNT_BUBBLES, XTPERF_MASK_BUBBLES_R_HOLD_REG_DEP, XTPERF_CNT_BUBBLES, XTPERF_MASK_BUBBLES_CTI},
+      {"taken branches / jumps (j, jx)", XTPERF_CNT_INSN, XTPERF_MASK_INSN_BRANCH_TAKEN, XTPERF_CNT_INSN, XTPERF_MASK_INSN_J | XTPERF_MASK_INSN_JX},
+      {"loads (unit 1) / stores (unit 1)", XTPERF_CNT_D_LOAD_U1, 0x0001, XTPERF_CNT_D_STORE_U1, 0x0001},
+      {"bank-conflict stalls / RAM busy stalls", XTPERF_CNT_D_STALL, XTPERF_MASK_D_STALL_BANK_CONFLICT, XTPERF_CNT_D_STALL, XTPERF_MASK_D_STALL_BUSY},
+      {"window exceptions / calls", XTPERF_CNT_EXR, XTPERF_MASK_EXR_WINDOW, XTPERF_CNT_INSN, XTPERF_MASK_INSN_CALL | XTPERF_MASK_INSN_CALLX},
+  };
+  const int N = 100000;
+  for (const PerfPair &p : pairs) {
     if (arm) {
-      meets_wr32(core, 0xF8000100u, 0xE2800001u);
-      meets_wr32(core, 0xF8000104u, 0xEAFFFFFDu);
+      meets_wr32(core, at, 0xE2800001u);
+      meets_wr32(core, at + 4, 0xEAFFFFFDu);
       core->cpsr = 0x400000D3u;
     } else {
-      meets_wr32(core, 0xF8000100u, 0xE7FD3001u);
+      meets_wr32(core, at, 0xE7FD3001u);
       core->cpsr = 0x400000F3u;
     }
-    core->r[15] = 0xF8000100u;
+    core->r[15] = at;
+    const esp_err_t e0 = xtensa_perfmon_init(0, p.sel0, p.mask0, 0, -1), e1 = xtensa_perfmon_init(1, p.sel1, p.mask1, 0, -1);
+    xtensa_perfmon_reset(0);
+    xtensa_perfmon_reset(1);
+    xtensa_perfmon_start();
+    meets_run(core, N);
+    xtensa_perfmon_stop();
+    Serial.printf("[perf] %s %s: %.1f / %.1f per emulated instruction%s\n", arm ? "ARM" : "Thumb", p.what, xtensa_perfmon_value(0) / (double)N,
+                  xtensa_perfmon_value(1) / (double)N, e0 || e1 ? " (counter set-up failed)" : "");
+  }
+}
+
+// Speed test: tight loops running from SRAM (Thumb, then ARM).
+static void speedTest() {
+  const uint8_t wasOff = core->powered_off;
+  core->powered_off = 0;  // the toy may be asleep (meets_run runs nothing then): put back at the end
+  // The test loop at an SRAM address whose low bytes no hook uses: a hooked address goes through the hook checks on every pass, and the
+  // first test (F8000100) did on the Thumb loop's second instruction.
+  uint32_t at = 0xF8000100u;
+  for (uint32_t k = 0; k < 32; k++) {
+    const uint32_t t = 0xF8000100u + 8u * k;
+    if (!core->hookmask[t & 0xFF] && !core->hookmask[(t + 2) & 0xFF] && !core->hookmask[(t + 4) & 0xFF]) {
+      at = t;
+      break;
+    }
+  }
+  {
+    int hooks = 0;
+    for (int i = 0; i < 256; i++)
+      hooks += core->hookmask[i] != 0;
+    Serial.printf("[meets] hook slots set: %d of 256 ([00] %d, [02] %d, [04] %d); test loop at %08lx\n", hooks, core->hookmask[0], core->hookmask[2],
+                  core->hookmask[4], (unsigned long)at);
+  }
+  {
+    static volatile uint32_t word = 1;
+    const uint32_t k0 = esp_cpu_get_cycle_count();
+    uint32_t s = loopInIram(&word, 300000);
+    const uint32_t k1 = esp_cpu_get_cycle_count();
+    s += loopInFlash(&word, 300000);
+    const uint32_t k2 = esp_cpu_get_cycle_count();
+    Serial.printf("[meets] the same loop: in IRAM %.1f, in flash %.1f cycles/pass%s\n", (k1 - k0) / 300000.0, (k2 - k1) / 300000.0, s == 1 ? " " : "");
+  }
+  MeetsCore *copy = (MeetsCore *)heap_caps_malloc(sizeof(MeetsCore), MALLOC_CAP_SPIRAM);  // only during the test
+  if (!copy) {
+    core->powered_off = wasOff;
+    return;
+  }
+  MeetsCore &saved = *copy;
+  memcpy(&saved, core, sizeof saved);
+  const uint32_t savedWords[2] = {meets_rd32(core, at), meets_rd32(core, at + 4)};
+  for (int arm = 0; arm < 2; arm++) {
+    if (arm) {
+      meets_wr32(core, at, 0xE2800001u);
+      meets_wr32(core, at + 4, 0xEAFFFFFDu);
+      core->cpsr = 0x400000D3u;
+    } else {
+      meets_wr32(core, at, 0xE7FD3001u);
+      core->cpsr = 0x400000F3u;
+    }
+    core->r[15] = at;
     core->r[0] = 0;
     core->hle = 0;
     core->idle_passes = 0;
     const uint64_t t0 = esp_timer_get_time();
+    const uint32_t k0 = esp_cpu_get_cycle_count();
     meets_run(core, 300000);
+    const uint32_t k1 = esp_cpu_get_cycle_count();
     const uint64_t dt = esp_timer_get_time() - t0;
-    Serial.printf("[meets] %s loop from SRAM: %.3f us/instr (%.2f Minstr/s)\n", arm ? "ARM" : "Thumb", dt / 300000.0,
-                  300000.0 / dt);
+    Serial.printf("[meets] %s loop from SRAM: %.3f us/instr (%.2f Minstr/s), %.0f cycles/instr\n", arm ? "ARM" : "Thumb", dt / 300000.0,
+                  300000.0 / dt, (k1 - k0) / 300000.0);
   }
-  meets_wr32(core, 0xF8000100u, savedWords[0]);
-  meets_wr32(core, 0xF8000104u, savedWords[1]);
+  perfLoops(at, 0);
+  perfLoops(at, 1);
+  // Where those cycles go (2026-11-22): the step functions alone on the same instruction (no run loop), and a plain loop for the clock.
+  {
+    const uint32_t k0 = esp_cpu_get_cycle_count();
+    meets_bench_step(core, at, 0x3001u, 1, 300000);  // Thumb adds r0, #1
+    const uint32_t k1 = esp_cpu_get_cycle_count();
+    meets_bench_step(core, at, 0xE2800001u, 0, 300000);  // ARM add r0, r0, #1
+    const uint32_t k2 = esp_cpu_get_cycle_count();
+    volatile uint32_t spin = 0;
+    for (int i = 0; i < 300000; i++)
+      spin = spin + 1;
+    const uint32_t k3 = esp_cpu_get_cycle_count();
+    Serial.printf("[meets] step alone: Thumb %.0f, ARM %.0f cycles/instr; plain C loop %.1f cycles/pass; CPU %lu MHz\n", (k1 - k0) / 300000.0,
+                  (k2 - k1) / 300000.0, (k3 - k2) / 300000.0, (unsigned long)getCpuFrequencyMhz());
+  }
+  // What a memory read costs (2026-11-22, the fast paths changed nothing, so the time is not in the decoding): the same word read 300,000
+  // times from the game's SRAM (PSRAM), from a table in flash, and from internal RAM; then reads that walk 64 KB of PSRAM and of flash.
+  {
+    static const uint32_t flashTable[4096] = {1, 2, 3};  // const: placed in flash (read through the cache like the decoder's jump tables)
+    uint32_t *internal = (uint32_t *)heap_caps_malloc(64, MALLOC_CAP_INTERNAL);
+    const volatile uint32_t *where[3] = {(const volatile uint32_t *)(core->sram + 0x100), flashTable, internal};
+    const char *names[3] = {"PSRAM", "flash", "internal"};
+    uint32_t sum = 0;
+    for (int w = 0; w < 3; w++) {
+      if (!where[w])
+        continue;
+      const uint32_t k0 = esp_cpu_get_cycle_count();
+      for (int i = 0; i < 300000; i++)
+        sum += where[w][0];
+      const uint32_t k1 = esp_cpu_get_cycle_count();
+      Serial.printf("[meets] read the same word from %s: %.1f cycles\n", names[w], (k1 - k0) / 300000.0);
+    }
+    for (int w = 0; w < 2; w++) {  // a new 32-byte line each time, 64 KB round: as when the cache does not hold it
+      const volatile uint8_t *base = w ? (const volatile uint8_t *)flashTable : (const volatile uint8_t *)core->sram;
+      const uint32_t span = w ? sizeof flashTable : 65536u;
+      const uint32_t k0 = esp_cpu_get_cycle_count();
+      for (uint32_t i = 0; i < 30000; i++)
+        sum += base[(i * 32u) % span];
+      const uint32_t k1 = esp_cpu_get_cycle_count();
+      Serial.printf("[meets] read a new line of %s each time: %.1f cycles\n", w ? "flash (16 KB)" : "PSRAM (64 KB)", (k1 - k0) / 30000.0);
+    }
+    heap_caps_free(internal);
+    if (sum == 0x12345678u)
+      Serial.println("");
+  }
+  meets_wr32(core, at, savedWords[0]);
+  meets_wr32(core, at + 4, savedWords[1]);
   memcpy(core, &saved, sizeof saved);
   heap_caps_free(copy);
   core->hle = 1;
   core->idle_passes = 1;
+  core->powered_off = wasOff;
 }
 
 bool meetsConsole(int command) {
@@ -556,3 +739,4 @@ bool meetsConsole(int command) {
       return false;
   }
 }
+#endif  /* TAMA_HAS_MEETS */

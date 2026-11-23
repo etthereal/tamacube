@@ -2930,6 +2930,13 @@ So this card rests where the other never did, and a card just put in draws a lot
 up to the milliamp (18 mA awake less the 18 to 20 mA the light sleep saved in the morning leaves nothing), so what the board draws
 asleep now is for a night on the cell to say, against the 2.9% an hour of the old card.
 
+**The night on the 8 GB card (16 to 17 November).** Off the charger at 18:10 at 100%, back on at 12:20 at 88%: 18.1 hours. Asleep
+with the toy off from 18:12 to 07:42, 13.5 hours: 100% to 92%, 0.59% an hour, against 2.9% with the 128 GB card; the settled part
+from 22:17 to 07:42 (the gauge falls faster just below full) 95% to 92%, 0.32% an hour, the cell 4.1 mV an hour. With the cell
+of about 930 mAh that is 3 to 5.5 mA for the whole board asleep, where it was about 27 mA. Asleep 94% of the time: the share
+fell to 253 to 270 of 300 s between 00:07 and 02:50 and rose again by itself (the same kind of dip as the morning before, cause
+not looked at). Two software restarts while the owner used it in the morning (07:53, 09:59), of the kind the menu makes.
+
 **The whole card over USB (16 November).** The owner has no card reader, so the move to another card goes through the board:
 `tools/cardcopy.py` (`pull`, `check`, `push`, `move`, `resume`, `list`) talks to the Pix app, which got serial `l` (every file and
 folder, in the card's order), `O/path` (a file to the PC, as the Smart app's), `o/path` (only its size and checksum as the card

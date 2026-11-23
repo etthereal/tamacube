@@ -44,6 +44,39 @@ bool smartAppInstalled() {
   return smartPartition() != NULL;
 }
 
+bool lifecyclePlaysHere(bool meetsRom) {
+#if defined(TAMA_BOARD_DEVKIT)
+  (void)meetsRom;
+  return true;  // the test unit has one program with every core
+#elif defined(TAMA_APP_MEETS)
+  return meetsRom;
+#else
+  return !meetsRom;
+#endif
+}
+
+void lifecycleHandOver(bool meetsRom, const char *title) {
+#if defined(TAMA_BOARD_DEVKIT)
+  (void)meetsRom;
+  (void)title;
+#else
+  const esp_partition_t *p =
+    esp_partition_find_first(ESP_PARTITION_TYPE_APP, meetsRom ? ESP_PARTITION_SUBTYPE_APP_OTA_3 : ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
+  uint8_t first = 0;
+  esp_app_desc_t description;
+  // an app image must really be there (the area was part of others and may hold what they left), and it must not be this one:
+  // the wrong build written into the other area would hand the game back and forth for ever
+  if (!p || p == esp_ota_get_running_partition() || esp_partition_read(p, 0, &first, 1) != ESP_OK || first != ESP_IMAGE_MAGIC ||
+      esp_ota_get_partition_description(p, &description) != ESP_OK)
+    return;
+  Serial.printf("[launcher] %s is played by the %s app: restarting into it\n", title, meetsRom ? "Meets / On" : "Tamagotchi");
+  prefs.putString("ldname", title);  // its loading screen, as after a switch
+  Serial.flush();
+  esp_ota_set_boot_partition(p);
+  esp_restart();
+#endif
+}
+
 bool pixAppInstalled() {
   return pixPartition() != NULL;
 }

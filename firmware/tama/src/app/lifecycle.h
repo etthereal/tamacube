@@ -20,6 +20,12 @@ bool smartAppInstalled();
 // Is the Pix app installed in the third app slot (app2)?
 bool pixAppInstalled();
 
+// The Meets / On has a program of its own on the chip (app3, ../flavor.h). Is this program the one that plays a ROM of that kind?
+bool lifecyclePlaysHere(bool meetsRom);
+// Restarts into the program that does, which then loads the same ROM (the NVS key "sdpath" names it); `title` is for its loading
+// screen. Comes back only when that program is not installed. Call it before anything of the ROM is loaded and with its file closed.
+void lifecycleHandOver(bool meetsRom, const char *title);
+
 // Saves, then restarts into the requested game or app. Does not return.
 [[noreturn]] void lifecycleSwitch(const SwitchRequest &request);
 

@@ -51,8 +51,7 @@ into the bootloader automatically).
 
 ## Flash map
 
-See `ARCHITECTURE.md` for the partition table. The installer writes: bootloader at 0x0, the partition table at 0x8000, the Tamagotchi app at 0x10000
-(and the Smart app at 0x310000 with `--smart`, the Pix app at 0x210000 with `--pix`), and erases `otadata` so the Tamagotchi app boots first.
-It never touches `nvs` or `state`, and refuses a `prebuilt/partitions.bin` that would move `nvs`, `otadata`, `app1`, `rom`, `smartrom` or
-`state`, or an app image bigger than its slot.
+See `ARCHITECTURE.md` for the partition table. The installer writes: bootloader at 0x0, the partition table at 0x8000, the Tamagotchi app at 0x10000, the Meets / On app at 0x610000
+(and the Smart app at 0x310000 with `--smart`, the Pix app at 0xB10000 with `--pix`), and erases `otadata` so the Tamagotchi app boots first.
+It never touches `nvs` or `state`, and refuses a `prebuilt/partitions.bin` that would move `nvs`, `otadata` or `state`, or an app image bigger than its slot.
 Do **not** flash with `arduino-cli upload`: it writes `boot_app0.bin` at 0xE000, over `phy_init`, and does not reset the app selector.

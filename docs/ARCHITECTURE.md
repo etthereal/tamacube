@@ -9,24 +9,28 @@ to build if they differ, and takes each app's offset and slot size from it):
 |---|---|---|---|
 | nvs | 0x9000 | 20 KB | settings (per game), touch calibration, last ROM |
 | phy_init | 0xE000 | 4 KB | Wi-Fi calibration (used for the board link) |
-| app0 | 0x10000 | 2 MB | **Tamagotchi app** (`firmware/tama`): every Epson-based handheld and the Meets |
-| app2 | 0x210000 | 960 KB | **Tamagotchi Pix app** (`firmware/pix`): the Pix's ARM core and its board program; plays the Pix Party (`/pix_party.bin`) and the earlier Pix (`/pix_v3.bin`) |
+| app0 | 0x10000 | 2.94 MB | **Tamagotchi app** (`firmware/tama`): every Epson-based handheld, the Tama-Go and the classics |
 | otadata | 0x300000 | 8 KB | which app boots next |
-| app1 | 0x310000 | 1 MB | **Tamagotchi Smart app** (`firmware/smart`) |
-| rom | 0x410000 | 4 MB | one ROM and its saves, for a board without a card (`install.py --flash-rom`) |
-| smartrom | 0x810000 | 6 MB | the Smart's ROM compressed page by page, and its saves, for a board without a card (`install.py --flash-smart`). Once the Smart has run from the card's `/smart.bin` it is never used again: its older save would diverge (see `docs/HANDOVER-2026-11.md`) |
+| app1 | 0x310000 | 3 MB | **Tamagotchi Smart app** (`firmware/smart`) |
+| app3 | 0x610000 | 3 MB | **Meets / On app**: the Tamagotchi app's sketch built a second time with `-DTAMA_APP_MEETS` (`firmware/tama/src/flavor.h`): the Meets core and its Bluetooth module; the Tamagotchi app has neither |
+| (unused) | 0x910000 | 2 MB | not in the table. Until 21 November 2026 `rom` (4 MB at 0x410000: one ROM and its saves in the chip's flash) and `smartrom` (6 MB at 0x810000: the Smart's ROM, packed) were in this part of the flash, for a board without a card |
+| app2 | 0xB10000 | 2.94 MB | **Tamagotchi Pix app** (`firmware/pix`): the Pix's ARM core and its board program; plays the Pix Party (`/pix_party.bin`) and the earlier Pix (`/pix_v3.bin`) |
 | state | 0xE00000 | 2 MB | snapshots of the running games |
 
-Until 11 November 2026 app0 was 3 MB (0x2F0000) and there was no app2: app2 is app0's old last 960 KB. Everything from `otadata` on did
-not move. The apps are found by subtype (ota_0, ota_1, ota_2), not by address.
+The layout has changed twice. Until 11 November 2026 app0 was 0x2F0000 and there was no app2; then app2 was app0's last 960 KB. Since
+21 November 2026 no ROM is kept in the chip's flash: `rom` and `smartrom` are gone, app0 is 0x2F0000 again, app1 grew from 1 MB to 3 MB
+where it is, and app2 is the last 0x2F0000 of what was `smartrom`. app3 is new: the Meets and On
+have a program of their own, because one program with every core had too little internal RAM left for the On's Bluetooth module
+(`firmware/tama/src/flavor.h`); a ROM picked in the app that does not play it restarts into the one that does (`lifecycleHandOver`). `nvs`, `otadata` and `state` have never moved. The apps are found by subtype (ota_0, ota_1, ota_2), not by address.
 
 Switching is `esp_ota_set_boot_partition()` + restart: the Tamagotchi app's game list has a "smart" row (when app1 holds an image) and a
 "pix" row (when app2 holds one), and the Smart's and the Pix's menus have "Game selection", which restarts into that list (NVS `pickgame`,
 with `fromsmart` / `frompix` saying which app is marked "playing" and where C goes back to). Every app saves before it switches. All share
 the library `firmware/libraries/TamaBoard`. With `otadata` erased (the installer does that) the bootloader starts app0.
 
-**ROMs are files on the microSD card** and the game's saves are written back into that file. The exception is the optional `rom` partition: its
-one ROM is listed with the card's as "Built-in", and its saves are written back into the partition.
+**ROMs are files on the microSD card** and the game's saves are written back into that file. The apps can still play one ROM from a `rom`
+partition, listed with the card's as "Built-in" with its saves written back into the partition, but since 21 November 2026 the table has
+no such partition (the breadboard test unit keeps its own built-in ROM in raw flash: `romcard.cpp`, `TAMA_BOARD_DEVKIT`).
 
 ## The Tamagotchi app, module by module (`firmware/tama/src/app`)
 

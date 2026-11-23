@@ -18,6 +18,7 @@
 #include "lifecycle.h"
 #include "link.h"
 #include "meets.h"
+#include "meets_ble.h"
 #include "petting.h"
 #include "power.h"
 #include "preview.h"
@@ -535,6 +536,7 @@ static const struct Command {
     {'E', MEETS, [](int) { meetsConsole('E'); }, "Meets: native saving on / verify / off"},
     {'G', MEETS, [](int) { meetsConsole('G'); }, "Meets: dump the save area"},
     {'D', MEETS, [](int) { meetsConsole('D'); }, "Meets: registers and SRAM F8001000-F8003000 in hex"},
+    {'R', MEETS, [](int) { meetsBleSelfTest(20); }, "Meets / On app: Bluetooth radio on and off 20 times, memory each time"},
 };
 
 static void cmdHelp(int) {
