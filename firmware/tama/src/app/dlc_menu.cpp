@@ -511,6 +511,9 @@ static void runCategory(uint16_t *canvas, const Category &category) {
 }
 
 // ---- removing what is installed ------------------------------------------------------------------------------------------------
+// By type, as installing is (the owner, 23 November: one list of everything in the game, up to 101 items on a 4U, in the order of the
+// stores' numbers, was hard to find anything in): first the types that have something installed, in the order the first screen lists
+// its categories, then that type's items by name.
 
 struct InstalledItem {
   int8_t store, slot;
@@ -521,31 +524,72 @@ static InstalledItem *installedItems = NULL;
 static int installedCount = 0;
 constexpr int MAX_INSTALLED = 110;  // the 4U's stores hold 101
 
-static void scanInstalled() {
-  installedCount = 0;
-  for (int store = 0; store < DLC_STORE_COUNT; store++) {
-    for (int slot = 0; slot < dlcStoreSlots(store) && installedCount < MAX_INSTALLED; slot++) {
-      if (!dlcSlotUsed(store, slot))
-        continue;
-      InstalledItem &item = installedItems[installedCount++];
-      item.store = (int8_t)store;
-      item.slot = (int8_t)slot;
-      item.fromCard = dlcSlotName(store, slot, item.name, sizeof item.name);
-    }
-  }
+static int compareInstalled(const void *a, const void *b) {
+  return strcasecmp(((const InstalledItem *)a)->name, ((const InstalledItem *)b)->name);
 }
 
-static void drawInstalled(uint16_t *canvas, int selected, int scroll, bool armed, bool full) {
+// The items of one store, by name.
+static void scanInstalled(int store) {
+  installedCount = 0;
+  for (int slot = 0; slot < dlcStoreSlots(store) && installedCount < MAX_INSTALLED; slot++) {
+    if (!dlcSlotUsed(store, slot))
+      continue;
+    InstalledItem &item = installedItems[installedCount++];
+    item.store = (int8_t)store;
+    item.slot = (int8_t)slot;
+    item.fromCard = dlcSlotName(store, slot, item.name, sizeof item.name);
+  }
+  qsort(installedItems, installedCount, sizeof(InstalledItem), compareInstalled);
+}
+
+// The stores that hold something, in the first screen's order (a category can fill two: a pierce's destination and its recipes), then
+// any store no category of this game lists.
+static int8_t removeTypes[DLC_STORE_COUNT];
+static int removeTypeCount = 0;
+static void addRemoveType(int store) {
+  if (store < 0 || store >= DLC_STORE_COUNT || dlcStoreUsed(store) <= 0)
+    return;
+  for (int i = 0; i < removeTypeCount; i++) {
+    if (removeTypes[i] == store)
+      return;
+  }
+  removeTypes[removeTypeCount++] = (int8_t)store;
+}
+static void scanRemoveTypes() {
+  removeTypeCount = 0;
+  for (int c = 0; c < categoryCount; c++) {
+    addRemoveType(categories[c].store);
+    addRemoveType(categories[c].secondStore);
+  }
+  for (int store = 0; store < DLC_STORE_COUNT; store++)
+    addRemoveType(store);
+}
+
+static void drawRemoveTypes(uint16_t *canvas, int selected, int scroll, bool full) {
   uiSetTarget(canvas);
   menuDrawPanel(canvas, full);
   uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, "Remove items", UI_WHITE);
-  if (!installedCount)
+  if (!removeTypeCount)
     uiTextCentered(UI_FONT_BODY, 240, 220, "Nothing is installed", UI_DIM);
+  for (int r = 0; r < LIST_ROWS && scroll + r < removeTypeCount; r++) {
+    const int i = scroll + r, store = removeTypes[i];
+    char count[24];
+    snprintf(count, sizeof count, "%d", dlcStoreUsed(store));
+    drawRow(LIST_TOP + r * ROW_H, i == selected, dlcStoreName(store), count, COLOUR_VALUE);
+  }
+  if (removeTypeCount)
+    uiTextCentered(UI_FONT_SMALL, 240, NOTE_Y, "In the game now, by type", UI_DIM);
+  menuKeysHint(FOOTER_Y, "choose");
+}
+
+static void drawInstalled(uint16_t *canvas, int store, int selected, int scroll, bool armed, bool full) {
+  uiSetTarget(canvas);
+  menuDrawPanel(canvas, full);
+  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, dlcStoreName(store), UI_WHITE);
   for (int r = 0; r < LIST_ROWS - 1 && scroll + r < installedCount; r++) {
     const int i = scroll + r;
     const bool isSelected = i == selected;
-    drawRow(LIST_TOP + r * ROW_H, isSelected, installedItems[i].name, isSelected && armed ? "B to confirm" : dlcStoreName(installedItems[i].store),
-            isSelected && armed ? COLOUR_WARNING : UI_DIM);
+    drawRow(LIST_TOP + r * ROW_H, isSelected, installedItems[i].name, isSelected && armed ? "B to confirm" : "", isSelected && armed ? COLOUR_WARNING : UI_DIM);
   }
   if (installedCount && !installedItems[selected].fromCard)
     uiTextCentered(UI_FONT_SMALL, 240, NOTE_Y, "Not from the card: you can't put it back from here.", COLOUR_WARNING);
@@ -554,26 +598,24 @@ static void drawInstalled(uint16_t *canvas, int selected, int scroll, bool armed
   menuKeysHint(FOOTER_Y, "remove");
 }
 
-static void runRemove(uint16_t *canvas) {
-  installedItems = (InstalledItem *)heap_caps_malloc(MAX_INSTALLED * sizeof(InstalledItem), MALLOC_CAP_SPIRAM);
-  if (!installedItems)
-    return;
-  scanInstalled();
+// One type's items. Returns when the owner goes back, or when the last of them has been removed.
+static void runRemoveType(uint16_t *canvas, int store) {
+  scanInstalled(store);
   int selected = 0, scroll = 0;
   bool armed = false, redraw = true, full = true;
   MenuKeys keys;
   menuKeysBegin(&keys);
-  for (;;) {
+  while (installedCount) {
     menuServiceSerial(canvas);
     const uint8_t pressed = menuKeysPoll(&keys);
     if (pressed & MENU_BACK)
       break;
-    if (installedCount && (pressed & (MENU_DOWN | MENU_UP))) {
+    if (pressed & (MENU_DOWN | MENU_UP)) {
       moveSelection(&selected, &scroll, installedCount, LIST_ROWS - 1, pressed);
       armed = false;
       redraw = true;
     }
-    if (installedCount && (pressed & MENU_CHOOSE)) {
+    if (pressed & MENU_CHOOSE) {
       if (!armed) {
         armed = true;  // the first press asks, the second erases
       } else {
@@ -581,7 +623,7 @@ static void runRemove(uint16_t *canvas) {
         const bool ok = dlcRemoveSlot(item.store, item.slot);
         Serial.printf("[dlc] removed %s from %s slot %d: %s\n", item.name, dlcStoreName(item.store), item.slot, ok ? "ok" : "FAILED");
         armed = false;
-        scanInstalled();
+        scanInstalled(store);
         if (selected >= installedCount)
           selected = max(installedCount - 1, 0);
         if (scroll > selected)
@@ -589,8 +631,45 @@ static void runRemove(uint16_t *canvas) {
       }
       redraw = true;
     }
+    if (redraw && installedCount) {
+      drawInstalled(canvas, store, selected, scroll, armed, full);
+      menuPushPanel(canvas, full);
+      full = redraw = false;
+    }
+    delay(6);
+  }
+}
+
+static void runRemove(uint16_t *canvas) {
+  installedItems = (InstalledItem *)heap_caps_malloc(MAX_INSTALLED * sizeof(InstalledItem), MALLOC_CAP_SPIRAM);
+  if (!installedItems)
+    return;
+  scanRemoveTypes();
+  int selected = 0, scroll = 0;
+  bool redraw = true, full = true;
+  MenuKeys keys;
+  menuKeysBegin(&keys);
+  for (;;) {
+    menuServiceSerial(canvas);
+    const uint8_t pressed = menuKeysPoll(&keys);
+    if (pressed & MENU_BACK)
+      break;
+    if (removeTypeCount && (pressed & (MENU_DOWN | MENU_UP))) {
+      moveSelection(&selected, &scroll, removeTypeCount, LIST_ROWS, pressed);
+      redraw = true;
+    }
+    if (removeTypeCount && (pressed & MENU_CHOOSE)) {
+      runRemoveType(canvas, removeTypes[selected]);
+      scanRemoveTypes();  // a type that was emptied is gone from the list
+      if (selected >= removeTypeCount)
+        selected = max(removeTypeCount - 1, 0);
+      if (scroll > selected)
+        scroll = selected;
+      menuKeysBegin(&keys);
+      redraw = full = true;
+    }
     if (redraw) {
-      drawInstalled(canvas, selected, scroll, armed, full);
+      drawRemoveTypes(canvas, selected, scroll, full);
       menuPushPanel(canvas, full);
       full = redraw = false;
     }
