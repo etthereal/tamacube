@@ -15,7 +15,12 @@
  *   0xA0 | n, then n bytes              a message for the module (n = 0 stands for 32)
  *   0x60 | n, then n bytes back         n bytes of the message that waits (the driver's buffer overflows above 36: never more than 32)
  * Messages from the firmware:
- *   25 38 01 00, then 55 01 00 00 <address> <value> four times     start-up: the status goes from 0x8040 to 0x8400 after the fourth
+ *   25 38 01 00, then 55 01 00 00 <address> <value> four times     start-up: 00608048 = FFFB, 00201F14 = 0, 00201E9C = 0, 00200384 = 1.
+ *                                       The status goes from 0x8040 to 0x8400 when 00200384 is written. The two oldest builds (Meets
+ *                                       Fairy v030, Magic v031) send no 25 38 first and write only the first and the last word:
+ *                                       counting four writes, as this did until 24 November, left them waiting, and they gave up
+ *                                       after four tries of 7 s without ever advertising (found with the owner's Meets Fairy save
+ *                                       on the PC; with the address rule all 12 builds name the module and switch advertising on)
  *   25 31 <n> <name>                    the name to advertise ("TMGC_meets")
  *   25 3E 01 <0/1>                      advertising off / on          25 5F 00    drop the connection
  *   25 35 .. / 25 30 .. / 25 40 ..      settings (advertising interval, connection parameters): taken and ignored here
@@ -99,7 +104,11 @@ static inline uint8_t meets_module_byte(MeetsModule *m, uint8_t out)
     } else if (m->kind == 2) {
         m->msg[m->pos - 1] = out;
         if (m->pos == m->n) {
-            if (m->msg[0] == 0x55 && (m->status & ~0x0004) == 0x8040 && ++m->mem_writes >= 4) m->status = (uint16_t)(0x8400 | (m->status & 0x0004));
+            /* running once the word at 0x00200384 is written, the last write of every start-up seen (or after four writes, as before) */
+            if (m->msg[0] == 0x55 && (m->status & ~0x0004) == 0x8040) {
+                const int start = m->n >= 8 && m->msg[4] == 0x84 && m->msg[5] == 0x03 && m->msg[6] == 0x20 && m->msg[7] == 0x00;
+                if (start || ++m->mem_writes >= 4) m->status = (uint16_t)(0x8400 | (m->status & 0x0004));
+            }
             if (m->on_message) m->on_message(m, m->user, m->msg, m->n);
         }
     } else if (m->kind == 3) {
