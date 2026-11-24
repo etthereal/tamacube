@@ -247,6 +247,10 @@ void uiText(UiFontId id, int x, int y, const char *s, uint16_t colour) {
   }
 }
 
+int uiTextWidth(UiFontId id, const char *s) {
+  return textWidth(fontOf(id), s);
+}
+
 void uiTextCentered(UiFontId id, int centreX, int y, const char *s, uint16_t colour) {
   uiText(id, centreX - textWidth(fontOf(id), s) / 2, y, s, colour);
 }

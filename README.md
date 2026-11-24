@@ -56,7 +56,7 @@ The three keys along the top edge are **A** (left), **B** (middle, the power key
   * *Brightness*, *Bezel* (decoration in the 48 px frame round the picture: shells, hearts, eggs ...) and *Bezel brightness*.
   * *Screen direction* – the first-run question again: which way up the picture is.
   * *Power off* – saves and switches the board off (B wakes it again).
-  In the menu: **A** next, **B** change / choose, **C** back. 
+  In the menu: **A** down, **B** select / change, **C** up, hold **C** back. 
   The Smart app's menu has *Game selection*, *TamaSma Card*, *Speed*, *Brightness*, *Volume* and *Power off*. *TamaSma Card* puts one
   of the Smart's download cards into the game: copy your card images to the board with `python tools/smart_cards.py --port COM9 <folder>`,
   pick one in the menu, then in the game choose Connect, TamaSma Card, Download. The game installs the whole card itself. *Speed* "Toy" runs the game at the real

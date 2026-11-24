@@ -89,6 +89,18 @@ static bool cDown(bool c, uint32_t now) {
   return c || now - downSince < BUTTON_TAP_MS;
 }
 
+// A and B are the bottom corners of the touch screen to the game. A press that began in the menu stays the menu's, as C's does:
+// closing the menu with B (its Back row, or the Smart picked in the game list) must not tap the game's bottom right corner.
+struct MenuKey {
+  bool wasDown = false, ignore = false;
+  bool step(bool down) {
+    if (down && !wasDown)
+      ignore = screenMenuOpen();
+    wasDown = down;
+    return down && !ignore;
+  }
+};
+
 static unsigned zoneAt(int x, int y) {
   const bool right = x >= LCD_WIDTH / 2, bottom = y >= LCD_HEIGHT / 2;
   return right ? (bottom ? ZONE_BOTTOM_RIGHT : ZONE_TOP_RIGHT) : (bottom ? ZONE_BOTTOM_LEFT : ZONE_TOP_LEFT);
@@ -237,9 +249,10 @@ void inputPoll() {
   unsigned mask = 0;
   if (cDown(keys.c, now))
     mask |= INPUT_BUTTON;
-  if (keys.a)
+  static MenuKey gameA, gameB;
+  if (gameA.step(keys.a))
     mask |= ZONE_BOTTOM_LEFT;
-  if (keys.b)
+  if (gameB.step(keys.b))
     mask |= ZONE_BOTTOM_RIGHT;
   static int x = 0, y = 0;  // kept: the touch chip reports "no touch" between its reports, and a held finger must not flicker
   static uint32_t touchedAtMs = 0;

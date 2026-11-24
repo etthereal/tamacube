@@ -1,4 +1,4 @@
-// The games this board can play, as the Tamagotchi app's "Switch Tamagotchi" lists them: for the Smart and Pix apps, so that their
+// The games this board can play, as the Tamagotchi app's "Game selection" lists them: for the Smart and Pix apps, so that their
 // "Game selection" opens the same list at once, over their own game, instead of restarting into the Tamagotchi app to show it
 // (the owner, 15 November: the same feel in every emulator). The Tamagotchi app keeps its own list (menus.cpp, romcard.cpp): the
 // two must name the same games in the same order.
@@ -116,7 +116,7 @@ bool boardViewHolds(uint8_t view, uint8_t gameView);
 void boardMakeRomFolders();
 
 // ---- game pictures ---------------------------------------------------------------------------------------------------------------
-// The owner, 18 November: the game list shows the chosen game's picture beside the rows, "Launch to preview" where there is none,
+// The owner, 18 November: the game list shows the chosen game's picture beside the rows, an empty frame ("No picture. Play it once.") where there is none,
 // and "once the game launches, when it saves a screenshot gets added here". Only real pictures: the game's own screen as the
 // emulator drew it (no drawn art: "no ai art in my cool ass app"). Kept on the card in one folder, BOARD_PREVIEW_FOLDER (the owner,
 // 22 November; they were beside the games' files before, and the card scan moves any left there into it), as "<game>.prv":
@@ -132,7 +132,7 @@ void boardPreviewPath(const BoardGame &g, char *out, size_t size);
 bool boardPreviewSave(const char *romPath, const uint16_t *image, int w, int h);
 // Reads game `g`'s picture into `image` (BOARD_PREVIEW_SIZE square). False: it has none yet. The card must be mounted as SD.
 bool boardPreviewLoad(const BoardGame &g, uint16_t *image);
-// False when the last boardScanCard saw no picture for `g`: the list shows "Launch to preview" without opening a file. True when it
+// False when the last boardScanCard saw no picture for `g`: the list shows the empty frame without opening a file. True when it
 // saw one, or cannot tell (no scan yet, or it stopped early).
 bool boardPreviewMaybe(const BoardGame &g);
 

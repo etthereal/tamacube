@@ -30,8 +30,9 @@ inline int menuStep(int selected, uint8_t events, int count) {
   return (events & MENU_DOWN) ? (selected + 1) % count : (events & MENU_UP) ? (selected + count - 1) % count : selected;
 }
 
-// The line under a list; `choose` is what B does there ("choose", "change", "install" ...).
-void menuKeysHintText(char *out, size_t size, const char *choose, const char *back = "back");
+// Where the three keys sit under the 480-wide picture (A the owner's left key, B the middle, C the right): each app draws its key hints
+// centred on these, so a word stands over the key that does it. MENU_KEY_LINE: from that line down to "hold: back".
+constexpr int MENU_KEY_A_X = 110, MENU_KEY_B_X = 240, MENU_KEY_C_X = 370, MENU_KEY_LINE = 22;
 
 // Serial test keys for apps without an injector of their own (the Smart and Pix apps): what was sent shows in menuSerialKeys().
 void menuSerialInject(uint8_t keys, uint32_t ms);

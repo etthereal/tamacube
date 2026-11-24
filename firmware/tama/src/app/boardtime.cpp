@@ -5,10 +5,10 @@
 #include "display.h"
 #include "game.h"
 #include "ui.h"
+#include <board_menu_look.h>
 
-constexpr uint16_t COLOUR_KEY = uiRgb(150, 230, 160);
-constexpr uint16_t COLOUR_BOX = uiRgb(60, 56, 110);
-constexpr uint16_t COLOUR_ACTIVE = uiRgb(255, 80, 200);
+// The menus' colours (board_menu_look.h): the field being set in the one colour with black digits, the others grey.
+constexpr uint16_t COLOUR_KEY = MENU_QUIET, COLOUR_BOX = MENU_TRACK, COLOUR_ACTIVE = MENU_ACCENT;
 constexpr uint32_t SERIAL_KEY_MS = 150, REPEAT_DELAY_MS = 450, REPEAT_EVERY_MS = 90, SKIP_HOLD_MS = 1500;
 
 static const char *const MONTHS[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
@@ -23,8 +23,14 @@ bool boardTimeResyncTake() {
   return was;
 }
 
+// No game takes the board's time any more (the owner, 24 November: "I don't think having a globally set time variable is the best
+// option. I think users are going to be okay with manually setting time for their tamas", and "while a game is not running, its
+// time should stand still"). Every game keeps the time set in it, as on the toy, and it counts only while that game runs. It was:
+// gameSettings.followTime && boardRtcValid(), with "Time" and "Manually select time" rows in the menu and a time question in the
+// first set-up. The code behind this switch (each core's "apply the board time") is still there, unused, until this has been lived
+// with on the board.
 bool boardTimeFollowed() {
-  return gameSettings.followTime && boardRtcValid();
+  return false;
 }
 
 void boardTimeText(char *out, size_t size) {
@@ -71,15 +77,14 @@ static void adjust(BoardTime &t, int field, int delta) {
 }
 
 static void drawBox(int x, int top, int w, const char *text, bool active) {
-  uiFillRound(x, top, w, 56, 14, active ? COLOUR_ACTIVE : COLOUR_BOX, 16);
-  uiTextCentered(UI_FONT_HEAD, x + w / 2, top + 40, text, UI_WHITE);
+  uiFillRound(x, top, w, 56, MENU_BAR_RADIUS, active ? COLOUR_ACTIVE : COLOUR_BOX, 16);
+  uiTextCentered(UI_FONT_HEAD, x + w / 2, top + 40, text, active ? MENU_ON_ACCENT : MENU_TEXT);
 }
 
 static void drawTimeScreen(uint16_t *canvas, const BoardTime &t, int field, bool allowSkip) {
   uiSetTarget(canvas);
   memset(canvas, 0, (size_t)UI_W * UI_H * 2);
   uiTextCentered(UI_FONT_HEAD, 240, 96, "Set the time", UI_WHITE);
-  uiTextCentered(UI_FONT_BODY, 240, 140, "The games follow this clock.", UI_DIM);
   char text[8];
   constexpr int YEAR_W = 104, PAIR_W = 68, GAP = 22, ROW1 = 176, ROW2 = 262;
   int x = (480 - (YEAR_W + 2 * PAIR_W + 2 * GAP)) / 2;
@@ -97,15 +102,13 @@ static void drawTimeScreen(uint16_t *canvas, const BoardTime &t, int field, bool
   uiTextCentered(UI_FONT_HEAD, x + PAIR_W + GAP / 2, ROW2 + 38, ":", UI_WHITE);
   snprintf(text, sizeof text, "%02d", t.minute);
   drawBox(x + PAIR_W + GAP, ROW2, PAIR_W, text, field == F_MINUTE);
-  static const char *const NAMES[F_COUNT] = {"year", "month", "day", "hour", "minute"};
-  char help[48];
-  snprintf(help, sizeof help, "A   %s up", NAMES[field]);
-  uiTextCentered(UI_FONT_BODY, 240, 356, help, COLOUR_KEY);
-  snprintf(help, sizeof help, "C   %s down", NAMES[field]);
-  uiTextCentered(UI_FONT_BODY, 240, 392, help, COLOUR_KEY);
-  uiTextCentered(UI_FONT_BODY, 240, 428, field == F_MINUTE ? "B   save" : "B   next", COLOUR_KEY);
-  if (allowSkip)
-    uiTextCentered(UI_FONT_SMALL, 240, 456, "hold B to skip for now", UI_DIM);
+  // The keys' words over the keys, as on every menu (the owner, 24 November: they were three sentences stacked in the middle,
+  // "A   year up"): A takes the lit field down, C up, B goes on to the next field and saves on the last.
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "down", COLOUR_KEY);
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, field == F_MINUTE ? "save" : "next", COLOUR_KEY);
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y, "up", COLOUR_KEY);
+  if (allowSkip)  // the first set-up only: under B's word, as "hold: back" sits under C's on a menu
+    uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y + MENU_KEY_LINE, "hold: skip", MENU_FAINT);
   uiPush(canvas, 0, UI_H);
 }
 
@@ -136,11 +139,11 @@ bool timeSetRun(uint16_t *given, bool allowSkip) {
     bool redraw = false;
     int delta = 0;
     if (pressed & (KEY_A | KEY_C)) {
-      delta = (pressed & KEY_A) ? 1 : -1;
+      delta = (pressed & KEY_A) ? -1 : 1;  // A down, C up, as the words over those keys say on every screen
       heldSince = now;
       lastRepeat = now;
     } else if ((keys & (KEY_A | KEY_C)) && heldSince && now - heldSince > REPEAT_DELAY_MS && now - lastRepeat > REPEAT_EVERY_MS) {
-      delta = (keys & KEY_A) ? 1 : -1;
+      delta = (keys & KEY_A) ? -1 : 1;
       lastRepeat = now;
     }
     if (!(keys & (KEY_A | KEY_C)))

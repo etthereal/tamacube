@@ -4,13 +4,12 @@
 #include "display.h"
 #include "game.h"
 #include "ui.h"
+#include <board_menu_look.h>
 
 constexpr int POINTS[4][2] = {{60, 60}, {420, 60}, {420, 420}, {60, 420}};
 constexpr float MAX_FIT_ERROR_PX = 30;  // a bigger error means a mis-tap: start again
 constexpr int SAMPLES_PER_POINT = 30;
-constexpr uint16_t COLOUR_TARGET = uiRgb(255, 80, 200);
-constexpr uint16_t COLOUR_SAVE = uiRgb(150, 230, 160);
-constexpr uint16_t COLOUR_INK = uiRgb(18, 14, 38);
+constexpr uint16_t COLOUR_TARGET = MENU_ACCENT, COLOUR_SAVE = MENU_ACCENT, COLOUR_INK = MENU_ON_ACCENT;  // the menus' colours (board_menu_look.h)
 
 // Least squares fit of v = a*rx + b*ry + c over n points (solved by Cramer's rule). False when the points are degenerate.
 static bool fitPlane(const float *rx, const float *ry, const float *v, int n, float *out) {
@@ -98,7 +97,7 @@ static bool checkScreen(uint16_t *canvas) {
   uiTextCentered(UI_FONT_HEAD, 240, 60, "Draw to check", UI_WHITE);
   uiTextCentered(UI_FONT_SMALL, 240, 92, "The dots should land right under your finger", UI_DIM);
   uiTextCentered(UI_FONT_SMALL, 240, 380, "C key = calibrate again", UI_DIM);
-  uiFillRound(140, 400, 200, 56, 28, COLOUR_SAVE);
+  uiFillRound(140, 400, 200, 56, MENU_BAR_RADIUS, COLOUR_SAVE);
   uiTextCentered(UI_FONT_BODY, 240, 436, "Save", COLOUR_INK);
   uiPush(canvas, 0, UI_H);
   uint8_t previous = buttonsNow();

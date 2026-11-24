@@ -35,10 +35,6 @@ uint8_t menuKeysPollWith(MenuKeys *k, uint8_t keys) {
   return events;
 }
 
-void menuKeysHintText(char *out, size_t size, const char *choose, const char *back) {
-  snprintf(out, size, "A  down      B  %s      C  up      hold C  %s", choose, back);
-}
-
 static volatile uint8_t serialKeys = 0;
 static volatile uint32_t serialKeysUntil = 0;
 

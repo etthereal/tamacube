@@ -148,17 +148,14 @@ static MeetsChipKeep chipKeep;
 static Preferences chipStore;
 static bool chipStoreOpen = false;
 
-// Real seconds from the board's clock, 0 while it is not set. The clock chip is asked every 30 s (`fresh`: now); in between the count
-// goes on by this chip's own timer.
-static uint32_t realEpoch(bool fresh = false) {
-  static uint32_t base = 0;
-  static uint64_t baseUs = 0;
-  const uint64_t us = esp_timer_get_time();
-  if (fresh || !baseUs || us - baseUs > 30000000) {
-    base = boardTimeEpoch();
-    baseUs = us ? us : 1;
-  }
-  return base ? base + (uint32_t)((us - baseUs) / 1000000) : 0;
+// The seconds the kept record counts by. They were the board's clock, so the time a game was away (another game played, the board
+// off) was made up at its next start. The owner, 24 November: "while a game is not running, its time should stand still", for every
+// game, and nobody sets the board's clock any more. So the count goes on from the record's own at the start (chipGiveBack) by this
+// chip's timer: only while the game runs. Never 0 (meets_clockkeep.h takes 0 as "no clock").
+static uint32_t epochAtStart = 1000000;  // a game without a record: any start will do
+static uint32_t realEpoch(bool = false) {
+  const uint32_t epoch = epochAtStart + (uint32_t)(esp_timer_get_time() / 1000000);
+  return epoch ? epoch : 1;
 }
 static void chipStoreRecord() {
   if (!chipStoreOpen || !chipKeep.have)
@@ -175,12 +172,13 @@ static void chipGiveBack() {
   char key[12];
   snprintf(key, sizeof key, "c%08lx", (unsigned long)game.hash);
   const bool got = chipStoreOpen && chipStore.getBytesLength(key) == sizeof rec && chipStore.getBytes(key, &rec, sizeof rec) == sizeof rec;
-  const uint32_t epoch = realEpoch(true);
+  if (got && rec.magic == MEETS_CHIP_MAGIC)  // on from the record's own count: the time this game was not running adds nothing
+    epochAtStart = rec.epoch - (uint32_t)(esp_timer_get_time() / 1000000);
+  const uint32_t epoch = got && rec.magic == MEETS_CHIP_MAGIC ? rec.epoch : realEpoch(true);
   if (meets_chip_restore(&chipKeep, core, got ? &rec : nullptr, epoch, (uint32_t)core->tick_n))
-    Serial.printf("[meets] clock chip kept: given back %lu s on from where its time was last taken\n", (unsigned long)(epoch - rec.epoch));
+    Serial.println("[meets] clock chip kept: given back as it was left (the time away is not counted)");
   else
-    Serial.printf("[meets] clock chip: nothing kept (%s)\n",
-                  !epoch ? "the board's clock is not set" : got ? "its record is from after the board's time now" : "first start of this game");
+    Serial.printf("[meets] clock chip: nothing kept (%s)\n", got ? "its record could not be used" : "first start of this game");
 }
 // A record was given back and the firmware may still be setting its own clock (a cold start's default, then CONTINUE): the board's clock
 // is not applied meanwhile (it would move the chip by the placeholder's error).

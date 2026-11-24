@@ -219,7 +219,7 @@ void consoleHandleLine(bool romReady) {
     case 'X': {
       extern bool smartGameRunning();  // smart.ino
       switchToTamagotchiApp(smartGameRunning());  // (on a stop screen nothing is saved: there is no game, and its clocks were never loaded)
-      return;  // the same as Switch Tamagotchi in the menu
+      return;  // the same as Game selection in the menu
     }
     case '~':  // holds C long enough to open the menu, as '~' does in every app (TamaBoard's board_menu.h)
       menuSerialInject(MENU_KEY_C, MENU_SERIAL_OPEN_MS);

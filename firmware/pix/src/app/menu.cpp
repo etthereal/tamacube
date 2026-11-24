@@ -17,33 +17,25 @@
 #include "screen.h"
 #include "sound.h"
 #include "ui.h"
+#include <board_menu_look.h>
 
 extern Preferences prefs;  // pix.ino
 void clocksSave();         // pix.ino
 
-// The same layout, colours and keys as the Smart app's menu (firmware/smart/src/app/menu.cpp), which follows the Tamagotchi app's. Its
-// drawing and key loop are copied rather than shared: they are tied to each app's own rows and screen module, and moving them into
-// TamaBoard would have meant changing the two working apps.
-constexpr int MENU_X = 30, MENU_Y = 62, MENU_W = 420, MENU_H = 372, MENU_RADIUS = 30;
-constexpr int CACHE_Y0 = 120, CACHE_Y1 = 436;  // the rows below the title: redrawn on every key press
-constexpr int TITLE_TOP = 70;  // the kept panel starts here, so a new title (another page, the game list) needs no slow full redraw
+// The same menu as the Smart app's (firmware/smart/src/app/menu.cpp), which follows the Tamagotchi app's. The key loop and the rows are
+// this app's own (they are tied to its rows and screen module); how they look is shared.
+// The positions, colours and pieces of the menus are TamaBoard's board_menu_look.h: the same in every app.
+constexpr int CACHE_Y0 = MENU_ROWS_TOP, CACHE_Y1 = MENU_KEPT_BOTTOM;  // the rows below the title: redrawn on every key press
+constexpr int TITLE_TOP = MENU_KEPT_TOP;  // the kept panel starts here, so a new title (another page, the game list) needs no slow full redraw
 constexpr size_t CACHE_BYTES = (size_t)(CACHE_Y1 - TITLE_TOP) * UI_W * 2;
-constexpr int TITLE_Y = 108, FOOTER_Y = 430, HINT_Y = 388, HINT2_Y = 404;
-constexpr int ROW_TOP = 138, ROW_H = 34;
+constexpr int ROW_TOP = MENU_ROW_TOP;
 constexpr int BRIGHTNESS_MIN = 1, BRIGHTNESS_MAX = 5, BRIGHTNESS_DEFAULT = 3, BRIGHTNESS_STEP = 51;
 constexpr const char *BRIGHTNESS_KEY = "pxbrt";
-constexpr uint16_t COLOUR_PANEL = uiRgb(18, 14, 38);
-constexpr uint16_t COLOUR_PANEL_EDGE = uiRgb(120, 100, 200);
-constexpr uint16_t COLOUR_SELECTION = uiRgb(110, 84, 214);
-constexpr uint16_t COLOUR_VALUE = uiRgb(150, 230, 160);
-constexpr uint16_t COLOUR_WARNING = uiRgb(255, 150, 150);
-constexpr uint16_t COLOUR_TAG = uiRgb(140, 190, 230);
-constexpr uint16_t COLOUR_NOTE = uiRgb(255, 140, 150);
 // The game list as the Tamagotchi app's: the chosen game's picture on the left, the rows on the right.
-constexpr int SWITCH_ROW_TOP = 150, SWITCH_ROW_H = 46, SWITCH_VISIBLE_ROWS = 5, SWITCH_ROW_X = 214, SWITCH_ROW_W = 218;
-constexpr int PREVIEW_X = 61, PREVIEW_Y = 150;  // BOARD_PREVIEW_SIZE square
-constexpr int LIST_MOVE_BOTTOM = SWITCH_ROW_TOP + SWITCH_VISIBLE_ROWS * SWITCH_ROW_H;  // below the last row: only the key hint
-constexpr size_t SHORT_NAME = 12;  // longer names in the small font
+constexpr int SWITCH_ROW_TOP = MENU_GAME_ROW_TOP, SWITCH_ROW_H = MENU_GAME_ROW_H, SWITCH_VISIBLE_ROWS = MENU_GAME_ROWS;
+constexpr int SWITCH_ROW_X = MENU_GAME_BAR_X, SWITCH_ROW_W = MENU_GAME_BAR_W;
+constexpr int PREVIEW_X = MENU_PICTURE_X, PREVIEW_Y = MENU_PICTURE_Y;  // BOARD_PREVIEW_SIZE square
+constexpr int LIST_MOVE_BOTTOM = SWITCH_ROW_TOP + SWITCH_VISIBLE_ROWS * SWITCH_ROW_H;  // below the last row: only the key hints
 constexpr uint32_t NOTE_SHOWN_MS = 1800;
 
 // The menu as the Tamagotchi app's (the owner's layout, 19 November): Game selection, the game's own things (its version and camera
@@ -52,12 +44,12 @@ enum Row { ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_SETTINGS, ROW_POWER_OFF, ROW_B
 static const char *const LABELS[ROW_COUNT] = {"Game selection", "Pix version", "Camera picture", "Settings", "Power off",
                                               "Brightness", "Volume", "Back"};
 enum Page { PAGE_MENU, PAGE_SETTINGS, PAGE_COUNT };
-constexpr int PAGE_ROWS_MAX = 6;
+constexpr int PAGE_ROWS_MAX = 7;
 static const int8_t PAGE_ROWS[PAGE_COUNT][PAGE_ROWS_MAX] = {
-    {ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_SETTINGS, ROW_POWER_OFF, -1},
+    {ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_SETTINGS, ROW_POWER_OFF, ROW_BACK, -1},  // Back on the menu itself, last: on with the game (the owner, 24 November)
     {ROW_BRIGHTNESS, ROW_VOLUME, ROW_BACK, -1},
 };
-static const char *const PAGE_TITLES[PAGE_COUNT] = {"Menu", "Settings"};
+static const char *const PAGE_TITLES[PAGE_COUNT] = {"Tamagotchi Pix", "Settings"};  // the menu is the game's: its name is the title
 static int page = PAGE_MENU;
 
 static int pageRowCount() {
@@ -71,12 +63,6 @@ static int pageRowCount() {
 static uint8_t keyBits() {
   const RawKeys k = inputKeys();
   return (k.a ? MENU_KEY_A : 0) | (k.b ? MENU_KEY_B : 0) | (k.c ? MENU_KEY_C : 0);
-}
-
-static void keysHint(int y, const char *choose, const char *back = "back") {
-  char line[72];
-  menuKeysHintText(line, sizeof line, choose, back);
-  uiTextCentered(UI_FONT_SMALL, 240, y, line, UI_DIM);
 }
 
 // Testing: serial 'U' inside the menu sends "[ui]#" + the 480 x 480 RGB565 canvas, as in the other apps.
@@ -130,10 +116,9 @@ static void drawPanel(uint16_t *canvas, const char *title) {
       }
     }
   }
-  uiFillRound(MENU_X, MENU_Y, MENU_W, MENU_H, MENU_RADIUS, COLOUR_PANEL, 14);
-  uiStrokeRound(MENU_X, MENU_Y, MENU_W, MENU_H, MENU_RADIUS, 2, COLOUR_PANEL_EDGE, 12);
+  menuLookSheet();
   memcpy(panelCache, canvas + (size_t)TITLE_TOP * UI_W, CACHE_BYTES);  // kept without the title: pages and the list draw their own
-  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, title, UI_WHITE);
+  menuLookTitle(title);
 }
 
 // As the Tamagotchi app's menu: a key redraws and pushes only the rows it changed, and a new title goes on the kept panel.
@@ -148,25 +133,24 @@ static void restorePanel(uint16_t *canvas, const char *title) {
   const int y0 = max(TITLE_TOP, bandTop), y1 = min(CACHE_Y1, bandBottom);
   if (y1 > y0)
     memcpy(canvas + (size_t)y0 * UI_W, panelCache + (size_t)(y0 - TITLE_TOP) * UI_W, (size_t)(y1 - y0) * UI_W * 2);
-  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, title, UI_WHITE);
+  menuLookTitle(title);
 }
 
 static void pushWithTitle(const uint16_t *canvas) {
   uiPush(canvas, TITLE_TOP, CACHE_Y1 - TITLE_TOP);
 }
 
+// The menu's own page has room for its rows; a page of settings has the lists' rows.
+static int rowH() {
+  return page == PAGE_MENU ? MENU_PAGE_ROW_H : MENU_LIST_ROW_H;
+}
+
 static void drawRows(uint16_t *canvas, int selected) {
   restorePanel(canvas, PAGE_TITLES[page]);
-  uiTextCentered(UI_FONT_SMALL, 240, 134, "Tamagotchi Pix", UI_DIM);
   for (int i = 0; i < pageRowCount(); i++) {
     const int row = PAGE_ROWS[page][i];
-    const int top = ROW_TOP + i * ROW_H, baseline = top + 22;
-    if (i == selected)
-      uiFillRound(48, top, 384, 30, 12, COLOUR_SELECTION, 16);
     char value[32] = "";
-    if (row == ROW_GAME)
-      snprintf(value, sizeof value, "Pix");
-    else if (row == ROW_VERSION)
+    if (row == ROW_VERSION)
       snprintf(value, sizeof value, "%s", game().name);
     else if (row == ROW_CAMERA)
       snprintf(value, sizeof value, "%.14s", cameraRandom() ? "random" : *cameraName() ? cameraName() : "none");
@@ -175,48 +159,42 @@ static void drawRows(uint16_t *canvas, int selected) {
     else if (row == ROW_VOLUME)
       snprintf(value, sizeof value, "%s", soundVolumeName());
     else if (row == ROW_POWER_OFF && powerOffArmed)
-      snprintf(value, sizeof value, "B to confirm");
-    uiText(UI_FONT_BODY, 76, baseline, LABELS[row], UI_WHITE);
-    uiTextRight(UI_FONT_BODY, 412, baseline, value, row == ROW_POWER_OFF ? COLOUR_WARNING : COLOUR_VALUE);
+      snprintf(value, sizeof value, "Press B again");
+    menuLookRow(ROW_TOP + i * rowH(), rowH(), i == selected, LABELS[row], value, row == ROW_POWER_OFF && powerOffArmed);
   }
+  // Under the rows: only a warning, or what to do when something is missing (the owner, 24 November: no lines that describe a
+  // row); over the B key: what B does there.
+  const char *word = "change";
   switch (PAGE_ROWS[page][selected]) {
     case ROW_GAME:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Pick another Tamagotchi.", UI_DIM);  // the Tamagotchi app's words
+      word = "open";
       break;
     case ROW_VERSION: {
       const PixGame &other = gameAt((gameIndex() + 1) % gameCount());
       char hint[64];
       if (versionMissing) {
         snprintf(hint, sizeof hint, "%s is not on the card.", other.romPath);
-        uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, hint, COLOUR_WARNING);
-      } else {
-        snprintf(hint, sizeof hint, "B: switch to %s.", other.name);
-        uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, hint, UI_DIM);
-        uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "Each one has its own save.", UI_DIM);
+        menuLookHelp(hint, nullptr, true);
       }
+      word = "switch";
       break;
     }
     case ROW_CAMERA:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "What the camera sees. B: next.", UI_DIM);
-      if (!cameraCount())
-        uiTextCentered(UI_FONT_SMALL, 240, HINT2_Y, "Add pictures to /pix_camera.", UI_DIM);
-      break;
-    case ROW_BRIGHTNESS:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Screen brightness.", UI_DIM);
-      break;
-    case ROW_VOLUME:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Volume.", UI_DIM);
+      if (!cameraCount())  // nothing to show the toy yet: where pictures go
+        menuLookHelp("Add pictures to /pix_camera.");
+      word = "next";
       break;
     case ROW_SETTINGS:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Brightness and volume.", UI_DIM);
+      word = "open";
       break;
     case ROW_BACK:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Go back.", UI_DIM);
+      word = "back";
       break;
-    default:
-      uiTextCentered(UI_FONT_SMALL, 240, HINT_Y, "Save and turn off. B turns it back on.", UI_DIM);
+    case ROW_POWER_OFF:
+      word = "turn off";
+      break;
   }
-  keysHint(FOOTER_Y, "change");
+  menuLookHints(word);
 }
 
 // Before the board leaves the toy: every page it changed goes into /pix_party.bin, then its state into /pix.sav (it goes on from there
@@ -264,7 +242,7 @@ static bool switchVersion() {
 }
 
 // ---- game selection ----------------------------------------------------------------------------------------------------------------
-// The Tamagotchi app's "Switch Tamagotchi" list, shown here over this game the moment "Game selection" is pressed (until 15 November
+// The Tamagotchi app's game list, shown here over this game the moment "Game selection" is pressed (until 15 November
 // this app saved and restarted into the Tamagotchi app to show it: three seconds of black panel, which the owner's videos set
 // beside the Tamagotchi app's own instant list). The games come from TamaBoard's boardGamesList, the layout, colours and keys from
 // the Tamagotchi app's menus.cpp. Nothing is saved or restarted until another game is chosen; then it is as in that app: a black
@@ -287,8 +265,7 @@ static bool previewOk = false;
 // While the card is scanned for the list: the bar of the Tamagotchi app's menus (its menus.cpp, menuLoadingStep), so a slow scan
 // shows it is working. Only once the scan has taken LOADING_AFTER_MS: a quick one goes straight to the list.
 constexpr uint32_t LOADING_AFTER_MS = 150, LOADING_EVERY_MS = 50;  // each update redraws and pushes only the bar's band
-constexpr int LOADING_BAR_X = 100, LOADING_BAR_Y = 262, LOADING_BAR_W = 280, LOADING_BAR_H = 14;
-constexpr int LOADING_BAND_TOP = 256, LOADING_BAND_BOTTOM = 314;  // the bar and the count under it
+constexpr int LOADING_BAND_TOP = MENU_LOADING_BAND_TOP, LOADING_BAND_BOTTOM = MENU_LOADING_BAND_BOTTOM;  // the bar and the count under it
 static struct {
   uint16_t *canvas;
   bool shown;
@@ -304,20 +281,10 @@ static void loadingStep(int seen, int found) {
   uint16_t *canvas = loading.canvas;
   uiSetTarget(canvas);
   setBand(loading.shown ? LOADING_BAND_TOP : 0, loading.shown ? LOADING_BAND_BOTTOM : UI_H);  // the title and the line stay
-  restorePanel(canvas, "Switch Tamagotchi");
-  uiTextCentered(UI_FONT_BODY, 240, 230, "Looking for games on the card", UI_WHITE);
-  uiFillRound(LOADING_BAR_X, LOADING_BAR_Y, LOADING_BAR_W, LOADING_BAR_H, LOADING_BAR_H / 2, uiRgb(46, 38, 84), 8);
-  if (loading.expected > 0) {
-    const int w = LOADING_BAR_W * min(seen, loading.expected) / loading.expected;
-    if (w >= LOADING_BAR_H)
-      uiFillRound(LOADING_BAR_X, LOADING_BAR_Y, w, LOADING_BAR_H, LOADING_BAR_H / 2, COLOUR_SELECTION, 8);
-  } else {  // the first scan: a block that slides along with the time
-    const int w = LOADING_BAR_W / 4, x = LOADING_BAR_X + (int)((ms - loading.startMs) / 4) % (LOADING_BAR_W - w);
-    uiFillRound(x, LOADING_BAR_Y, w, LOADING_BAR_H, LOADING_BAR_H / 2, COLOUR_SELECTION, 8);
-  }
+  restorePanel(canvas, "Game selection");
   char text[32];
   snprintf(text, sizeof text, "%d %s found", found, found == 1 ? "game" : "games");
-  uiTextCentered(UI_FONT_SMALL, 240, 306, text, UI_DIM);
+  menuLookLoading("Looking for games on the card", seen, loading.expected, ms - loading.startMs, text);
   if (loading.shown)
     uiPush(canvas, LOADING_BAND_TOP, LOADING_BAND_BOTTOM - LOADING_BAND_TOP);
   else
@@ -382,16 +349,14 @@ static int openView(uint8_t group) {
   return 0;
 }
 
-static int scrollFor(int selected, int scroll) {
-  if (selected < scroll)
-    return selected;
-  if (selected >= scroll + SWITCH_VISIBLE_ROWS)
-    return selected - SWITCH_VISIBLE_ROWS + 1;
-  return scroll;
+// The selection sits in the middle row whenever the list is long enough to scroll, so it never ends up against the bottom edge with
+// nothing to show that the list goes on (the owner, 24 November).
+static int scrollFor(int selected, int) {
+  return menuLookScroll(selected, SWITCH_VISIBLE_ROWS, list ? list->rowCount : 0);
 }
 
 static const char *listTitle() {
-  return list && list->open ? boardViewName(list->open) : "Switch Tamagotchi";
+  return list && list->open ? boardViewName(list->open) : "Game selection";  // the name of the row that opens it
 }
 
 // The game whose picture a row shows: its own; for a family's or folder's row the one being played in it, else its first.
@@ -429,53 +394,48 @@ static void drawPreview(uint16_t *canvas, int selected) {
   if (previewOk) {
     for (int y = 0; y < S; y++)
       memcpy(canvas + (size_t)(PREVIEW_Y + y) * UI_W + PREVIEW_X, previewImage + (size_t)y * S, S * 2);
-  } else {  // never played here yet
-    uiFillRound(PREVIEW_X, PREVIEW_Y, S, S, 12, uiRgb(34, 30, 54), 16);
-    uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S / 2 - 4, "Launch to", UI_DIM);
-    uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S / 2 + 16, "preview", UI_DIM);
+  } else {  // never played here yet: an empty frame that says how it gets its picture
+    uiStrokeRound(PREVIEW_X, PREVIEW_Y, S, S, MENU_BAR_RADIUS, 2, MENU_TRACK, 16);
+    if (rowCount) {
+      uiText(UI_FONT_SMALL, PREVIEW_X + 12, PREVIEW_Y + S - 42, "Play for a", MENU_QUIET);  // the owner's words, on two lines: the frame
+      uiText(UI_FONT_SMALL, PREVIEW_X + 12, PREVIEW_Y + S - 20, "preview", MENU_QUIET);     // is 104 pixels wide inside, they are 140
+    }
   }
-  uiStrokeRound(PREVIEW_X - 3, PREVIEW_Y - 3, S + 6, S + 6, 12, 2, COLOUR_PANEL_EDGE, 12);
-  if (!rowCount)
-    return;
-  const int16_t r = list->rows[selected];
-  char what[24] = "";
-  if (r < 0)
-    snprintf(what, sizeof what, "%d games", boardGroupSize(list->group, listedCount, (uint8_t)-r));
-  else
-    strlcpy(what, list->games[r].build[0] ? list->games[r].build : list->games[r].tag, sizeof what);
-  uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S + 26, what, COLOUR_TAG);
-  if (rowIsPlaying(selected))
-    uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S + 48, "playing", COLOUR_VALUE);
+  // Nothing under it (the owner, 24 November): the row already says what it is, and the list opens on the game being played.
 }
 
 static const char *listTitle();
 
+// What B does on the selected row of the game list: a family or folder opens, a game is played.
+static const char *listKeyWord(int selected) {
+  return list && list->rowCount && list->rows[selected] < 0 ? "open" : "play";
+}
+
 static void drawGameList(uint16_t *canvas, int selected, int scroll, const char *note) {
   restorePanel(canvas, listTitle());
   const int rowCount = list ? list->rowCount : 0;
-  if (rowCount > SWITCH_VISIBLE_ROWS) {
-    char position[16];
-    snprintf(position, sizeof position, "%d / %d", selected + 1, rowCount);
-    uiTextCentered(UI_FONT_SMALL, 240, 136, position, UI_DIM);
-  }
+  menuLookScrollBar(SWITCH_ROW_TOP, SWITCH_VISIBLE_ROWS * SWITCH_ROW_H - 8, SWITCH_VISIBLE_ROWS, rowCount, scroll);
   drawPreview(canvas, selected);
   for (int r = 0; r < SWITCH_VISIBLE_ROWS && scroll + r < rowCount; r++) {
-    const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H;
-    char name[24], tag[20];  // a family or folder and how many games it holds, or a game (boardGamesRowText)
+    const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H, baseline = menuLookBaseline(top, MENU_GAME_BAR_H);
+    const bool on = i == selected, folder = list->rows[i] < 0;
+    char name[24], tag[20], cut[28];  // a family or folder (it has its mark), or a game (boardGamesRowText)
     boardGamesRowText(list->games, listedCount, list->rows[i], list->open, name, sizeof name, tag, sizeof tag);
-    if (list->rows[i] < 0)
-      snprintf(tag, sizeof tag, "%d >", boardGroupSize(list->group, listedCount, (uint8_t)-list->rows[i]));
-    else if (!strcmp(tag, list->games[list->rows[i]].tag))  // the handheld: said under the picture
+    if (folder || !strcmp(tag, list->games[list->rows[i]].tag))  // the handheld: the title says it
       tag[0] = 0;
-    if (i == selected)
-      uiFillRound(SWITCH_ROW_X, top, SWITCH_ROW_W, 38, 12, COLOUR_SELECTION, 16);
-    uiText(strlen(name) + strlen(tag) / 2 > SHORT_NAME ? UI_FONT_SMALL : UI_FONT_BODY, SWITCH_ROW_X + 14, top + 26, name, UI_WHITE);
-    uiTextRight(UI_FONT_SMALL, SWITCH_ROW_X + SWITCH_ROW_W - 12, top + 25, tag, COLOUR_TAG);
+    if (on)
+      menuLookBar(top, MENU_GAME_BAR_H, false, SWITCH_ROW_X, SWITCH_ROW_W);
+    const int tagW = folder ? 20 : tag[0] ? uiTextWidth(UI_FONT_SMALL, tag) + 10 : 0;
+    menuLookFit(UI_FONT_BODY, name, MENU_RIGHT - MENU_GAME_TEXT_X - tagW, cut, sizeof cut);  // one size in the list: a long name is cut
+    uiText(UI_FONT_BODY, MENU_GAME_TEXT_X, baseline, cut, on ? MENU_ON_ACCENT : MENU_TEXT);
+    if (folder)
+      menuLookChevron(MENU_RIGHT, top + MENU_GAME_BAR_H / 2, on ? MENU_ON_ACCENT : MENU_QUIET);
+    else
+      uiTextRight(UI_FONT_SMALL, MENU_RIGHT, baseline - 1, tag, on ? MENU_ON_ACCENT : MENU_QUIET);
   }
   if (note)
-    uiTextCentered(UI_FONT_BODY, 240, 412, note, COLOUR_NOTE);
-  else
-    keysHint(414, "choose", list && list->open && !boardViewParent(list->open) ? "all games" : "back");
+    menuLookHelp(note, nullptr, true);
+  menuLookHints(rowCount ? listKeyWord(selected) : nullptr);
 }
 
 void menuPrintGames() {  // serial G: the list as "Game selection" would show it
@@ -496,7 +456,7 @@ void menuPrintGames() {  // serial G: the list as "Game selection" would show it
     const int count = boardGamesView(list->group, listedCount, view, list->rows, BOARD_GAMES_MAX);
     if (view && boardGroupSize(list->group, listedCount, view) < 2)
       continue;
-    Serial.printf("[pix] %s:\n", view ? boardViewName(view) : "Switch Tamagotchi");
+    Serial.printf("[pix] %s:\n", view ? boardViewName(view) : "Game selection");
     list->rowCount = count;
     list->open = (uint8_t)view;
     for (int r = 0; r < count; r++) {
@@ -560,12 +520,15 @@ static bool runGameList(uint16_t *canvas) {
       pushWithTitle(canvas);
     }
     if (move) {
+      const char *wordBefore = listKeyWord(selected);
       selected = menuStep(selected, events, list->rowCount);
       scroll = scrollFor(selected, scroll);
-      setBand(CACHE_Y0, LIST_MOVE_BOTTOM);  // a move changes nothing below the rows: the key hint stays
+      // A move changes nothing below the rows, unless B's word does (a folder opens, a game is played): then the key hints too.
+      const int bottom = listKeyWord(selected) == wordBefore ? LIST_MOVE_BOTTOM : CACHE_Y1;
+      setBand(CACHE_Y0, bottom);
       drawGameList(canvas, selected, scroll, nullptr);
       setBand(0, UI_H);
-      uiPush(canvas, CACHE_Y0, LIST_MOVE_BOTTOM - CACHE_Y0);
+      uiPush(canvas, CACHE_Y0, bottom - CACHE_Y0);
     }
     if (choose && list->rows[selected] < 0) {  // a group: its games
       selected = openView((uint8_t)-list->rows[selected]);
@@ -581,7 +544,7 @@ static bool runGameList(uint16_t *canvas) {
       startGame(g);  // returns only when its app is missing (the other Pix game: saved, chosen, and a restart into this app)
       uiSetTarget(canvas);
       drawPanel(canvas, listTitle());
-      drawGameList(canvas, selected, scroll, g.app == BOARD_APP_SMART ? "Smart app not installed" : "Tamagotchi app not installed");
+      drawGameList(canvas, selected, scroll, g.app == BOARD_APP_SMART ? "The Smart app is not on this board." : "The Tamagotchi app is not on this board.");
       uiPush(canvas, 0, UI_H);
       delay(NOTE_SHOWN_MS);
       drawGameList(canvas, selected, scroll, nullptr);
@@ -594,11 +557,10 @@ static bool runGameList(uint16_t *canvas) {
 
 // A key that moves the selection or changes a value: only the row left, the row selected and the help text are drawn and pushed.
 static void redrawChangedRows(uint16_t *canvas, int before, int selected) {
-  constexpr int HELP_TOP = 370, HELP_BOTTOM = 414;  // the help lines at HINT_Y and HINT2_Y; the key hint under them never changes
   const int bands[3][2] = {
-      {ROW_TOP + before * ROW_H, ROW_TOP + (before + 1) * ROW_H},
-      {ROW_TOP + selected * ROW_H, ROW_TOP + (selected + 1) * ROW_H},
-      {HELP_TOP, HELP_BOTTOM},
+      {ROW_TOP + before * rowH(), ROW_TOP + (before + 1) * rowH()},
+      {ROW_TOP + selected * rowH(), ROW_TOP + (selected + 1) * rowH()},
+      {MENU_FOOT_TOP, MENU_KEPT_BOTTOM},  // the help lines and the key hints: B's word goes with the row
   };
   for (int k = 0; k < 3; k++) {
     if (k == 1 && selected == before)
@@ -640,7 +602,7 @@ void menuRun() {
     drawRows(canvas, selected);  // the kept panel has room for the page's title
     pushWithTitle(canvas);
   };
-  drawPanel(canvas, "Menu");
+  drawPanel(canvas, PAGE_TITLES[PAGE_MENU]);
   drawRows(canvas, selected);
   uiPush(canvas, 0, UI_H);
   MenuKeys keys;
@@ -659,7 +621,9 @@ void menuRun() {
     const int row = PAGE_ROWS[page][selected];
     if (events & MENU_CHOOSE) {
       redraw = true;
-      if (row == ROW_SETTINGS || row == ROW_BACK) {
+      if (row == ROW_BACK && page == PAGE_MENU) {  // the menu's own Back: closes it, as holding C does
+        break;
+      } else if (row == ROW_SETTINGS || row == ROW_BACK) {
         showPage(row == ROW_SETTINGS ? PAGE_SETTINGS : PAGE_MENU);
         redraw = false;
       } else if (row == ROW_GAME) {
@@ -695,7 +659,7 @@ void menuRun() {
     }
     if (redraw && whole) {
       drawRows(canvas, selected);
-      uiPush(canvas, CACHE_Y0, CACHE_Y1 - CACHE_Y0);
+      pushWithTitle(canvas);  // the title too: the list that was open had its own
     } else if (redraw) {
       redrawChangedRows(canvas, before, selected);
     }

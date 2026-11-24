@@ -210,7 +210,9 @@ void lifecycleBootPick(const SwitchRequest &request) {
 
 void lifecycleResume() {
   buttonsClear();
-  buttonsSwallowUntilReleased(KEY_C);  // the game comes back at once; C still held from closing the menu counts again once let go
+  // The game comes back at once; a key still held from closing the menu counts again once let go. C closes it by its hold, B by the
+  // menu's Back row or by picking the running game in the list (24 November: only C was held back, and that B pressed B in the game).
+  buttonsSwallowUntilReleased(KEY_A | KEY_B | KEY_C);
   gfx->fillScreen(RGB565_BLACK);
   bezelDirty = true;
   emuReanchorClock();

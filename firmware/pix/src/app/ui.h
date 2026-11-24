@@ -12,7 +12,7 @@ constexpr uint16_t uiRgb(int r, int g, int b) {
   return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
 }
 constexpr uint16_t UI_WHITE = uiRgb(255, 255, 255);
-constexpr uint16_t UI_DIM = uiRgb(196, 190, 226);
+constexpr uint16_t UI_DIM = uiRgb(172, 172, 172);  // quiet text: the grey of the menus (board_menu_look.h)
 
 enum UiFontId { UI_FONT_SMALL, UI_FONT_BODY, UI_FONT_HEAD };
 
@@ -43,4 +43,5 @@ void uiStrokeRound(int x, int y, int w, int h, int radius, int thickness, uint16
 // Text, UTF-8, drawn with its baseline at y. Characters outside the atlas show as a dot.
 void uiText(UiFontId font, int x, int y, const char *text, uint16_t colour);
 void uiTextCentered(UiFontId font, int centreX, int y, const char *text, uint16_t colour);
+int uiTextWidth(UiFontId font, const char *text);
 void uiTextRight(UiFontId font, int rightX, int y, const char *text, uint16_t colour);

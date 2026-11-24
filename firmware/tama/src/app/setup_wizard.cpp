@@ -8,9 +8,9 @@
 #include "calibration.h"
 #include "display.h"
 #include "ui.h"
+#include <board_menu_look.h>
 
-constexpr uint16_t COLOUR_ARROW = uiRgb(255, 80, 200);
-constexpr uint16_t COLOUR_KEY = uiRgb(150, 230, 160);
+constexpr uint16_t COLOUR_ARROW = MENU_ACCENT, COLOUR_KEY = MENU_QUIET;  // the menus' colours (board_menu_look.h)
 constexpr uint32_t SERIAL_KEY_MS = 150;
 
 // "Which way up is the screen?" — an arrow that has to point up.
@@ -24,9 +24,8 @@ static void drawDirectionScreen(uint16_t *canvas) {
   }
   uiFillRect(240 - 24, HEAD_BOTTOM, 49, 70, COLOUR_ARROW);
   uiTextCentered(UI_FONT_HEAD, 240, 262, "Screen direction", UI_WHITE);
-  uiTextCentered(UI_FONT_BODY, 240, 318, "The arrow must point up.", UI_WHITE);
-  uiTextCentered(UI_FONT_BODY, 240, 380, "B   turn the picture around", COLOUR_KEY);
-  uiTextCentered(UI_FONT_BODY, 240, 420, "A or C   it is right", COLOUR_KEY);
+  uiTextCentered(UI_FONT_BODY, 240, 380, "Select B to change the orientation", COLOUR_KEY);  // the owner's words, 24 November
+  uiTextCentered(UI_FONT_BODY, 240, 420, "Select A or C to confirm orientation", COLOUR_KEY);
   uiPush(canvas, 0, UI_H);
 }
 
@@ -70,11 +69,7 @@ void setupWizardRun(uint16_t *given) {
     Serial.println("[setup] touch calibration");
     calibrationRun(canvas);  // C cancels it; the wizard counts as done either way (the menu can run it again)
   }
-  if (boardRtcPresent() && !boardRtcValid()) {
-    Serial.println("[setup] time");
-    if (!timeSetRun(canvas, true))
-      prefs.putBool("rtcskip", true);  // skipped: the menu has the entry
-  }
+  // (no time question: the board has no time of its own to set any more, boardtime.cpp)
   boardMarkSetupDone();
   if (!given)
     uiCanvasFree(canvas);
@@ -85,6 +80,4 @@ void setupWizardRun(uint16_t *given) {
 void setupWizardRunIfNeeded() {
   if (boardNeedsFirstRunSetup())
     setupWizardRun();
-  else
-    boardTimeBootPrompt();  // a board that was set up before the clock existed (or lost its power) is asked for the time once
 }

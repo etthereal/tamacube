@@ -9,6 +9,7 @@
 #include "screen.h"
 #include "sound.h"
 #include "ui.h"
+#include <board_menu_look.h>
 
 // The reader task's context pointer, by ROM (tools/pix/README.md "Download codes").
 static uint32_t readerPointerAt() {
@@ -30,38 +31,20 @@ bool downloadReaderOn() {
   return (word[0] | word[1] | word[2] | word[3]) != 0;
 }
 
-// ---- the list: the same panel, colours and keys as the menu (menu.cpp) -----------------------------------------------------------
-constexpr int MENU_X = 30, MENU_Y = 62, MENU_W = 420, MENU_H = 372, MENU_RADIUS = 30;
-constexpr int TITLE_Y = 108, FOOTER_Y = 430, ROW_TOP = 126, ROW_H = 34, ROWS = 8;
-constexpr uint16_t COLOUR_PANEL = uiRgb(18, 14, 38);
-constexpr uint16_t COLOUR_PANEL_EDGE = uiRgb(120, 100, 200);
-constexpr uint16_t COLOUR_SELECTION = uiRgb(110, 84, 214);
-constexpr uint16_t COLOUR_VALUE = uiRgb(150, 230, 160);
-constexpr uint32_t REPEAT_AFTER_MS = 450, REPEAT_EVERY_MS = 90;
+// ---- the list: the look and the keys of every menu (TamaBoard's board_menu_look.h and board_menu.h) -------------------------------
 
-// One page of a list: `count` rows from the callback, the selected one lit, the window following it.
-static void drawList(uint16_t *canvas, const char *title, int count, int selected, const char *(*label)(int), const char *(*value)(int)) {
+// One page of a list: `count` rows from the callback, the selected one lit and kept in the middle. `choose`: what B does here.
+static void drawList(uint16_t *canvas, const char *title, int count, int selected, const char *(*label)(int), const char *(*value)(int),
+                     const char *choose) {
   memset(canvas, 0, (size_t)UI_W * UI_H * 2);
-  uiFillRound(MENU_X, MENU_Y, MENU_W, MENU_H, MENU_RADIUS, COLOUR_PANEL, 16);
-  uiStrokeRound(MENU_X, MENU_Y, MENU_W, MENU_H, MENU_RADIUS, 2, COLOUR_PANEL_EDGE, 12);
-  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, title, UI_WHITE);
-  int first = selected - ROWS / 2;
-  if (first > count - ROWS)
-    first = count - ROWS;
-  if (first < 0)
-    first = 0;
-  for (int row = 0; row < ROWS && first + row < count; row++) {
-    const int i = first + row, top = ROW_TOP + row * ROW_H, baseline = top + 22;
-    if (i == selected)
-      uiFillRound(48, top, 384, 30, 12, COLOUR_SELECTION, 16);
-    uiText(UI_FONT_BODY, 68, baseline, label(i), UI_WHITE);
-    if (value)
-      uiTextRight(UI_FONT_BODY, 418, baseline, value(i), COLOUR_VALUE);
+  menuLookTitle(title);
+  const int first = menuLookScroll(selected, MENU_LIST_ROWS, count);
+  menuLookScrollBar(MENU_ROW_TOP, MENU_LIST_ROWS * MENU_LIST_ROW_H, MENU_LIST_ROWS, count, first);
+  for (int row = 0; row < MENU_LIST_ROWS && first + row < count; row++) {
+    const int i = first + row;
+    menuLookRow(MENU_ROW_TOP + row * MENU_LIST_ROW_H, MENU_LIST_ROW_H, i == selected, label(i), value ? value(i) : nullptr);
   }
-  char place[24];
-  snprintf(place, sizeof place, "%d / %d", selected + 1, count);
-  uiTextCentered(UI_FONT_SMALL, 240, FOOTER_Y - 22, place, UI_DIM);
-  uiTextCentered(UI_FONT_SMALL, 240, FOOTER_Y, "A  next        B  choose        C  back", UI_DIM);
+  menuLookHints(choose);
   uiPush(canvas, 0, UI_H);
 }
 
@@ -73,33 +56,29 @@ static Keys keysNow() {
   const unsigned mask = inputRawMask();  // (inputMask() keeps presses made while a menu is open from the toy)
   return {(mask & PIX_KEY_A) != 0, (mask & PIX_KEY_B) != 0, (mask & (PIX_KEY_C | PIX_KEY_SHUTTER)) != 0};
 }
+// The same as TamaBoard's board_menu.h counts them, with the keys sent over serial for testing.
+static uint8_t keyBits() {
+  const Keys k = keysNow();
+  return (uint8_t)((k.a ? MENU_KEY_A : 0) | (k.b ? MENU_KEY_B : 0) | (k.c ? MENU_KEY_C : 0) | menuSerialKeys());
+}
 
-// A list on the panel until B (returns the row) or C (returns -1). A held down runs on.
-static int pickFrom(uint16_t *canvas, const char *title, int count, int selected, const char *(*label)(int), const char *(*value)(int)) {
-  drawList(canvas, title, count, selected, label, value);
-  Keys previous = {true, true, true};  // whatever is down now does not count until it has been let go
-  uint32_t aSince = 0, aRepeat = 0;
+// A list on the panel until B (returns the row) or C held (returns -1), with the keys of every menu (the owner, 24 November: the menus
+// consistent, whatever they are; this list had its own: A next, any press of C back): A down, a held A runs on, a short C up.
+static int pickFrom(uint16_t *canvas, const char *title, int count, int selected, const char *(*label)(int), const char *(*value)(int),
+                    const char *choose) {
+  drawList(canvas, title, count, selected, label, value, choose);
+  MenuKeys keys;
+  menuKeysBeginWith(&keys, keyBits());  // whatever is down now does not count until it has been let go
   for (;;) {
-    const Keys keys = keysNow();
-    const uint32_t now = millis();
-    bool next = keys.a && !previous.a;
-    if (next)
-      aSince = now, aRepeat = now + REPEAT_AFTER_MS;
-    if (keys.a && previous.a && aSince && (int32_t)(now - aRepeat) >= 0) {
-      next = true;
-      aRepeat = now + REPEAT_EVERY_MS;
+    const uint8_t events = menuKeysPollWith(&keys, keyBits());
+    if (events & (MENU_DOWN | MENU_UP)) {
+      selected = menuStep(selected, events, count);
+      drawList(canvas, title, count, selected, label, value, choose);
     }
-    if (!keys.a)
-      aSince = 0;
-    if (next) {
-      selected = (selected + 1) % count;
-      drawList(canvas, title, count, selected, label, value);
-    }
-    if (keys.b && !previous.b)
+    if (events & MENU_CHOOSE)
       return selected;
-    if (keys.c && !previous.c)
+    if (events & MENU_BACK)
       return -1;
-    previous = keys;
     delay(15);
   }
 }
@@ -117,7 +96,7 @@ static const char *itemLabel(int i) {
   return DOWNLOAD_ITEMS[DOWNLOAD_GROUPS[groupShown].first + i].name;
 }
 
-// The groups, then a group's items. The item chosen, or nullptr (C at the groups).
+// The groups, then a group's items. The item chosen, or nullptr (C held at the groups).
 static const DownloadItem *runList() {
   static int lastGroup = 0, lastItem[DOWNLOAD_GROUP_COUNT];
   uint16_t *canvas = uiCanvasAlloc();
@@ -128,11 +107,11 @@ static const DownloadItem *runList() {
   uiSetTarget(canvas);
   const DownloadItem *chosen = nullptr;
   for (;;) {
-    const int group = pickFrom(canvas, "Download", DOWNLOAD_GROUP_COUNT, lastGroup, groupLabel, groupValue);
+    const int group = pickFrom(canvas, "Download", DOWNLOAD_GROUP_COUNT, lastGroup, groupLabel, groupValue, "open");
     if (group < 0)
       break;
     lastGroup = groupShown = group;
-    const int item = pickFrom(canvas, DOWNLOAD_GROUPS[group].name, DOWNLOAD_GROUPS[group].count, lastItem[group], itemLabel, nullptr);
+    const int item = pickFrom(canvas, DOWNLOAD_GROUPS[group].name, DOWNLOAD_GROUPS[group].count, lastItem[group], itemLabel, nullptr, "download");
     if (item < 0)
       continue;
     lastItem[group] = item;

@@ -143,18 +143,12 @@ void clocksSave() {
   prefs.putLong64(gameKey("pxwall"), boardNowUs());
 }
 
-// The board's time since clocksSave(), in toy ticks; 0 when it cannot be known (a power cut since, or nothing saved).
+// The time to move the toy's clock on by at the start, in toy ticks: none. It was the board's time since clocksSave() where the board
+// knew it (an app switch, a restart, the menu's power off on USB: the system time runs on across those), so the time away was made up.
+// The owner, 24 November: "while a game is not running, its time should stand still", for every game: the toy comes back at the
+// time it was left at, as it already did after a power cut and as the Smart does.
 static int64_t ticksSinceSave() {
-  const esp_reset_reason_t why = esp_reset_reason();
-  const bool timeRanOn = why == ESP_RST_SW || why == ESP_RST_DEEPSLEEP || why == ESP_RST_PANIC || why == ESP_RST_INT_WDT ||
-                         why == ESP_RST_TASK_WDT || why == ESP_RST_WDT;
-  const int64_t saved = prefs.getLong64(gameKey("pxwall"), 0), now = boardNowUs();
-  if (!timeRanOn || saved <= 0 || now < saved) {
-    Serial.printf("[pix] time since the last run: not known (reset reason %d)\n", (int)why);
-    return 0;
-  }
-  Serial.printf("[pix] time since the last run: %lld s\n", (long long)((now - saved) / 1000000));
-  return (now - saved) * (int64_t)PIX_TICKS_PER_SECOND / 1000000;
+  return 0;
 }
 
 // ---- stopping with a message ----------------------------------------------------------------------------------------------------

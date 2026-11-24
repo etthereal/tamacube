@@ -12,7 +12,7 @@ bool menuRun(SwitchRequest *request);
 // openedFromSmart / openedFromPix: that app is shown as the game being played, and is where the list starts.
 bool menuRunGameList(SwitchRequest *request, bool openedFromSmart = false, bool openedFromPix = false);
 
-// The dimmed game and the panel, for other menus (the download menu). `full` draws it anew, else the part below the title is restored
+// The dimmed game and the sheet over it, for other menus (the download menu). `full` draws it anew, else the part below the title is restored
 // from a copy kept in PSRAM. menuCacheAcquire makes that copy if there is none: true if it did, which then goes to menuCacheRelease.
 bool menuCacheAcquire();
 bool menuCacheReady();
@@ -31,9 +31,6 @@ void menuServiceSerial(const uint16_t *canvas);  // serial a / b / c press that 
 // The keys of every list in the menus, the same in all three apps: TamaBoard's board_menu.h. These read this app's buttons.
 void menuKeysBegin(MenuKeys *k);
 uint8_t menuKeysPoll(MenuKeys *k);  // MENU_* bits: what the keys ask for on this pass
-// The line under a list; `choose` is what B does there ("choose", "change", "install" ...).
-void menuKeysHint(int y, const char *choose, const char *back = "back");
-
 // Call every pass of the main loop: opens the menu once C has been held alone for 2 seconds. If the owner picks another
 // game this saves and restarts into it (and does not return); otherwise it resumes the game. True if the menu was shown.
 bool menuCheckHold();
