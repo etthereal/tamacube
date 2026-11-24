@@ -258,13 +258,14 @@ static bool linkShouldHold() {
 // [flag],%r5 ... add %r4,1 / ld.b [timer],%r4; the flag it writes is the device row's sleep_flag in all ten ROMs). Holding that byte at
 // 0, as a key press does, keeps the game awake: ten minutes on the PC for each, the room animating on. The addresses were read from
 // that code in each ROM and are listed by reset vector, so a build that is not listed keeps the old behaviour and nothing is written
-// to an address that was not checked. (The Japanese iD L and the iD v43 dump were not at hand.)
+// to an address that was not checked. (The iD v43 dump was not at hand.)
 struct IdleTimer {
   uint32_t resetVector, address;
 };
 static const IdleTimer IDLE_TIMERS[] = {
     {0x024FDFE6u, 0x00001455u},  // P's
     {0x024CAA72u, 0x000840E1u},  // iD L E
+    {0x024CA8FEu, 0x000840E1u},  // iD L (Japanese): the same check at the same addresses; on the PC only seen on its clock-set screen
     {0x024BD18Au, 0x000840E1u},  // iD L 15th
     {0x024C14F6u, 0x000840E1u},  // Spacey
     {0x00C907FAu, 0x0008406Du},  // iD
