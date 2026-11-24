@@ -24,6 +24,7 @@
 #include "e0c6.h"
 #include "tamago.h"
 #include "spinwait.h"
+#include "storepoint.h"
 
 static void applyBoardTime();
 static bool calendarOffBoardTime();
@@ -1082,6 +1083,7 @@ void emulationLoop() {
   wakeScreenOnAttentionCall();
   displayUpdateWakePolicy();
   pettingPoll();
+  storePointPoll();
   const uint32_t ms = millis();
   saveWhenDue(ms);
   printStats(ms, nowUs);
