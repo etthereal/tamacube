@@ -12,7 +12,7 @@ Tamagotchi keys; the sound goes out of the board's speaker.
 | Tamagotchi **4U / 4U+** | real-time, sound; TOUCH, bingo and gashapon touches run at the toy's own speed, and a finger held on the screen is a store NFC point; no board-to-board link |
 | Tamagotchi **Meets** | real-time, sound (own ARM core) |
 | Tamagotchi **Smart** | separate app on the same chip, about real-time, experimental |
-| Tamagotchi **Pix Party** and **Pix** (the Sonix-chip dumps) | third app on the same chip (ARM core of its own): runs at the toy's pace on its everyday screens, with sound and saves; busy scenes run slower, and the toy's clock is made up afterwards. The camera sees a picture from the card, and download codes are picked from a list |
+| Tamagotchi **Pix Party** and **Pix** (the Sonix-chip dumps) | third app on the same chip (ARM core of its own): runs at the toy's pace on its everyday screens, with sound and saves; its busiest scenes run 10 to 20% slower with an occasional short stutter, and the toy's clock is made up afterwards. The camera sees a picture from the card, and download codes are picked from a list |
 
 Saved games live where the real handheld keeps them: inside the ROM file on the microSD card. A full snapshot of the emulator is also
 kept in the chip's flash, so the game continues exactly where you left it after a restart or a power-off.
