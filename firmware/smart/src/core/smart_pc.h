@@ -192,7 +192,11 @@ static UNSP_HOT uint16_t io_read(UnspCore *c, uint32_t a)
     case 0x7868: if (touch_now(cur_instr) & 16) v &= ~4u; else v |= 4u; break;        /* the one real button (middle, under the screen): bit 2, active low (TOUCHES mask 16) */
     case 0x78a1: v = (uint16_t)((v & ~0x402) | ((io[0xb2] & 0x8000) ? 0x400 : 0) | ((sbus_reg[0x40] & 0x0f) ? 0x02 : 0)); break;
     case 0x78c3: if (i2c.started && i2c.mode == 2) { v = rtc_read_reg(c, i2c.reg++); io[i] = v; } break;
-    case 0x78ec: v = (uint16_t)(c->cycles / 8); break;      /* free-running timer counter (the firmware's delay loops wait for it to change) */
+    case 0x78b2: v = io[0xb2]; break;                      /* TimeBase C with its bit-15 tick flag (kept in io[0xb2]): the interrupt routine at 0x911c reads it here */
+    case 0x78ec: v = (io[0x8e8] & 7) ? (uint16_t)(c->cycles / 8) : (uint16_t)(uint64_t)((double)c->cycles * (48e6 / cpu_hz)); break;
+        /* free-running timer counter (the firmware's delay loops wait for it to change). With clock source 0 (0x78e8 = 0xa060) it counts the
+         * chip's 48 MHz: before Connect > SPEAK / LISTEN the game times it against the TimeBase C ticks (0x074012: 384 ticks, each 43,124 to
+         * 50,624 counts apart) and, at any other rate or without the flag above, waited there for ever on a black screen */
     case 0x79a1: v = (v | 0x8000) & ~0x30; break;          /* SPI flash controller: command done, no error */
     }
     { static int init; static uint32_t lo, hi; static uint64_t from; if (!init) { init = 1; const char *e = getenv("IORLOG"); if (e) { sscanf(e, "%x-%x:%llu", &lo, &hi, (unsigned long long *)&from); } } if (hi && a >= lo && a <= hi && cur_instr >= from) fprintf(stderr, "  IORD %04x = %04x pc %06x instr %llu\n", a, v, last_pc, (unsigned long long)cur_instr); }
