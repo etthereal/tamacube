@@ -9,7 +9,7 @@ Tamagotchi keys; the sound goes out of the board's speaker.
 | Tamagotchi **Plus Color** (v040 English, Hexagontchi) | real-time, sound, board-to-board link (touch petting is switched off for now) |
 | Tamagotchi **iD L** (Japanese and English), **iD**, **P's** | real-time, sound, board-to-board link |
 | Tamagotchi **iD L 15th Anniversary**, **Princess Spacey**, **iD Melody** | real-time, sound; board-to-board link not tested |
-| Tamagotchi **4U / 4U+** | real-time, sound; bingo and gashapon touches work but take about 20 s (the TOUCH screens run at about 15% speed); no board-to-board link |
+| Tamagotchi **4U / 4U+** | real-time, sound; TOUCH, bingo and gashapon touches run at the toy's own speed, and a finger held on the screen is a store NFC point; no board-to-board link |
 | Tamagotchi **Meets** | real-time, sound (own ARM core) |
 | Tamagotchi **Smart** | separate app on the same chip, about real-time, experimental |
 | Tamagotchi **Pix Party** and **Pix** (the Sonix-chip dumps) | third app on the same chip (ARM core of its own): runs at the toy's pace on its everyday screens, with sound and saves; busy scenes run slower, and the toy's clock is made up afterwards. The camera sees a picture from the card, and download codes are picked from a list |

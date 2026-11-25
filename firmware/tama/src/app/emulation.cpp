@@ -6,6 +6,7 @@
 #include "../core/idle.h"
 #include "../core/linkff.h"
 #include "../core/psspin.h"
+#include "../core/nfcspin.h"
 #include "audio.h"
 #include "battery_meter.h"
 #include "boardtime.h"
@@ -305,46 +306,13 @@ static void tickPeripherals(bool *hold) {
   tickUs += esp_timer_get_time() - t;
 }
 
-// On its TOUCH screens the 4U polls its NFC chip non-stop at 30 MHz, about 60 times what can be interpreted: they ran at 2% of real time. Each
-// instruction of that driver counts for more emulated time instead: they now run at about 15%, and a bingo touch completes. The chip's answers
-// take fewer emulated cycles than one such instruction, so the driver still gets them long before its timeouts.
-constexpr uint32_t NFC_DRIVER_4UP = 0x0252C400, NFC_DRIVER_4U = 0x024F4250, NFC_DRIVER_BYTES = 0x2000;
-constexpr uint32_t NFC_DRIVER_EXTRA_CYCLES = 63;  // more doesn't help: 400 stayed under 20%, and the driver's own delay loops kept its start-up after a boot that slow for over 10 s
-constexpr double NFC_DRIVER_QUIET_SECONDS = 0.25;
-static uint32_t nfcDriverLo = 0xFFFFFFFF;  // nothing but the 4U family has it (checked by value: E->pc - 0xFFFFFFFF is E->pc + 1, so every pc below 0x1FFF matched it)
-
-// Each wake-up restarts the NFC chip through plain delay loops ("nop ; add r4,1 ; cmp r4,rN ; jrule back", up to 50,000 rounds): milliseconds at 30 MHz,
-// seconds here, with the note that was playing held all that time (the attention call). They jump ahead with the same emulated time; the last rounds run.
-constexpr uint32_t NFC_DELAY_MAX_CYCLES = 1000;  // per step: under a tick, so interrupts stay on time
-constexpr uint32_t NFC_DELAY_MAX_ROUND_CYCLES = 40;  // more than this and something else (an interrupt) ran in that round
-
-static void skipNfcDelay(bool charged) {
-  static uint32_t head = 0;
-  static uint64_t cyclesAtHead = 0;
-  const uint32_t pc = E->pc;
-  if (mem_read16(E, pc) != 0 || mem_read16(E, pc + 2) != 0x6014)
-    return;
-  const uint16_t compare = mem_read16(E, pc + 4), branch = mem_read16(E, pc + 6);
-  if ((compare & 0xFF0F) != 0x2A04 || (branch != 0x16FD && branch != 0x17FD && branch != 0x0EFD))
-    return;
-  const uint64_t round = E->cycles - cyclesAtHead;
-  const bool measured = head == pc;
-  head = pc;
-  cyclesAtHead = E->cycles;
-  if (!measured || (E->pending_irq && E->f_ie))
-    return;
-  const uint32_t extra = charged ? 4 * NFC_DRIVER_EXTRA_CYCLES : 0;  // four steps a round: a delayed branch and its slot are one
-  if (round <= extra || round - extra > NFC_DELAY_MAX_ROUND_CYCLES)
-    return;
-  const uint32_t cost = (uint32_t)(round - extra);
-  const uint32_t limit = E->r[(compare >> 4) & 15];
-  if (limit > 0x100000 || E->r[4] + 1 >= limit)
-    return;
-  const uint32_t rounds = min(limit - 1 - E->r[4], NFC_DELAY_MAX_CYCLES / cost);
-  E->r[4] += rounds;
-  E->cycles += rounds * cost;
-  cyclesAtHead = E->cycles;
-}
+// While its reader listens (a TOUCH screen, a bingo or gashapon card, a store point) the 4U polls its NFC chip non-stop at 30 MHz: 23 million
+// instructions a second on the toy, about 60 times what can be interpreted here. Until 24 November each instruction of that driver counted
+// for 63 more cycles of emulated time, which got those screens from 2% to about 15% of real time but made every call into the driver last 45
+// times as long as on the toy (and had to be left off while a sound played). Now the driver runs in its own time and what it spins in is
+// skipped: the wait for each answer of the chip, the polling rounds that change nothing, and its delay loops (core/nfcspin.h).
+constexpr uint32_t NFC_DRIVER_4UP = 0x0252C400, NFC_DRIVER_4U = 0x024F4250;
+static void *nfcSpinMemory = nullptr;
 
 // The 4U's record search: up to 100 entries of 100 bytes, about 18 instructions each, called all the time. It was three quarters of what ran during an
 // attention call, which then played 30% slow: the toy is about 5 times this interpreter, and no time was left. It only reads, and is done here in one go.
@@ -817,6 +785,8 @@ static void stepOnce(bool traced) {
   }
   if (psspin_step(E, 1024))  // the English P's link wait loops: the rest of the tick passes (core/psspin.h)
     return;
+  if (nfcspin_step(E, TICK_CYCLES))  // the 4U's NFC polling loop went round and changed nothing: the rest of the tick passes (core/nfcspin.h)
+    return;
   if (game.isIdlFamily && idleDetector.armed && E->pc == idleDetector.cand_pc)
     idle_visit(E, &idleDetector);
   if (traced) {
@@ -833,13 +803,7 @@ static void stepOnce(bool traced) {
     if (lw.fast && linkff_step(E))
       fastForwards++;
   }
-  // Not while a sound plays: the game steps its sound between calls to this driver, and the extra time stretched a 135 ms chime into a slow tune.
-  if (nfcDriverLo != 0xFFFFFFFF && E->pc - nfcDriverLo < NFC_DRIVER_BYTES) {  // (the Plus Color's IR code in RAM at 0x00-0x5c ran 63 cycles an instruction slow: links failed, 2026-11-20)
-    const bool charged = E->emu_secs - E->tone_ev[(E->tone_ev_w - 1) % TONE_EV_N].t > NFC_DRIVER_QUIET_SECONDS;
-    if (charged)
-      E->cycles += NFC_DRIVER_EXTRA_CYCLES;
-    skipNfcDelay(charged);
-  }
+  nfcspin_delay(E);
   if (E->pc == recordSearchPc || recordVerify.active)
     stepRecordSearch();
   if (E->pc == flashOnePc || E->pc == flashBlockPc || flashVerify.active)
@@ -965,6 +929,11 @@ static void printStats(uint32_t ms, uint64_t nowUs) {
                   (unsigned)recordEntries, (unsigned)recordOk, (unsigned)recordBad,
                   recordVerifyEntries ? (double)recordVerifyCycles / recordVerifyEntries : 0.0);
     recordCalls = recordEntries = 0;
+  }
+  if (nfcspin.wait_skips || nfcspin.ticks_skipped || nfcspin.delay_skips) {
+    Serial.printf("   nfc spin: ticks passed %u, loops stilled %u (compared %u), answer waits %u, delays %u\n", (unsigned)nfcspin.ticks_skipped,
+                  (unsigned)nfcspin.arms, (unsigned)nfcspin.shots, (unsigned)nfcspin.wait_skips, (unsigned)nfcspin.delay_skips);
+    nfcspin.ticks_skipped = nfcspin.arms = nfcspin.shots = nfcspin.wait_skips = nfcspin.delay_skips = 0;
   }
   if (flashCalls) {
     Serial.printf("   flash writes mode %d calls %u words %u ok %u bad %u\n", flashMode, (unsigned)flashCalls, (unsigned)flashWords,
@@ -1183,8 +1152,14 @@ void emulationBegin() {
   linkff_init(E);
   gameApplyConfig();
   if (E->dev.nfc_pn512) {
-    nfcDriverLo = !strcmp(E->dev.name, "4u") ? NFC_DRIVER_4UP : NFC_DRIVER_4U;
+    if (!nfcSpinMemory)
+      nfcSpinMemory = heap_caps_malloc(sizeof(NfcSpinShot), MALLOC_CAP_SPIRAM);
+    const int loops = nfcspin_init(E, !strcmp(E->dev.name, "4u") ? NFC_DRIVER_4UP : NFC_DRIVER_4U, nfcSpinMemory);
+    Serial.printf("[spin] NFC driver: %s, answer wait at %08x, %d polling loops\n", nfcspin.enabled ? "found" : "NOT FOUND (it runs as it is)",
+                  (unsigned)nfcspin.wait_pc, loops);
     findRecordSearch();
+  } else {
+    nfcspin.enabled = 0;
   }
   hle_big_cyc = 0;
   if (!irlog)
@@ -1211,6 +1186,11 @@ bool emulationCallPending() {
 void emulationPsSpinToggle() {  // with the generic spin switch (serial 's'): the P's link loops run like the game wrote them again
   psspin_enabled = !psspin_enabled && psspin_init(E);
   Serial.println(psspin_enabled ? "[spin] P's link loops on" : "[spin] P's link loops off");
+  if (E->dev.nfc_pn512 && nfcspin.wait_pc) {  // the 4U's NFC loops too: off, they run like the game wrote them (very slowly)
+    nfcspin.enabled = !nfcspin.enabled;
+    nfcspin.at = nfcspin.armed = nfcspin.in_irq = 0;
+    Serial.println(nfcspin.enabled ? "[spin] 4U NFC loops skipped" : "[spin] 4U NFC loops run as they are");
+  }
 }
 
 void emulationToggleLinkTrace() {
