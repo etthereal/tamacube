@@ -1,44 +1,42 @@
-# Tamacube
+<div align="center">
 
-**Supported games** (you need your own ROM dumps; none are included):
+# 🥚 Tamacube 🥚
 
-- Tamagotchi P1, P2
-- Tamagotchi Angel
-- Morino (Mori de Hakken), Umino (Umi de Hakken)
-- Genjintchi, Mothra
-- Tamaotch
-- Tama-Go
-- Tamagotchi Friends
-- Tamagotchi Plus Color, Hexagontchi
-- Tamagotchi iD, iD Melody
-- Tamagotchi iD L (Japanese and English), iD L Spacey, iD L 15th
-- Tamagotchi 4U, 4U+
-- Tamagotchi P's
-- Tamagotchi Meets: Fairy, Magic, Pastel, Sanrio, Fantasy, Sweets
-- Tamagotchi On: Fairy, Magic, Wonder Garden
-- Tamagotchi Smart
-- Tamagotchi Pix, Pix Party
+**A whole shelf of Tamagotchis, squeezed into one tiny ESP32-S3.**
 
-**Not supported:** Digimon V1, V2, V3 (they will get their own project, Digicube) and Yasashii (it needs eight buttons; the board has three).
+![Board](https://img.shields.io/badge/ESP32--S3-AMOLED_2.16%22-ff69b4?style=for-the-badge&logo=espressif&logoColor=white)
+![Handhelds](https://img.shields.io/badge/handhelds-33-ffb6c1?style=for-the-badge)
+![License](https://img.shields.io/badge/license-GPL--3.0-b57edc?style=for-the-badge)
+![Six seven](https://img.shields.io/badge/vibes-6_7-ffa94d?style=for-the-badge)
 
-Tamagotchi emulators for the **Waveshare ESP32-S3-Touch-AMOLED-2.16** (480x480 AMOLED, 16 MB flash, 8 MB PSRAM, microSD slot).
-The handheld's 128x128 picture is shown 3x as large in the middle of the panel; the three keys on the board are the three
-Tamagotchi keys; the sound goes out of the board's speaker.
+*feed it · clean it · love it · don't forget it · 6 7* 🤷
 
-| Handheld | Status |
-|---|---|
-| Tamagotchi **Plus Color** (v040 English, Hexagontchi) | real-time, sound, board-to-board link (touch petting is switched off for now) |
-| Tamagotchi **iD L** (Japanese and English), **iD**, **P's** | real-time, sound, board-to-board link |
-| Tamagotchi **iD L 15th Anniversary**, **Princess Spacey**, **iD Melody** | real-time, sound; board-to-board link not tested |
-| Tamagotchi **4U / 4U+** | real-time, sound; bingo and gashapon touches work but take about 20 s (the TOUCH screens run at about 15% speed); no board-to-board link |
-| Tamagotchi **Meets** | real-time, sound (own ARM core) |
-| Tamagotchi **Smart** | separate app on the same chip, about real-time, experimental |
-| Tamagotchi **Pix Party** and **Pix** (the Sonix-chip dumps) | third app on the same chip (ARM core of its own): runs at the toy's pace on its everyday screens, with sound and saves; busy scenes run slower, and the toy's clock is made up afterwards. The camera sees a picture from the card, and download codes are picked from a list |
+</div>
+
+## 💖 What it plays
+
+| | | |
+|---|---|---|
+| 🥚 P1, P2 | 👼 Angel | 🌳 Morino |
+| 🌊 Umino | 🦴 Genjintchi | 🦋 Mothra |
+| 🔔 Tamaotch | 🎮 Tama-Go | 👯 Friends |
+| 🌈 Plus Color | ⬡ Hexagontchi | 🏠 iD, iD Melody |
+| 🏡 iD L (JP + EN) | 🚀 iD L Spacey | 🎂 iD L 15th |
+| 🖐️ 4U, 4U+ | 💍 P's | 🧚 Meets: Fairy, Magic, Pastel, Sanrio, Fantasy, Sweets |
+| 🌸 On: Fairy, Magic, Wonder Garden | ⌚ Smart | 📸 Pix, Pix Party |
+
+Bring your own ROM dumps: none are included.
+
+## 🛠️ The board
+
+Runs on the **Waveshare ESP32-S3-Touch-AMOLED-2.16** (480x480 AMOLED, 16 MB flash, 8 MB PSRAM, microSD slot). The handheld's
+picture is shown 3x as large in the middle of the screen, the three keys on the board are the three Tamagotchi keys, and the sound
+comes out of the board's speaker.
 
 Saved games live where the real handheld keeps them: inside the ROM file on the microSD card. A full snapshot of the emulator is also
 kept in the chip's flash, so the game continues exactly where you left it after a restart or a power-off.
 
-## Quick start
+## 🚀 Quick start
 
 1. Install **Python 3** (https://www.python.org/downloads/, tick "Add python.exe to PATH").
 2. Plug the board into the PC with a USB cable.
@@ -67,7 +65,7 @@ board needs a card to play anything.
 
 The installer keeps everything you have on the board: saved games, per-game settings and the touch calibration are not touched.
 
-## Using it
+## 🎮 Using it
 
 The three keys along the top edge are **A** (left), **B** (middle, the power key), **C** (right).
 
@@ -81,18 +79,18 @@ The three keys along the top edge are **A** (left), **B** (middle, the power key
   The Smart app's menu has *Game selection*, *TamaSma Card*, *Speed*, *Brightness*, *Volume* and *Power off*. *TamaSma Card* puts one
   of the Smart's download cards into the game: copy your card images to the board with `python tools/smart_cards.py --port COM9 <folder>`,
   pick one in the menu, then in the game choose Connect, TamaSma Card, Download. The game installs the whole card itself. *Speed* "Toy" runs the game at the real
-  toy's pace (34.6 steps a second); "Fast" runs it at 60: quicker animations, sounds and taps, while the clock and the pet's needs keep real time.
+  toy's pace (34.6 steps a second); "Fast" runs it at 60: quicker animations, sounds and taps, while the clock and the Tamagotchi's needs keep real time.
   With its ROM on the card, the Smart goes on where it was after a switch or a power off, like the other games (its state is kept in
   `/smart.sav` until the next start); from the flash copy it starts again at its own Continue screen.
   The Pix app needs `/pix_party.bin` (the 8 MB dump) on the card; its saves go back into that file, and a switch or the menu's Power off
   keeps its state in `/pix.sav` until the next start. With `/pix_v3.bin` (the earlier Pix) on the card as well, *Pix version* in its menu
   switches between the two; each keeps its own game. The touch screen is its three buttons (left, middle, right third), keys A and B
   are A and B too, key C is the shutter (hold C 2 s: menu: *Game selection*, *Pix version*, *Camera picture*, *Brightness*, *Volume*,
-  *Power off*). All three buttons at once, which heals a sick pet, is two fingers in two different thirds or the three keys together.
+  *Power off*). All three buttons at once, which heals a sick Tamagotchi, is two fingers in two different thirds or the three keys together.
   The camera sees a picture from `/pix_camera/` on the card: make one with `python tools/pix/camera_picture.py photo.jpg` (without one
   the camera sees black). Where the toy would read a download code with its camera, the board shows a list of the catalogue's items
   to pick from with the buttons. Like the toy, it switches itself off after about 25 s without a press: a key wakes it (the touch
-  screen sleeps while the toy is off). While it is off the pet lives on in real time and its calls still sound.
+  screen sleeps while the toy is off). While it is off the Tamagotchi lives on in real time and its calls still sound.
 * Battery level and charging state are shown in the top right while the handheld's screen is on.
 * On battery the board light-sleeps while the handheld is idle with its screen off. How long the cell lasts then depends mostly on the
   microSD card, which is always powered: with a 128 GB card that drew over 20 mA at rest the whole board used about 3 % of the cell an
@@ -100,19 +98,19 @@ The three keys along the top edge are **A** (left), **B** (middle, the power key
 * On battery a lit screen dims after a minute without a key press (any key brings it back), and the battery level is logged every 10 minutes;
   serial `u` prints the log and the drain per hour.
 
-### Plus Color: petting
+### 🌈 Plus Color: petting
 
 Rub the Tamagotchi left and right in the room and hearts float up from your finger. **Tap or hold a finger on the room** and the
 Tamagotchi snaps to the middle with the game's red "!", comes up to the glass and plays its animation. Then stroke it left and right:
 the face changes, hearts follow your finger, and after twenty strokes the game's win fanfare plays and it goes back to the room.
 It is all drawn by the game's own renderer from the game's own pictures. Details: [`docs/FEATURES.md`](docs/FEATURES.md).
 
-### Linking two boards
+### 🤝 Linking two boards
 
 Flash both boards, start the same kind of game on both, open the game's Link menu on both (for Plus Color: Link, Tamagotchi Color,
 "Waiting...") and press B on one of them. The boards find each other over Wi-Fi (ESP-NOW) and carry the infrared pulses between them.
 
-## Folder map
+## 🗂️ Folder map
 
 ```
 INSTALL.bat, install.py     the installer (asks for the COM port, flashes, copies ROMs)
@@ -133,7 +131,7 @@ tools/                      build.py, console.py, sdput.py / sdget.py / cardcopy
 docs/                       architecture, hardware, features, serial commands, notes from the development
 ```
 
-## Building from source
+## 🔧 Building from source
 
 Needs [arduino-cli](https://arduino.github.io/arduino-cli/). The first build takes several minutes.
 
@@ -150,7 +148,7 @@ was unexpected at this time"). A directory junction to the project (`mklink /J C
 The results are copied to `prebuilt/` (with a `manifest.json`), which is what `install.py` flashes. Flash layout and partitions:
 [`docs/HARDWARE.md`](docs/HARDWARE.md).
 
-## Serial tools
+## 🔌 Serial tools
 
 USB serial at 115200 baud. `python tools/console.py` is a terminal that also saves screenshots (`:shot`). `python tools/sdput.py`
 copies a file to the card; `python tools/sdget.py` fetches one from it (Smart app); `python tools/cardcopy.py` copies the whole card
@@ -160,7 +158,7 @@ before you type one.
 
 Picking up work on the Smart app, the card handling or the iD L-family saves? Start with [`docs/HANDOVER-2026-11.md`](docs/HANDOVER-2026-11.md): what changed in November 2026, how far each change is checked, and what is open. For the Pix: [`tools/pix/README.md`](tools/pix/README.md), the notes of its whole development in order.
 
-## Troubleshooting
+## 🩹 Troubleshooting
 
 * *The installer cannot talk to the chip*: unplug the cable, hold the **BOOT** button (key A) while plugging it in, run the installer
   again. Close any serial monitor first.
@@ -172,9 +170,18 @@ Picking up work on the Smart app, the card handling or the iD L-family saves? St
 * *The board was left running a game that misbehaves after switching ROMs*: send `W!` over the serial console to wipe the saved
   snapshot of the running game (the save inside the ROM file is kept).
 
-## Legal
+## ⚖️ Legal
 
 The emulator code is GPL-3.0 (it contains tamaemu, see [`NOTICE.md`](NOTICE.md)). **No ROMs are included**: you need dumps of handhelds you own
 (`roms/README.md` says which file is which handheld and how they are recognised). The Tamagotchi Smart app depends on code generated from
 the Smart's firmware, which is not distributed either, so it can only be built by someone who dumps their own Smart and runs `tools/smart`;
 `prebuilt/` therefore has the Tamagotchi and the Pix app but no Smart app.
+
+---
+
+<div align="center">
+
+Made with 💖 (and a lot of beeps) by Ciptdom and maragotchi.<br>
+If your Tamagotchi is hungry, that's on you. 🍙
+
+</div>
