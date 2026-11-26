@@ -3,7 +3,8 @@
     python tools/webapp_release.py
 
 Run it after tools/build.py. Raise the number in firmware/tama/src/app/version.h first: the page only sees that number.
-The Smart app stays out: it contains code generated from a Smart dump (the same rule as publish_web in build.py).
+The Smart app is included when it has been built (tools/smart/README.md), but never committed: it contains code generated from a
+Smart dump, and .gitignore keeps webapp/firmware/smart.bin out (the same rule as prebuilt/smart.bin).
 """
 import hashlib
 import json
@@ -21,6 +22,9 @@ IMAGES = {
     "tama": ("tama/tama.ino.bin", 0x10000),
     "meets": ("meets/tama.ino.bin", 0x610000),
     "pix": ("pix/pix.ino.bin", 0xB10000),
+    # Built from code made from a Smart dump: written by your own copy of the page only. The repository's .gitignore keeps
+    # webapp/firmware/smart.bin out, and the page installs without it where it is missing.
+    "smart": ("smart/smart.ino.bin", 0x310000),
 }
 
 
@@ -29,6 +33,8 @@ def main():
     files = {}
     for name, (source, _) in IMAGES.items():
         path = os.path.join(BUILD, *source.split("/"))
+        if name == "smart" and not os.path.exists(path):
+            continue
         data = open(path, "rb").read()
         shutil.copy(path, os.path.join(DEST, name + ".bin"))
         files[name + ".bin"] = {"bytes": len(data), "md5": hashlib.md5(data).hexdigest()}

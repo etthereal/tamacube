@@ -5,6 +5,7 @@
 #include "battery_meter.h"
 #include "bezel.h"
 #include "buttons.h"
+#include "power.h"
 #include "game.h"
 #include "e0c6.h"
 #include "tamago.h"
@@ -16,6 +17,19 @@ PanelGfx *gfx = new DevkitPanel();
 static Arduino_DataBus *bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
 PanelGfx *gfx = new BoardPanel(bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEIGHT, 0, 0, 0, 0);  // keeps the loading screen through a switch
 #endif
+
+// The panel out of its sleep. Arduino_CO5300::displayOn waits 120 ms after display-on and 120 more after sleep-out, and the toy stood
+// still meanwhile (a Tama-Go call's first note held on: COM6, 26 November). The panel needs 5 ms after sleep-out before the next
+// command; the picture is painted with the brightness at nothing (hidePainting) and that alone takes longer than its 120 ms settling.
+void displayPanelWake() {
+#ifdef TAMA_BOARD_DEVKIT
+  gfx->displayOn();
+#else
+  bus->sendCommand(CO5300_C_SLPOUT);
+  delay(10);
+  bus->sendCommand(CO5300_C_DISPON);
+#endif
+}
 
 uint16_t *displayBand;
 static uint16_t (*prevFrame)[GRAM_W];  // the picture as last pushed to the panel
@@ -435,10 +449,12 @@ bool displayMonoScreenTick() {
   const bool alwaysOn = gameSettings.screenMode == SCREEN_ALWAYS_ON;
   if (!litSince)
     litSince = ms ? ms : 1;
+  bool wokeNow = false;
   if (monoDark) {
     const bool key = !buttonsIdle();
     if (key || calling || sound || alwaysOn) {
       monoDark = false;
+      wokeNow = true;
       litSince = ms ? ms : 1;
       if (key) {  // the key only wakes the screen: the game does not see it
         buttonsClear();
@@ -459,6 +475,11 @@ bool displayMonoScreenTick() {
   E->stay_awake = !monoDark;  // what panelOn() looks at
   E->lcd.sleep_out = true;
   E->lcd.disp_on = !monoDark;
+  // The panel itself on at once, and painted once. Left to the power step after the game's pass, the screen was painted while the panel
+  // was still switched off (lost), then all again: two frames (2 x 200 ms) that stopped the toy at the first note of a call, which held on
+  // for most of a second and the next three came out in a rush (the user's "notification too slow", COM6, 26 November).
+  if (wokeNow)
+    powerWakePanel();
   return monoDark;
 }
 

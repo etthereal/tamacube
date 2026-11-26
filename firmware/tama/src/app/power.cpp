@@ -123,7 +123,7 @@ static void setSleepHardware(bool sleeping, bool panelOff) {
     gfx->displayOff();
     panelAsleep = true;
   } else if (!panelOff && panelAsleep) {  // back on: repaint everything (writes while it slept are lost)
-    gfx->displayOn();
+    displayPanelWake();
     panelAsleep = false;
     bezelDirty = true;
     batteryMeterInvalidate();

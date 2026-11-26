@@ -1,12 +1,13 @@
 #include "bezel.h"
 
+#include "bezel_cow.h"
 #include "bezel_friends.h"
 #include "display.h"
 
 const char *const BEZEL_NAMES[BEZEL_COUNT] = {"None",     "Shell",    "Candy",      "Hearts",     "Clouds",
                                               "Stars",    "Bubbles",  "Strawberry", "Paws",       "Egg Pink",
                                               "Egg Mint", "Egg Lime", "Egg Blue",   "Egg Purple", "Egg Yellow",
-                                              "Friends"};
+                                              "Friends",  "Cow"};
 // Dimmer than the handheld's picture so the frame does not compete with the game. 20 and 40 since 20 November (the owner).
 const uint8_t BEZEL_LEVELS[BEZEL_LEVEL_COUNT] = {20, 40, 60, 80, 100};
 
@@ -255,7 +256,7 @@ static const EggPalette EGG_PALETTES[6] = {
      {62, 42, 6},
      {255, 240, 170}},  // yellow
 };
-constexpr int EGG_CORNER_RADIUS = 60;  // rounder than the other themes
+constexpr int EGG_CORNER_RADIUS = 40;  // the panel's own curve: at 60 the four corners showed black inside the shell's window (the user's photo, 26 November)
 constexpr int EGG_SPARKLE_SPACING = 26;
 
 // Sparkles sit in a row along each side of the picture (never touching the rim): thick at the top left, thinner down
@@ -350,6 +351,20 @@ static uint16_t eggPixel(int palette, const Cell &c) {
 
 // ---- friends: the frame is a picture (the sparkly shell with the little characters), stored as four strips ------------
 
+// A frame drawn as a picture (docs/bezel/*_border_480.png, made into four strips by docs/bezel/make_border_header.py).
+static uint16_t stripPixel(const uint16_t *top, const uint16_t *bottom, const uint16_t *left, const uint16_t *right, int x, int y) {
+  constexpr int R = LCD_Y0;  // frame thickness
+  if (y < R)
+    return top[y * LCD_WIDTH + x];
+  if (y >= LCD_HEIGHT - R)
+    return bottom[(y - (LCD_HEIGHT - R)) * LCD_WIDTH + x];
+  if (x < R)
+    return left[(y - R) * R + x];
+  if (x >= LCD_WIDTH - R)
+    return right[(y - R) * R + (x - (LCD_WIDTH - R))];
+  return 0;
+}
+
 static uint16_t friendsPixel(int x, int y) {
   constexpr int R = LCD_Y0;  // frame thickness
   if (y < R)
@@ -399,6 +414,8 @@ uint16_t bezelPixel(int theme, int x, int y) {
       return eggPixel(theme - 9, c);
     case 15:
       return friendsPixel(x, y);
+    case 16:  // the owner's cow print (26 November)
+      return stripPixel(COW_TOP, COW_BOTTOM, COW_LEFT, COW_RIGHT, x, y);
     default:
       return 0;
   }
@@ -414,6 +431,30 @@ uint16_t bezelBackground(int x, int y) {
   return (bezelOn && bezelTheme) ? bezelDim(bezelPixel(bezelTheme, x, y)) : 0;
 }
 
+// The lit frame as last worked out (the whole panel, in PSRAM): working it out pixel by pixel takes about 200 ms, and it was done each
+// time the screen came on, with the toy stopped meanwhile (the Tama-Go's call, 26 November). Kept for one theme and brightness.
+static uint16_t *litFrame = nullptr;
+static int litFrameTheme = -1, litFrameLevel = -1;
+
+static void prepareLitFrame() {
+  if (litFrameTheme == bezelTheme && litFrameLevel == bezelLevel)
+    return;
+  if (!litFrame)
+    litFrame = (uint16_t *)heap_caps_malloc((size_t)LCD_WIDTH * LCD_HEIGHT * 2, MALLOC_CAP_SPIRAM);
+  if (!litFrame)
+    return;
+  for (int y = 0; y < LCD_HEIGHT; y++) {
+    const bool pictureRows = y >= LCD_Y0 && y < LCD_Y0 + LCD_PX;
+    for (int x = 0; x < LCD_WIDTH; x++) {
+      if (pictureRows && x == LCD_X0)
+        x = LCD_X0 + LCD_PX;  // the picture's square is never taken from here
+      litFrame[(size_t)y * LCD_WIDTH + x] = bezelDim(bezelPixel(bezelTheme, x, y));
+    }
+  }
+  litFrameTheme = bezelTheme;
+  litFrameLevel = bezelLevel;
+}
+
 // Paints one rectangle of the frame through the band buffer. x0, y0, w and h must be even: the CO5300 ignores odd windows.
 static void fillFrameRect(int x0, int y0, int w, int h, bool lit) {
   if (!displayBand)
@@ -422,6 +463,10 @@ static void fillFrameRect(int x0, int y0, int w, int h, bool lit) {
   for (int y = y0; y < y0 + h; y += rowsPerPush) {
     const int rows = min(rowsPerPush, y0 + h - y);
     for (int r = 0; r < rows; r++) {
+      if (lit && litFrame && litFrameTheme == bezelTheme && litFrameLevel == bezelLevel) {
+        memcpy(displayBand + r * w, litFrame + (size_t)(y + r) * LCD_WIDTH + x0, (size_t)w * 2);
+        continue;
+      }
       for (int c = 0; c < w; c++)
         displayBand[r * w + c] = lit ? bezelDim(bezelPixel(bezelTheme, x0 + c, y + r)) : 0;
     }
@@ -436,6 +481,8 @@ void bezelDraw(bool lit) {
   bezelDraws++;
   if (!themed && bezelTheme == 0 && !bezelDirty)
     return;
+  if (themed)
+    prepareLitFrame();
   fillFrameRect(0, 0, LCD_WIDTH, LCD_Y0, themed);                                       // top
   fillFrameRect(0, LCD_Y0 + LCD_PX, LCD_WIDTH, LCD_HEIGHT - LCD_Y0 - LCD_PX, themed);   // bottom
   fillFrameRect(0, LCD_Y0, LCD_X0, LCD_PX, themed);                                     // left

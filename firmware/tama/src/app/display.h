@@ -30,6 +30,7 @@ bool displayPaintHidden();  // the screen is coming on and being painted with th
 void displayUpdateWakePolicy();
 // The Meets / On drive a backlight of their own (meets.cpp): the panel is lit exactly while the toy lights it, so no wake-up is second-guessed.
 void displayShowWhenLit();
+void displayPanelWake();  // the panel out of its sleep without the driver's 240 ms of waiting
 // What the game makes of its own backlight, 0 to 255 of the chosen brightness (255: the game has no say). The panel takes it at once.
 void displaySetGameBacklight(uint8_t scale);
 bool displayBacklightChanged();  // true once after it changed (power.cpp writes the brightness)

@@ -35,3 +35,5 @@ __pycache__/
 
 # The web app's character pictures are cut out of the game files (tools/make_art.mjs, tools/make_tamago_art.py): Bandai's art, made from your own dumps.
 /webapp/img/
+# ... and so is the web app's copy of it (tools/webapp_release.py puts it there for your own copy of the page only).
+/webapp/firmware/smart.bin

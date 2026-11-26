@@ -61,6 +61,12 @@ async function install() {
     for (const [name, fallback] of IMAGES) {
       images.push({ name, address: offsetOf(manifest, name, fallback), data: await fetchImage(source, manifest, name + ".bin") });
     }
+    // The Smart app goes in only where the release has it: it is built from code made from a Smart dump, so the copy on GitHub leaves it out.
+    if (manifest.files && manifest.files["smart.bin"]) {
+      try {
+        images.push({ name: "smart", address: offsetOf(manifest, "smart", 0x310000), data: await fetchImage(source, manifest, "smart.bin") });
+      } catch (error) { /* not next to this page: installed without it */ }
+    }
     const { connectLoader, writeImages, blankOtadata, finish } = await import("./flasher.js");
     images.push(blankOtadata());   // the board starts the Tamagotchi app, whichever app it was in
 
@@ -82,7 +88,7 @@ async function install() {
     }
     try {
       if (!/ESP32-S3/.test(session.chip)) throw new Error(`This is not an ESP32-S3 (it is ${session.chip}). Nothing was written.`);
-      await writeImages(session.loader, images, (fraction, text) => { progress(fraction); say(`${text}: ${Math.round(fraction * 100)}%. Do not unplug the board.`); });
+      await writeImages(session.loader, images, (fraction) => { progress(fraction); say(`Writing Tama: ${Math.round(fraction * 100)}%. Do not unplug the board.`); });
       flashed = true;
     } finally {
       await finish(session.loader, session.transport);
