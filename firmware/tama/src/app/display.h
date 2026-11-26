@@ -28,6 +28,12 @@ bool displayPaintHidden();  // the screen is coming on and being painted with th
 // real handheld's owner never sees that in a pocket, and on battery it costs power. So when the game's screen goes on without a key press
 // or a sound in the 3 s before, it is not shown until the owner presses a key or the game calls (a sound). "Always on" shows everything.
 void displayUpdateWakePolicy();
+// The Meets / On drive a backlight of their own (meets.cpp): the panel is lit exactly while the toy lights it, so no wake-up is second-guessed.
+void displayShowWhenLit();
+// What the game makes of its own backlight, 0 to 255 of the chosen brightness (255: the game has no say). The panel takes it at once.
+void displaySetGameBacklight(uint8_t scale);
+bool displayBacklightChanged();  // true once after it changed (power.cpp writes the brightness)
+uint8_t displayBrightnessFull();  // the panel brightness for the Brightness setting and the game's backlight together
 
 // The Tama-Go, Friends and first-generation games, once per loop pass before the keys are read. Their toys' LCD never turns off; in "Timer"
 // screen mode it goes dark after a minute without a key, and comes back on with a key (which only wakes it: the game does not get it) or

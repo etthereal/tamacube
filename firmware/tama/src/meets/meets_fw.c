@@ -150,7 +150,10 @@ static void find_countdown(MeetsCore *c, MeetsFw *f)
  *    twice with 0: 557,000 instructions, 25 ms on the toy and 290 here, most of the time before the first picture after a key;
  *  - the halfword fill (cmp r2,#0; bxeq lr; strh r0,[r1],#2; subs r2,#2; bne; bx lr);
  *  - the delay function's two inner loops (nops counted down in a byte): the Bluetooth driver's waits;
- *  - a 65535-pass wait that polls a halfword and goes round whatever it reads (Thumb; the visit's code). */
+ *  - a 65535-pass wait that polls a halfword and goes round whatever it reads (Thumb; the visit's code).
+ * And (2026-11-25) the clock change's settling waits: ldr r3,=5000; subs r3,r3,#1; bne, twice in every change of the CPU clock (two or three
+ * copies in each of the 12 builds, nothing else in their code has that loop). The hatching and an evolution change the clock four times;
+ * 80,000 instructions of their busiest ticks at the board's 1,200 a tick, some of them with interrupts off. All of them count (up to four). */
 static uint32_t gran_w(const uint8_t *m, uint32_t o) { uint32_t w; memcpy(&w, m + o, 4); return w; }
 static void find_loops(MeetsCore *c, MeetsFw *f)
 {
@@ -167,6 +170,7 @@ static void find_loops(MeetsCore *c, MeetsFw *f)
     uint32_t cmp_at[2] = {0, 0}, blank_at = 0; int cmp_hits = 0, blank_hits = 0;
     static const uint32_t FN[13] = {0, 0xe5933140u, 0xe3130a02u, 0x120000ffu, 0x01a00800u, 0x01a00820u, 0, 0xe582016cu, 0xe3c330f0u, 0xe38330a1u, 0, 0xe5823140u, 0xe12fff1eu};
     uint32_t at[4] = {0, 0, 0, 0}, fn = 0; int hits[4] = {0, 0, 0, 0};
+    uint32_t settle[4] = {0, 0, 0, 0}; int settle_hits = 0;
     for (uint32_t blk = 0; blk < FLASH_SCAN_SIZE; blk += MEETS_GRAN_SIZE) {
         const uint8_t *m = c->rom[blk >> MEETS_GRAN_SHIFT];
         if (!m || m == c->rom_ff) continue;
@@ -178,6 +182,10 @@ static void find_loops(MeetsCore *c, MeetsFw *f)
             else if (w == BLANK[0] && o + sizeof BLANK <= MEETS_GRAN_SIZE && !memcmp(m + o, BLANK, sizeof BLANK)) { blank_at = a; blank_hits++; }
             else if (w == FILL[0] && o + sizeof FILL <= MEETS_GRAN_SIZE && !memcmp(m + o, FILL, sizeof FILL)) { at[1] = a + 8; hits[1]++; }
             else if (w == DELAY[0] && o + sizeof DELAY <= MEETS_GRAN_SIZE && !memcmp(m + o, DELAY, sizeof DELAY)) { at[2] = a; hits[2]++; }
+            else if (w == 0xe2533001u && o >= 4 && o + 8 <= MEETS_GRAN_SIZE && gran_w(m, o + 4) == 0x1afffffdu && (gran_w(m, o - 4) & 0xFFFFF000u) == 0xe59f3000u) {
+                if (settle_hits < 4) settle[settle_hits] = a;                                   /* ldr r3,=N; subs r3,r3,#1; bne (the subs) */
+                settle_hits++;
+            }
             else if (w == 0xe3a04901u && o + 44 <= MEETS_GRAN_SIZE && gran_w(m, o + 4) == 0xe3a06000u && (gran_w(m, o + 8) & 0xFFFFF000u) == 0xe59f5000u
                      && !memcmp(m + o + 12, LCD, sizeof LCD)) {
                 const uint32_t lit = meets_rd32(c, a + 16 + (gran_w(m, o + 8) & 0xFFFu));         /* the function the loop calls: the panel's data-byte write */
@@ -197,6 +205,7 @@ static void find_loops(MeetsCore *c, MeetsFw *f)
     if (hits[3] == 1) f->lp_wait = at[3];
     if (cmp_hits == 1 || cmp_hits == 2) { f->lp_cmp[0] = cmp_at[0]; f->lp_cmp[1] = cmp_at[1]; }
     if (blank_hits == 1) f->lp_blank = blank_at;
+    if (settle_hits <= 4) memcpy(f->lp_settle, settle, sizeof settle);
 }
 
 /* The save code's loops, in the routines the firmware copies to SRAM (2026-11-23; done at the toy's pace by meets_core.c native_loop). A

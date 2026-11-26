@@ -131,7 +131,8 @@ void gameApplyConfig() {
   gameSettings.brightness = prefs.getUChar(settingKey("brt"), 3);
   if (gameSettings.brightness < BRIGHTNESS_MIN || gameSettings.brightness > BRIGHTNESS_MAX)
     gameSettings.brightness = 3;
-  gfx->setBrightness((uint8_t)(gameSettings.brightness * 51));
+  displaySetGameBacklight(255);  // a game with a backlight of its own says so once it runs (meets.cpp)
+  gfx->setBrightness(displayBrightnessFull());
   // "mts" = Manually select time (1: the firmware never touches the game's clock). Games that had the older "tft" (follow) switched off stay manual.
   const uint8_t legacyFollow = prefs.getUChar(settingKey("tft"), 1);
   gameSettings.followTime = prefs.getUChar(settingKey("mts"), legacyFollow ? 0 : 1) ? 0 : 1;

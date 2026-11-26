@@ -68,6 +68,17 @@ static bool frameIsBlank(const uint16_t *frame) {
 
 static uint32_t picturesSent = 0;  // pictures the firmware has sent to its LCD (the key buffer asks whether one came since a press)
 
+// The toy's backlight: channel 1 of its timer block as a PWM (C0020020 control, bit 13 = running; C0020028 the reload, 0xCBEB in every
+// build; C002002C the compare). Lit from the reload up to the compare: 0xCBEA is off, 0xE5F4 (half the period) the brightest of the
+// CONTRAST setting's four steps, then 0xE0BF, 0xDB89, 0xD654 (40, 30, 20 %). Returns 0 (off) to 255 (the brightest step).
+static int backlightLevel() {
+  const uint32_t control = core->tmr[0x20 >> 2], reload = core->tmr[0x28 >> 2] & 0xFFFF, compare = core->tmr[0x2C >> 2] & 0xFFFF;
+  if (!(control & 0x2000) || compare <= reload + 1)
+    return 0;
+  const uint32_t lit = (compare - reload) * 1000u / (0x10000u - reload);  // per mille of the period
+  return constrain((int)(lit * 255u / 500u), 1, 255);
+}
+
 static void onFlush(MeetsCore *c, void *) {
   const uint32_t pointer = meets_picture_addr(c);  // where the LCD transfer reads its 128 x 128 RGB565 picture from
   if (!pointer)
@@ -84,16 +95,9 @@ static void onFlush(MeetsCore *c, void *) {
     memcpy(&E->lcd.gram[y][0], frame + y * 128, 256);
 }
 
-// The connection chime (Download, App, Visit) is C-E-G two octaves below the menu sound's C-E-G: 262 / 330 / 392 Hz, the game's lowest notes.
-// The piezo-like filter turns a square wave that low into a buzz of clicks that sounds deep and distorted on the board's speaker, so those three
-// notes play two octaves up, like the menu sound (user's choice, 22 November). The other low sounds (the 185 Hz cancel beep, 294 Hz) stay as they are.
-static double chimeNote(double hz) {
-  static const double low[] = {261.8, 329.8, 392.0};
-  for (double n : low)
-    if (fabs(hz - n) < 1.5)
-      return hz * 4;
-  return hz;
-}
+// The connection chime (Download, App, Visit) used to be played two octaves up here by hand (22 November): the core worked its notes out
+// as 262 / 330 / 392 Hz. They are the menu sound's C-E-G, played while the toy runs at its fast clock: the core now follows that clock
+// for the pitch (meets_core.c TONE_HZ) and they arrive as 1047 / 1319 / 1568 Hz, like every other note of those scenes.
 
 static void pushToneEvent(double t, float hz, uint8_t on) {
   auto *ev = &E->tone_ev[E->tone_ev_w % TONE_EV_N];
@@ -134,7 +138,7 @@ static void onTone(MeetsCore *c, void *, int on, double hz, uint32_t ticks) {
   }
   if (t < lastOutput)
     t = lastOutput;
-  pushToneEvent(t, (float)chimeNote(hz), on ? 1 : 0);
+  pushToneEvent(t, (float)hz, on ? 1 : 0);
   lastTick = tick;
   lastOutput = t;
 }
@@ -303,6 +307,11 @@ void meetsStart() {
     core->rom[g] = E->ovl[g];  // the loaded granules (erased ones share the 0xFF page)
   core->ch2_div = 8;
   core->ipt = INSTRUCTIONS_PER_MS;
+  // The firmware runs its CPU four times faster (96 MHz) for the hatching's egg shake, an evolution and while its Bluetooth module is up,
+  // and the core follows that: work it only counts (a save's passes, a redraw's time) is over in a quarter of the ticks there. Before, the
+  // save inside the hatching and inside an evolution froze the scene and its music for 7 s where the toy takes about 2 ("hatch sound and
+  // animation slow", "slow sounds", 25 November). What the toy's flash chip itself takes is not known: 2 s is the CPU's share.
+  core->clock_model = 1;
   core->hle = 1;
   core->idle_passes = 1;
   core->on_flush = onFlush;
@@ -588,8 +597,9 @@ void meetsLoop() {
     // its screen dark (the panel lit up each time): a wake-up nobody asked for (no key, no sound) stays dark (displayUpdateWakePolicy).
     const bool awake = !core->powered_off;
     E->stay_awake = false;  // the "always on" setting does not apply: the toy has no screen of its own to keep on
-    if (E->lcd.disp_on != awake) {
-      E->lcd.disp_on = awake;
+    static bool wasAwake = true;
+    if (wasAwake != awake) {
+      wasAwake = awake;
       Serial.printf("[meets] %s (wake-ups so far %u)\n", awake ? "awake" : "asleep: screen off until a key or its alarm",
                     (unsigned)core->wakes);
       powerTestNote(awake ? "meets awake" : "meets asleep");
@@ -598,7 +608,27 @@ void meetsLoop() {
         holdSinceMs = millis();
       }
     }
-    displayUpdateWakePolicy();
+    // The panel is lit while the toy lights its own backlight, and as bright as the toy makes it (backlightLevel above). Woken by a key
+    // or for something to show (an egg hatching, a call, a poop) the firmware fades it in within 0.2 s; woken by its alarm only to look
+    // after the Tamagotchi it never lights it, and it puts it out 80 ms before it cuts its power. Until 25 November the panel went by
+    // the power alone and guessed which wake-ups to show from a key or a sound in the last 3 s: a poop was shown from its sound on, a
+    // second into the four the toy stays up for ("screen doesn't stay on long enough when poop").
+    const int level = awake ? backlightLevel() : 0;
+    static int levelBefore = -1;
+    if ((level > 0) != (levelBefore > 0))
+      Serial.println(level > 0 ? "[meets] backlight on" : "[meets] backlight off");
+    const int levelWas = levelBefore;
+    levelBefore = level;
+    if (level > 0) {
+      displaySetGameBacklight((uint8_t)level);
+      // A step of the CONTRAST setting on a lit screen goes to the panel now. Left to the power code it was written at its next look at
+      // the battery, seconds later: four quick presses showed as one jump ("it only sets the highest or the lowest", 25 November). Not
+      // while the screen is coming on: that painting is done with the brightness at nothing and ends at the new level by itself.
+      if (levelWas > 0 && level != levelWas && !displayPaintHidden())
+        gfx->setBrightness(displayBrightnessFull());
+    }
+    E->lcd.disp_on = level > 0;
+    displayShowWhenLit();
     // The picture goes to the panel on the other core (display.cpp) and the toy's ticks carry on meanwhile: a whole picture takes about
     // 23 ms, in which the ticks used to wait and then make up with the least they may run. Nothing else may draw until it is out, so the
     // rest of this pass waits here.

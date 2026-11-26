@@ -808,7 +808,7 @@ static bool changeSetting(int row) {
     case ROW_BRIGHTNESS:
       gameSettings.brightness =
           gameSettings.brightness >= BRIGHTNESS_MAX ? BRIGHTNESS_MIN : gameSettings.brightness + 1;
-      gfx->setBrightness((uint8_t)(gameSettings.brightness * 51));
+      gfx->setBrightness(displayBrightnessFull());
       gameSaveSetting("brt", gameSettings.brightness);
       Serial.printf("[settings] brightness: %d%%\n", gameSettings.brightness * 20);
       return false;

@@ -194,8 +194,9 @@ static void updateDimming(bool onBattery, uint32_t ms) {
     litSince = ms;
   const uint32_t lastActive = max(buttonsLastActivityMs(), litSince);
   const bool wantDim = onBattery && lit && ms - lastActive > DIM_AFTER_MS;
-  const int full = gameSettings.brightness * 51;
-  if (lit && (!wasLit || wantDim != dimmed)) {
+  const int full = displayBrightnessFull();
+  const bool levelChanged = displayBacklightChanged();  // the game moved its own backlight (the Meets / On's CONTRAST, its fade at a wake-up)
+  if (lit && (!wasLit || wantDim != dimmed || levelChanged)) {
     gfx->setBrightness((uint8_t)(wantDim ? max(DIM_FLOOR, full * DIM_PERCENT / 100) : full));
     if (wantDim != dimmed)
       Serial.println(wantDim ? "[pwr] no key for a minute on battery: screen dimmed" : "[pwr] screen back to full brightness");

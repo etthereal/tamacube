@@ -58,6 +58,33 @@ void displayUpdateWakePolicy() {
   litBefore = lit;
 }
 
+void displayShowWhenLit() {
+  wakeSuppressed = false;
+}
+
+// ---- the panel's brightness ---------------------------------------------------------------------------------------------------------
+// The Brightness setting (1 to 5) times the game's own backlight level where it has one. The Meets / On's CONTRAST setting is a backlight
+// level (four steps, 50 down to 20 % of its timer's period): with nothing listening to it, changing it in the game did nothing ("brightness
+// setting doesn't work in game", 25 November). A lit screen never goes below BRIGHTNESS_FLOOR, so the lowest step of both stays readable.
+constexpr int BRIGHTNESS_FLOOR = 14;
+static uint8_t gameBacklight = 255;
+static volatile bool backlightChanged = false;
+uint8_t displayBrightnessFull() {
+  const int full = gameSettings.brightness * 51 * gameBacklight / 255;
+  return (uint8_t)(gameBacklight ? max(full, BRIGHTNESS_FLOOR) : 0);
+}
+void displaySetGameBacklight(uint8_t scale) {
+  if (scale == gameBacklight)
+    return;
+  gameBacklight = scale;
+  backlightChanged = true;
+}
+bool displayBacklightChanged() {
+  const bool changed = backlightChanged;
+  backlightChanged = false;
+  return changed;
+}
+
 static BandOverlay overlay = nullptr;
 static bool *overlayActive = nullptr;
 static uint16_t *captureDst = nullptr;
@@ -460,7 +487,7 @@ static void hidePainting(bool hide) {
     return;
   }
   batteryMeterPaint();
-  gfx->setBrightness((uint8_t)(gameSettings.brightness * 51));
+  gfx->setBrightness(displayBrightnessFull());
   paintHidden = false;
 }
 

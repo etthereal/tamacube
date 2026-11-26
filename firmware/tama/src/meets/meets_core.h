@@ -47,6 +47,7 @@ typedef struct MeetsFw {
                                                       * and where the flash write returns to under it); flash: the compare loop (twice) and the erased-check's loop */
     uint32_t lp_lcd, lp_lcd_fn, lp_fill, lp_delay, lp_wait;   /* flash: four plain loops done at the toy's pace (meets_fw.c find_loops): the LCD clear's head and the
                                                       * function it calls, the halfword fill's store, the delay function's entry, the 65535-pass wait's head */
+    uint32_t lp_settle[4];                           /* flash: the clock change's settling waits (ldr r3,=5000; subs r3,#1; bne): their subs (meets_fw.c find_loops) */
     uint8_t nat_scanned;                             /* the timer waits and the slow timer have been searched for (meets_core.c native_find) */
     uint8_t flash_scanned, sram_scanned;             /* the two searches have run (the flash one at load, the SRAM one once the firmware has copied its routines there) */
 } MeetsFw;
@@ -96,6 +97,10 @@ struct MeetsCore {
     int      idle_passes;         /* 0 = off: end a run after this many passes through the main-loop gate */
     int      idle_count;
     uint32_t ipt;                 /* real-CPU speed model: instructions the toy's CPU executes per ms (0 = off) */
+    uint8_t  clock_model;         /* 1: ipt is the toy's pace at its normal 24 MHz, and the core follows the CPU clock the firmware sets (its PLL
+                                   * and divider, D000005C / D00000AC): the hatching and an evolution run at 96 MHz (meets_core.c ipt_now).
+                                   * 0 (as before 2026-11-25): ipt whatever the clock */
+    uint32_t cpu_mhz;             /* the CPU clock the firmware has set (0 = not set since the last reset: 24 MHz) */
     int      in_busy; uint32_t lost_ticks[2];   /* ticks lost to masked interrupts (normal / busy) */
     int      at_gate;             /* the last run ended at an idle gate */
     int      spin_off;            /* 1 = don't end a tick at a wait loop (see meets_run; for comparing runs) */
@@ -129,9 +134,10 @@ struct MeetsCore {
     uint32_t hle_cost;            /* instructions a natively done routine stands for (counted against the tick) */
     uint32_t flash_writes;        /* statistics: flash driver writes done natively */
     uint32_t countdowns;          /* statistics: DOWNLOAD countdowns finished at once (fw.countdown) */
-    uint32_t loop_passes[9];      /* statistics: passes of the plain loops done at once (LCD clear, fill, delay, wait, save fill, save copy,
-                                   * save halfwords, compare, erased check) */
-    uint8_t  loops_off;           /* 1: the plain loops are interpreted (tests) */
+    uint32_t loop_passes[10];     /* statistics: passes of the plain loops done at once (LCD clear, fill, delay, wait, save fill, save copy,
+                                   * save halfwords, compare, erased check, clock settling) */
+    uint8_t  loops_off;           /* 1: the plain loops are interpreted (tests); 2: only what 2026-11-25 added (the clock settling waits, the
+                                   * save's halfword pass across a tick's end) */
     uintptr_t win_base; uint32_t win_lo, win_len;   /* meets_run's fetch window for its small loop: host address = win_base + pc, valid while pc - win_lo < win_len */
     uint8_t  time_st, time_step, time_keys;   /* the time-setting screen's prefill (meets_time_prefill): state, step, keys it presses (pin bits, OR them into keys) */
     uint32_t time_next, time_w[4];            /* the tick of its next step; the month, day, hour and minute it wrote */

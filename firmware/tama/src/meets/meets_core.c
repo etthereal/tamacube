@@ -138,6 +138,11 @@ MEETS_IRAM static uint32_t tmr_read(MeetsCore *c, uint32_t off)
     if (off == 0x70) { c->tmr_ctr += 40; return c->tmr_ctr; }
     return off < 0x100 ? c->tmr[off >> 2] : 0;
 }
+/* The buzzer's pitch: its timer counts half the CPU clock, 12 MHz at the usual 24. For the hatching, an evolution and its Bluetooth the
+ * firmware runs at 96 MHz (cpu_mhz, mmio_write) and writes periods four times as long for the same notes: worked out at 12 MHz those
+ * came out two octaves low (the egg's sparkle 699 / 880 / 784 / 1046 Hz in the user's recording of 25 November for 2794 / 3520 / 3136 /
+ * 4186, the notes the game plays at the usual clock too; and the connection chime, 262 / 330 / 392 for the menu sound's 1047 / 1319 / 1568). */
+#define TONE_HZ(c, per) ((per) ? ((c)->cpu_mhz ? 0.5e6 * (c)->cpu_mhz : 12e6) / (per) : 0.0)
 MEETS_IRAM static void tmr_write(MeetsCore *c, uint32_t off, uint32_t v)
 {
     off &= ~3u; if (off >= 0x100) return;
@@ -149,15 +154,15 @@ MEETS_IRAM static void tmr_write(MeetsCore *c, uint32_t off, uint32_t v)
     } else c->tmr[off >> 2] = v;
     if (off == 0x88) {                                            /* buzzer = channel 4 PWM: period register */
         c->tone_per = v & 0xFFFF;
-        if (c->tone_on && c->on_tone) { uint32_t per = 65536u - c->tone_per; c->on_tone(c, c->user, 2, per ? 12e6 / per : 0.0, (uint32_t)c->tick_n); }   /* a new pitch while the note sounds */
+        if (c->tone_on && c->on_tone) { uint32_t per = 65536u - c->tone_per; c->on_tone(c, c->user, 2, TONE_HZ(c, per), (uint32_t)c->tick_n); }   /* a new pitch while the note sounds */
     }
     if (off == 0x80) {                                            /* ... and its enable bit */
         if ((v & 0x2000) && !c->tone_on) {
             uint32_t per = 65536u - c->tone_per; c->tone_on = 1; c->tone_start_tick = (uint32_t)c->tick_n;
-            if (c->on_tone) c->on_tone(c, c->user, 1, per ? 12e6 / per : 0.0, 0);
+            if (c->on_tone) c->on_tone(c, c->user, 1, TONE_HZ(c, per), 0);
         } else if (!(v & 0x2000) && c->tone_on) {
             uint32_t per = 65536u - c->tone_per; c->tone_on = 0;
-            if (c->on_tone) c->on_tone(c, c->user, 0, per ? 12e6 / per : 0.0, (uint32_t)c->tick_n - c->tone_start_tick);
+            if (c->on_tone) c->on_tone(c, c->user, 0, TONE_HZ(c, per), (uint32_t)c->tick_n - c->tone_start_tick);
         }
     }
 }
@@ -339,9 +344,23 @@ MEETS_IRAM static void mmio_write(MeetsCore *c, uint32_t a, uint32_t v, int size
         const uint8_t rx = c->on_module ? c->on_module(c, c->user, (uint8_t)v) : 0;   /* nothing there: the line reads 0 */
         mm_set(c, 0xC0080010u, rx); c->mod_rx = 1;
     }
-    else if (a == 0xD0500140u && (v & 0xFFFFu) == 0x20D3u) { if (c->on_flush) c->on_flush(c, c->user); }     /* 0x20D3 = start of the LCD frame transfer (the 0x2083 / 0x20A3 strobes are the byte-wise command/data writes of the LCD init) */
+    else if (a == 0xD0500140u && (v & 0xFFF1u) == 0x20D1u && (v & 0xEu)) { if (c->on_flush) c->on_flush(c, c->user); }
+    /* 0x20D3 = start of the LCD frame transfer (the 0x2083 / 0x20A3 strobes are the byte-wise command/data writes of the LCD init). Bits 1-3
+     * are the panel bus's clock divider (v063 200099a0: the bus clock / the panel's clock, minus 1), set before a transfer with that bit 0
+     * already on: 1 at the normal clock. The hatching's egg shake and the evolution's whole animation run with the CPU clock four times
+     * faster (D00000AC divider 4 -> 1, v063 20013fec) and divider 7: their frames are started with 0x20DF, and were never shown here
+     * (2026-11-25, PC, Wonder Garden: the hatching's egg shake, 20 pictures in its first 6 s, and 45 of an evolution's 29 s: the board
+     * showed the last picture with the scene's notes over it; the two Japanese builds of 2018 keep divider 1 and were not affected). So any
+     * divider counts; 0 (the write that clears it before setting the new one) does not, as before. */
     uint8_t *p = mm_page(c, a); if (!p) return;
     if (size == 4) memcpy(p + (a & 0xFFF), &v, 4); else if (size == 2) memcpy(p + (a & 0xFFF), &v, 2); else p[a & 0xFFF] = (uint8_t)v;
+    /* The CPU clock: PLL = 6 MHz x the low byte of D000005C (0x10: 96 MHz), the CPU at PLL / (1 + the low 7 bits of D00000AC). The
+     * firmware keeps it at 24 MHz (divider 3) and in what it stores at f80090a4 (v063); the hatching's egg shake and the save after it,
+     * and an evolution's whole scene with its save, run at 96 MHz (divider 0, v063 20013fec). */
+    if ((a & ~3u) == 0xD000005Cu || (a & ~3u) == 0xD00000ACu) {
+        const uint32_t pll = (mm_w(c, 0xD000005Cu) & 0xFFu) * 6u, div = (mm_w(c, 0xD00000ACu) & 0x7Fu) + 1u;
+        c->cpu_mhz = pll ? pll / div : 0;
+    }
     /* GPIO 0x2C (port C0000044 bit 12) is the Bluetooth module's reset, low = held (routines 20003ed4 / 20003fa8 in v058): let go, the
      * module starts afresh and the firmware waits for it to say so (status 0x8040), else it resets it again every 110 ms */
     if ((a & ~3u) == 0xC0000044u && !(gpio_before & 0x1000u) && (mm_w(c, 0xC0000044u) & 0x1000u) && c->on_module_reset) c->on_module_reset(c, c->user);
@@ -1125,7 +1144,8 @@ static void set_hooks(MeetsCore *c)
 {
     const MeetsFw *f = c->fw; const uint32_t sites[] = {f->fill_g, f->fill_pal, f->gate_main, f->gate_wait, f->gate_tick, f->flash_write, f->countdown,
                                                         f->lp_lcd, f->lp_fill, f->lp_wait, f->lp_delay ? f->lp_delay + 0x1Cu : 0, f->lp_delay ? f->lp_delay + 0x40u : 0,
-                                                        f->lp_save_ff, f->lp_save_copy, f->lp_save_hw, f->lp_cmp[0], f->lp_cmp[1], f->lp_blank};
+                                                        f->lp_save_ff, f->lp_save_copy, f->lp_save_hw, f->lp_cmp[0], f->lp_cmp[1], f->lp_blank,
+                                                        f->lp_settle[0], f->lp_settle[1], f->lp_settle[2], f->lp_settle[3]};
     memset(c->hookmask, 0, sizeof c->hookmask);
     for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; i++) if (sites[i]) c->hookmask[MEETS_HOOK_IX(sites[i])] = 1;
     native_marks(c);
@@ -1146,7 +1166,7 @@ void meets_reset(MeetsCore *c)
     c->tone_on = 0; c->idle_count = 0; c->fix_done = 0; c->inval = 1; c->win_len = 0;
     c->time_st = 0; c->time_step = 0; c->time_keys = 0; c->time_next = 0;
     c->rtc_ms = 0; c->rtc_pend = 0; c->rtc_irq = 0;                             /* rtc_sec runs on, as the real clock does across a reset */
-    c->adc_due = 0;
+    c->adc_due = 0; c->cpu_mhz = 0;                                            /* (the register pages are cleared below: the clock is the reset's own) */
     c->fw = &c->fw_found;
     if (!c->fw_found.flash_scanned) meets_fw_scan_flash(c);                   /* once per loaded build (a wake from sleep resets too) */
     set_hooks(c);
@@ -1202,7 +1222,9 @@ static int flash_write_hle(MeetsCore *c)
  * that only gives a tick `run_cap` instructions (the board: about 1,400 of the toy's 22,000) must not take that work out of them one for
  * one: a 256-byte flash write (13,800 instructions, 0.6 of a tick on the toy) took ten ticks, all with interrupts off, so every save
  * stood the game and its sound still about 16 times longer than on the toy (2026-11-19). It takes the same share of the tick as on the toy. */
-#define NAT_SHARE(cost) ((c->ipt && c->run_cap && c->run_cap < c->ipt) ? (uint32_t)(((uint64_t)(cost) * c->run_cap + c->ipt - 1) / c->ipt) : (uint32_t)(cost))
+/* The toy's instructions in a tick at the clock it runs at now (see MeetsCore.clock_model): ipt at 24 MHz, four times that at 96 */
+static inline uint32_t ipt_now(const MeetsCore *c) { return c->clock_model && c->cpu_mhz && c->ipt ? (uint32_t)((uint64_t)c->ipt * c->cpu_mhz / 24u) : c->ipt; }
+#define NAT_SHARE(cost) ((c->ipt && c->run_cap && c->run_cap < ipt_now(c)) ? (uint32_t)(((uint64_t)(cost) * c->run_cap + ipt_now(c) - 1) / ipt_now(c)) : (uint32_t)(cost))
 
 /* ---- plain loops at the toy's pace (meets_fw.c find_loops) ----
  * The program counter is at the head of one of the plain loops, whose passes change nothing but a counter and the memory the loop is
@@ -1211,13 +1233,13 @@ static int flash_write_hle(MeetsCore *c)
  * place, always with the last pass left to it. Passes are only skipped from the state every pass leaves behind (checked each time), so the
  * registers, flags and memory afterwards are the ones the interpreter would have reached; at the toy's own speed (22,000 a tick) a run
  * with and without this is the same tick for tick. `room`: what is left of the tick. Returns what to count, 0 = nothing done. */
-enum { LOOP_LCD, LOOP_FILL, LOOP_DELAY, LOOP_WAIT, LOOP_SAVE_FF, LOOP_SAVE_COPY, LOOP_SAVE_HW, LOOP_CMP, LOOP_BLANK, LOOP_DELAY2 };
+enum { LOOP_LCD, LOOP_FILL, LOOP_DELAY, LOOP_WAIT, LOOP_SAVE_FF, LOOP_SAVE_COPY, LOOP_SAVE_HW, LOOP_CMP, LOOP_BLANK, LOOP_SETTLE, LOOP_DELAY2 };
 static inline int plain_memory(uint32_t a) { return !((a >> 28) == 0xC || (a >> 28) == 0xD || a >= 0xFF000000u); }   /* not a register: reading it does nothing */
 MEETS_COLD static uint32_t native_loop(MeetsCore *c, uint32_t pc, uint32_t room)
 {
     const MeetsFw *f = c->fw;
     const int thumb = (c->cpsr & F_T) != 0; const uint32_t nzcv = c->cpsr >> 28;
-    const uint64_t fit = (c->ipt && c->run_cap && c->run_cap < c->ipt) ? (uint64_t)room * c->ipt / c->run_cap : room;   /* the toy's instructions that still fit */
+    const uint64_t fit = (c->ipt && c->run_cap && c->run_cap < ipt_now(c)) ? (uint64_t)room * ipt_now(c) / c->run_cap : room;   /* the toy's instructions that still fit */
     uint32_t left, per, k; int kind;
     if (pc == f->lp_lcd && f->lp_lcd && !thumb) {                             /* mov r0,r6; mov lr,pc; bx r5; (again); subs r4,#1; bne: 2 x (3 + 13) + 2 */
         const uint32_t ctl = mm_w(c, 0xD0500140u);
@@ -1266,10 +1288,22 @@ MEETS_COLD static uint32_t native_loop(MeetsCore *c, uint32_t pc, uint32_t room)
     } else if (pc == f->lp_blank && f->lp_blank && !thumb) {                  /* cmp r3,r0; beq out; ldrb r2,[r3,#1]!; cmp r2,#0xff; beq head */
         if (nzcv != 6 || c->r[2] != 0xFFu || c->r[3] >= c->r[0] || c->r[0] - c->r[3] > 0x800000u || !plain_memory(c->r[3]) || !plain_memory(c->r[0] + 1)) return 0;
         kind = LOOP_BLANK; left = c->r[0] - c->r[3]; per = 5;
+    } else if (pc && !thumb && !(c->loops_off & 2) && (pc == f->lp_settle[0] || pc == f->lp_settle[1] || pc == f->lp_settle[2] || pc == f->lp_settle[3])) {
+        /* subs r3,r3,#1; bne (the clock change's settling wait): from the flags a pass leaves (r3 still above 0: N, Z and V clear, C set) */
+        if (nzcv != 2 || c->r[3] > 0x7FFFFFFFu) return 0;
+        kind = LOOP_SETTLE; left = c->r[3]; per = 2;                            /* (the pass that counts to 0 leaves the loop) */
     } else return 0;
     if (left < 2) return 0;
     k = left - 1;
-    if (k > fit / per) k = (uint32_t)(fit / per);
+    if (k > fit / per) {
+        k = (uint32_t)(fit / per);
+        /* The save's halfword pass is 1,133 of the toy's instructions, nearly all of them the flash driver's write counted natively (and
+         * interrupts are off throughout): the pass that does not fit what is left of the tick was interpreted, its 33 instructions one for
+         * one (a tick of 1,200 then did 19.3 passes where the toy does 19.4, and an hour's first evolution saved 0.2 s longer). On the board
+         * it is done here as well and runs into the next tick (MeetsCore.carry), as the native write it ends in does anyway. Not at the toy's
+         * own pace (run_cap = ipt: nothing is shared there), where the interpreter runs it as before. */
+        if (kind == LOOP_SAVE_HW && !(c->loops_off & 2) && c->run_cap && c->run_cap < ipt_now(c) && fit % per) k++;
+    }
     if (kind == LOOP_SAVE_HW && k) {                                            /* only where the firmware's own check lets the write through */
         const uint32_t a0 = c->r[4], a1 = c->r[4] + 2 * (k - 1);
         if (a1 < a0 || !SAVE_ALLOWED(a0) || !SAVE_ALLOWED(a1) || ((a0 ^ a1) & 0xE0000000u)) return 0;
@@ -1294,6 +1328,7 @@ MEETS_COLD static uint32_t native_loop(MeetsCore *c, uint32_t pc, uint32_t room)
         c->r[1] += 2 * k; c->r[2] -= 2 * k; c->wr_n += k; break;
     }
     case LOOP_DELAY: c->r[3] -= k; break;
+    case LOOP_SETTLE: c->r[3] -= k; break;
     case LOOP_DELAY2: c->r[0] += k; kind = LOOP_DELAY; break;
     case LOOP_WAIT: c->r[3] -= k; break;
     case LOOP_SAVE_FF: case LOOP_SAVE_COPY: {
@@ -1503,7 +1538,8 @@ void meets_tick_busy(MeetsCore *c)
 }
 uint32_t meets_budget(MeetsCore *c)
 {
-    if (c->debt && c->at_gate) { uint64_t pay = c->debt < c->ipt ? c->debt : c->ipt; c->debt -= pay; return 0; }   /* whole ticks, only while the CPU waits at an idle gate (a known safe place) */
-    return c->ipt ? c->ipt : 22000u;                                          /* without a speed model: the same number of instructions per tick */
+    const uint32_t ipt = ipt_now(c);
+    if (c->debt && c->at_gate) { uint64_t pay = c->debt < ipt ? c->debt : ipt; c->debt -= pay; return 0; }   /* whole ticks, only while the CPU waits at an idle gate (a known safe place) */
+    return ipt ? ipt : 22000u;                                          /* without a speed model: the same number of instructions per tick */
 }
 #endif  /* TAMA_HAS_MEETS */
