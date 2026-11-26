@@ -1,5 +1,26 @@
 # Tamacube
 
+**Supported games** (you need your own ROM dumps; none are included):
+
+- Tamagotchi P1, P2
+- Tamagotchi Angel
+- Morino (Mori de Hakken), Umino (Umi de Hakken)
+- Genjintchi, Mothra
+- Tamaotch
+- Tama-Go
+- Tamagotchi Friends
+- Tamagotchi Plus Color, Hexagontchi
+- Tamagotchi iD, iD Melody
+- Tamagotchi iD L (Japanese and English), iD L Spacey, iD L 15th
+- Tamagotchi 4U, 4U+
+- Tamagotchi P's
+- Tamagotchi Meets: Fairy, Magic, Pastel, Sanrio, Fantasy, Sweets
+- Tamagotchi On: Fairy, Magic, Wonder Garden
+- Tamagotchi Smart
+- Tamagotchi Pix, Pix Party
+
+**Not supported:** Digimon V1, V2, V3 (they will get their own project, Digicube) and Yasashii (it needs eight buttons; the board has three).
+
 Tamagotchi emulators for the **Waveshare ESP32-S3-Touch-AMOLED-2.16** (480x480 AMOLED, 16 MB flash, 8 MB PSRAM, microSD slot).
 The handheld's 128x128 picture is shown 3x as large in the middle of the panel; the three keys on the board are the three
 Tamagotchi keys; the sound goes out of the board's speaker.
