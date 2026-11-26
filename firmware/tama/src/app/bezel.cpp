@@ -42,13 +42,13 @@ static inline bool outsideCorners(int x, int y) {
 // ---- borders on the card ------------------------------------------------------------------------------------------------
 constexpr uint32_t STRIP_PIXELS = (uint32_t)LCD_WIDTH * LCD_Y0 * 2 + (uint32_t)LCD_Y0 * (LCD_HEIGHT - 2 * LCD_Y0) * 2;
 static uint16_t *cardStrips = nullptr;  // the chosen border: top, bottom, left, right, as in the file
-static uint16_t *peekStrips = nullptr;  // the one the border list shows
 static char cardName[BEZEL_CARD_NAME] = "";
 static char peekName[BEZEL_CARD_NAME] = "";
 
 // The lit frame as last worked out (prepareLitFrame): a new border has to throw it away.
 static uint16_t *litFrame = nullptr;
 static int litFrameTheme = -1, litFrameLevel = -1;
+constexpr size_t LIT_FRAME_LEAVES = 1200000;  // free PSRAM that must remain once the lit frame is taken
 
 static uint16_t stripPixel(const uint16_t *strips, int x, int y) {
   if (!strips || outsideCorners(x, y))
@@ -72,8 +72,10 @@ static bool readBorder(const char *name, uint16_t **into) {
     return false;
   if (!*into)
     *into = (uint16_t *)heap_caps_malloc(STRIP_PIXELS * 2, MALLOC_CAP_SPIRAM);
-  if (!*into)
+  if (!*into) {
+    Serial.printf("[bezel] no memory for a border (%u free)\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     return false;
+  }
   const bool mounted = SD.cardType() != CARD_NONE;  // the running game's card stays mounted; else it is mounted to read
   if (!mounted && !cardMount())
     return false;
@@ -105,18 +107,73 @@ bool bezelLoadCard(const char *name) {
   return true;
 }
 
+// The border list's picture is 128 pixels across, a pixel of every three or four of the panel's. So the border it shows is kept at a third of
+// the size each way (18 KB) and read from the card a row at a time. It used to be read whole into 166 KB of its own, next to the chosen
+// border's 166 KB: with a big On game loaded and the menu open about 150 KB are left, and every border showed "Can't read" (the owner's
+// board, the Wonder Garden, 26 November).
+constexpr int PEEK_DIV = 3, PEEK_W = LCD_WIDTH / PEEK_DIV, PEEK_R = LCD_Y0 / PEEK_DIV, PEEK_SIDE = (LCD_HEIGHT - 2 * LCD_Y0) / PEEK_DIV;
+constexpr uint32_t PEEK_PIXELS = (uint32_t)PEEK_W * PEEK_R * 2 + (uint32_t)PEEK_R * PEEK_SIDE * 2;
+static_assert(LCD_WIDTH % PEEK_DIV == 0 && LCD_Y0 % PEEK_DIV == 0 && LCD_HEIGHT == LCD_WIDTH, "the small border's geometry");
+static uint16_t *peekSmall = nullptr;  // top, bottom, left, right, like the file, every third pixel of every third row
+
 bool bezelPeek(const char *name) {
-  if (!strcmp(name, peekName) && peekStrips)
+  if (!strcmp(name, peekName) && peekSmall)
     return true;
   peekName[0] = 0;
-  if (!readBorder(name, &peekStrips))
+  if (!name || !name[0] || strlen(name) >= BEZEL_CARD_NAME || strchr(name, '/'))
     return false;
+  if (!peekSmall)
+    peekSmall = (uint16_t *)heap_caps_malloc(PEEK_PIXELS * 2, MALLOC_CAP_SPIRAM);
+  uint16_t *row = (uint16_t *)malloc(LCD_WIDTH * 2);
+  const bool mounted = SD.cardType() != CARD_NONE;
+  bool ok = false;
+  if (peekSmall && row && (mounted || cardMount())) {
+    char path[64];
+    snprintf(path, sizeof path, "/borders/%s.bdr", name);
+    File f = SD.open(path, FILE_READ);
+    uint8_t head[8];
+    if (f && f.size() == sizeof head + STRIP_PIXELS * 2 && f.read(head, sizeof head) == sizeof head && !memcmp(head, "TBDR", 4) &&
+        (head[4] | head[5] << 8) == LCD_WIDTH && (head[6] | head[7] << 8) == LCD_Y0) {
+      ok = true;
+      uint16_t *out = peekSmall;
+      uint32_t at = sizeof head;  // where the strip being read starts in the file
+      for (int strip = 0; strip < 4 && ok; strip++) {
+        const int width = strip < 2 ? LCD_WIDTH : LCD_Y0, rows = strip < 2 ? LCD_Y0 : LCD_HEIGHT - 2 * LCD_Y0;
+        for (int r = PEEK_DIV / 2; r < rows && ok; r += PEEK_DIV) {
+          ok = f.seek(at + (uint32_t)r * width * 2) && f.read((uint8_t *)row, width * 2) == width * 2;
+          for (int c = PEEK_DIV / 2; c < width; c += PEEK_DIV)
+            *out++ = row[c];
+        }
+        at += (uint32_t)rows * width * 2;
+      }
+    }
+    if (f)
+      f.close();
+    if (!mounted)
+      cardUnmount();
+  }
+  free(row);
+  if (!ok) {
+    Serial.printf("[bezel] /borders/%s.bdr: %s\n", name, peekSmall ? "not a border this board can read" : "no memory for its picture");
+    return false;
+  }
   strlcpy(peekName, name, sizeof peekName);
   return true;
 }
 
 uint16_t bezelPeekPixel(int x, int y) {
-  return peekName[0] ? stripPixel(peekStrips, x, y) : 0;
+  if (!peekName[0] || !peekSmall || x < 0 || y < 0 || x >= LCD_WIDTH || y >= LCD_HEIGHT || outsideCorners(x, y))
+    return 0;
+  const uint16_t *top = peekSmall, *bottom = top + PEEK_W * PEEK_R, *left = bottom + PEEK_W * PEEK_R, *right = left + PEEK_R * PEEK_SIDE;
+  if (y < LCD_Y0)
+    return top[(y / PEEK_DIV) * PEEK_W + x / PEEK_DIV];
+  if (y >= LCD_HEIGHT - LCD_Y0)
+    return bottom[((y - (LCD_HEIGHT - LCD_Y0)) / PEEK_DIV) * PEEK_W + x / PEEK_DIV];
+  if (x < LCD_Y0)
+    return left[((y - LCD_Y0) / PEEK_DIV) * PEEK_R + x / PEEK_DIV];
+  if (x >= LCD_WIDTH - LCD_Y0)
+    return right[((y - LCD_Y0) / PEEK_DIV) * PEEK_R + (x - (LCD_WIDTH - LCD_Y0)) / PEEK_DIV];
+  return 0;
 }
 
 const char *bezelCardName() {
@@ -181,7 +238,9 @@ uint16_t bezelBackground(int x, int y) {
 static void prepareLitFrame() {
   if (litFrameTheme == bezelTheme && litFrameLevel == bezelLevel)
     return;
-  if (!litFrame)
+  // Only where memory is plentiful (the Tama-Go and the classic games it was made for): it is 461 KB, and the menu needs about 710 KB
+  // when it opens. With an On game loaded 730 KB are free beside the border; taken from that, the menu could not open any more.
+  if (!litFrame && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= (size_t)LCD_WIDTH * LCD_HEIGHT * 2 + LIT_FRAME_LEAVES)
     litFrame = (uint16_t *)heap_caps_malloc((size_t)LCD_WIDTH * LCD_HEIGHT * 2, MALLOC_CAP_SPIRAM);
   if (!litFrame)
     return;

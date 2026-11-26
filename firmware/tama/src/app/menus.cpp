@@ -83,10 +83,19 @@ static void drawDimmedGame(uint16_t *canvas) {
   }
 }
 
+// The kept panel is 248 KB and only saves drawing time: it is not taken where that would leave too little for what a list shows beside it
+// (a border's picture, a game's preview) or for a border being chosen. With a big On game and a border loaded the menu runs without it.
+constexpr size_t CACHE_LEAVES = 150000;
+static uint16_t *cacheAlloc() {
+  if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < CACHE_BYTES + CACHE_LEAVES)
+    return nullptr;
+  return (uint16_t *)heap_caps_malloc(CACHE_BYTES, MALLOC_CAP_SPIRAM);
+}
+
 bool menuCacheAcquire() {
   if (panelCache)
     return false;
-  panelCache = (uint16_t *)heap_caps_malloc(CACHE_BYTES, MALLOC_CAP_SPIRAM);
+  panelCache = cacheAlloc();
   return panelCache != nullptr;
 }
 
@@ -561,7 +570,7 @@ static bool runFigureList() {
     return false;
   const bool ownCache = !panelCache;
   if (ownCache)
-    panelCache = (uint16_t *)heap_caps_malloc(CACHE_BYTES, MALLOC_CAP_SPIRAM);
+    panelCache = cacheAlloc();
   static int filesLastScan = 0;
   const uint32_t openedMs = millis();
   menuLoadingBegin(canvas, "Load figure", "Looking for figures on the card", "figure", "figures", filesLastScan, false);
@@ -898,10 +907,22 @@ static bool runBorderList(uint16_t *canvas) {
     } else if (choose) {
       const uint8_t before = bezelTheme;
       const String nameBefore = bezelCardName();
-      if (selected == 0)
+      if (selected == 0) {
         bezelTheme = 0;
-      else if (!bezelLoadCard(borderNames[selected - 1]))
-        continue;  // not a border file: the picture already says so
+      } else {
+        // A border is 166 KB: the kept panel gives its memory up for it first, and comes back afterwards if there is room.
+        const bool hadCache = panelCache != nullptr;
+        free(panelCache);
+        panelCache = nullptr;
+        const bool loaded = bezelLoadCard(borderNames[selected - 1]);
+        if (hadCache)
+          panelCache = cacheAlloc();
+        if (!loaded) {
+          drawBorderList(canvas, selected, scroll, true);  // (the kept panel went: drawn in full)
+          pushPanel(canvas, true);
+          continue;  // not a border file: the picture already says so
+        }
+      }
       changed = bezelTheme != before || nameBefore != bezelCardName();
       bezelDirty = true;
       gameSaveBorder("bez", bezelTheme);
@@ -971,7 +992,7 @@ bool menuRunGameList(SwitchRequest *request, bool openedFromSmart, bool openedFr
   uint16_t *canvas = uiCanvasAlloc();
   if (!canvas)
     return false;
-  panelCache = (uint16_t *)heap_caps_malloc(CACHE_BYTES, MALLOC_CAP_SPIRAM);
+  panelCache = cacheAlloc();
   listFromSmart = openedFromSmart;
   listFromPix = openedFromPix && !openedFromSmart;
   const bool picked = runGameList(canvas, request, false);
@@ -986,7 +1007,7 @@ bool menuRun(SwitchRequest *request) {
   uint16_t *canvas = uiCanvasAlloc();
   if (!canvas)
     return false;
-  panelCache = (uint16_t *)heap_caps_malloc(CACHE_BYTES, MALLOC_CAP_SPIRAM);
+  panelCache = cacheAlloc();
   audioSilence();
   powerOffArmed = false;
   downloadsAvailable = dlcAvailable();  // before the rows are chosen: the Downloads row needs it
