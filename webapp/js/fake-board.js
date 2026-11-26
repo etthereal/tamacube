@@ -11,6 +11,7 @@ export class FakeBoard {
     for (const [name, size] of [["plus_color", 4194304], ["ps_en", 8388608], ["idl", 8388608], ["meets", 8388608], ["tamago", 655360], ["p1_japan", 12288], ["friends", 786432]]) add(`/${name}.bin`, size);
     for (const name of ["tamago", "p1_japan", "friends"]) { add(`/${name}.sav`, 7160); add(`/${name}.sav2`, 7160); }
     for (const name of ["plus_color", "ps_en", "idl", "meets", "tamago"]) add(`/${name}.prv`, 32776);
+    add("/smart.bin", 16777216); add("/smart.sav", 524288); add("/pix_party.bin", 16777216); add("/pix.sav", 65536); add("/pix_v3.bin", 16777216);   // the other apps' games
     add("/backups/idl/20261125.bin", 8388608);
     add("/dlc/Games/readme.txt", 200);
     add("/overlays/README", 287088);

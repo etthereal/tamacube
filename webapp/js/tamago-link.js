@@ -29,7 +29,7 @@ function wasiImports(getMemory) {
       environ_sizes_get: (a, b) => { view().setUint32(a, 0, true); view().setUint32(b, 0, true); return 0; },
       environ_get: () => 0,
       clock_time_get: (id, precision, out) => { view().setBigUint64(out, BigInt(Math.round((id === 0 ? Date.now() : performance.now()) * 1e6)), true); return 0; },
-      proc_exit: () => { throw new Error("the pretend Tama-Go exited"); },
+      proc_exit: () => { throw new Error("the other Tama-Go exited"); },
     },
   };
 }
@@ -191,8 +191,8 @@ export async function runTamagoLink({ link, partner, option, log, status, stoppe
     if (!boardPolling) return `Your board was not on its waiting screen within ${boardWaitMs / 1000} seconds: stopped.`;
     log("The board is waiting for the link.", "ok");
     // 2. the pretend toy goes to its waiting screen as well (faster than real time: the board is waiting)
-    status(`taking the pretend ${what} to its waiting screen`);
-    if (!partner.toStandBy(option)) return `The pretend ${what} could not get to its waiting screen (is its Tamagotchi asleep or sick?): stopped.`;
+    status(`taking the other ${what} to its waiting screen`);
+    if (!partner.toStandBy(option)) return `The other ${what} could not get to its waiting screen (is its Tamagotchi asleep or sick?): stopped.`;
     partner.draw();
     // 3. real time from here (the Tama-Go's pretend toy starts the exchange with B; the Friends start by themselves), packets cross
     status("linking");
@@ -207,20 +207,20 @@ export async function runTamagoLink({ link, partner, option, log, status, stoppe
       while ((packet = partner.take())) {   // what the pretend toy sent goes to the board
         await link.write("Z" + packet + "\n");
         sent++; started = true;
-        log("pretend toy -> board " + packet.slice(0, 16) + (packet.length > 16 ? "..." : ""), "dev");
+        log("other toy -> your Tama " + packet.slice(0, 16) + (packet.length > 16 ? "..." : ""), "dev");
       }
       for (;;) {                            // what the board sent goes to the pretend toy; its other lines go to the log
         const line = await link.readLine(0);
         if (line === null) break;
         const m = line.match(/\[tglink\] tx ([0-9a-f]+)/);
         if (m) {
-          if (partner.polling()) { partner.give(m[1]); received++; started = true; log("board -> pretend toy " + m[1].slice(0, 16) + (m[1].length > 16 ? "..." : ""), "dev"); }
-          else log("board data dropped: the pretend toy is not waiting", "dev");
+          if (partner.polling()) { partner.give(m[1]); received++; started = true; log("your Tama -> other toy " + m[1].slice(0, 16) + (m[1].length > 16 ? "..." : ""), "dev"); }
+          else log("data from your Tama dropped: the other toy is not waiting", "dev");
         } else if (/\[tglink\] polling (\d)/.test(line)) boardPolling = line.endsWith("1");
         else if (line) log(line, "dev");
       }
       if (now - lastDraw > 66) { lastDraw = now; partner.draw(); status(`linking: ${sent} to the board, ${received} from it`); }
-      if (partner.crashed()) return `The pretend ${what} stopped on an unknown opcode.`;
+      if (partner.crashed()) return `The other ${what} stopped on an unknown opcode.`;
       await sleep(4);
     }
     return started ? `The link ran (${sent} sent to the board, ${received} from it). Stopped.` : "Stopped.";

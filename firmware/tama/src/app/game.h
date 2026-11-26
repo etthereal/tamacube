@@ -57,7 +57,8 @@ struct GameSettings {
 extern GameSettings gameSettings;
 void gameSaveSetting(const char *name, uint8_t value);
 bool gameBorderShared();                               // Settings > Border for: All games
-void gameSaveBorder(const char *name, uint8_t value);  // "bez" / "bzl": this game's, or the board's when shared
+void gameSaveBorder(const char *name, uint8_t value);
+void gameSaveBorderName(const char *name);  // the card border's name ("bzf"), beside "bez" = BEZEL_CARD  // "bez" / "bzl": this game's, or the board's when shared
 void gameSetBorderShared(bool shared);
 
 // Loads the game's settings and applies its GAME_CONFIGS row to the emulator and the panel.

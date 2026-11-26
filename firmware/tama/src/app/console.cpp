@@ -629,6 +629,41 @@ void consolePoll() {
   }
 }
 
+// A menu is open (it reads the keys itself): the web app's commands are answered all the same, so connecting, the games and the borders
+// work with a menu on the screen (they went unanswered: the owner, 26 November). Not S or anything that touches the running game.
+bool consoleServeFromMenu(int key) {
+  switch (key) {
+    case 'F':
+      cardReceiveFile();
+      break;
+    case 'f':
+      cardSendFile();
+      break;
+    case 'E':
+      cardDeleteFile();
+      break;
+    case 'l':
+      cardListAll();
+      break;
+    case 'm':
+      cardMoveFile();
+      break;
+    case 'J':
+      cmdRomList(0);
+      break;
+    case 'v':
+      if (game.profile < 0)  // no game (no card, or no ROM on it)
+        Serial.printf("[tama] Tama-emu32 %s, built %s %s, waiting for a ROM\n", TAMA_EMU32_VERSION, __DATE__, __TIME__);
+      else
+        cmdVersion(0);
+      break;
+    default:
+      return false;
+  }
+  lastInputMs = millis();
+  return true;
+}
+
 bool consoleUsedLately() {
   return lastInputMs && millis() - lastInputMs < 10000;
 }

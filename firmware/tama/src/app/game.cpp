@@ -94,9 +94,17 @@ void gameSaveBorder(const char *name, uint8_t value) {
 }
 
 // Switching keeps what is on screen: the border shown now becomes the shared one, or this game's own.
+void gameSaveBorderName(const char *name) {
+  if (gameBorderShared())
+    prefs.putString("bzf", name);
+  else
+    prefs.putString(settingKey("bzf"), name);
+}
+
 void gameSetBorderShared(bool shared) {
   prefs.putUChar("bzall", shared ? 1 : 0);
   gameSaveBorder("bez", bezelTheme);
+  gameSaveBorderName(bezelCardName());
   gameSaveBorder("bzl", bezelLevel);
 }
 
@@ -120,8 +128,18 @@ void gameApplyConfig() {
   E->stay_awake = gameSettings.screenMode == SCREEN_ALWAYS_ON;
   const bool borderShared = gameBorderShared();
   bezelTheme = prefs.getUChar(borderShared ? "bez" : settingKey("bez"), 0);
-  if (bezelTheme >= BEZEL_COUNT)
+  if (bezelTheme == BEZEL_CARD) {  // a border from the card: by its name (it may have been taken off the card since)
+    const String name = prefs.getString(borderShared ? "bzf" : settingKey("bzf"), "");
+    if (!bezelLoadCard(name.c_str()))
+      bezelTheme = 0;
+  } else if (bezelTheme) {  // one the firmware drew itself until 26 November: the card file of that name, from now on
+    const char *name = bezelBuiltInName(bezelTheme);
     bezelTheme = 0;
+    if (bezelLoadCard(name)) {
+      gameSaveBorder("bez", BEZEL_CARD);
+      gameSaveBorderName(name);
+    }
+  }
   bezelDirty = true;
   // "bzl": index into the five levels (20..100%). The older "bzd" counted from 60% (60, 80, 100): taken over as it was.
   const uint8_t oldLevel = prefs.getUChar(settingKey("bzd"), 1);  // (settingKey's text is overwritten by its next call)

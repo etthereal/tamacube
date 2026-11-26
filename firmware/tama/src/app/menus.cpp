@@ -144,6 +144,8 @@ static void serviceSerial(const uint16_t *canvas) {
       buttonsInject(KEY_C, MENU_BACK_HOLD_MS + 200);
     if (ch == 'U')
       uiDumpCanvas(canvas);
+    else if (ch != 'a' && ch != 'b' && ch != 'c' && ch != 'C')
+      consoleServeFromMenu(ch);  // the web app's commands (console.cpp)
   }
 }
 
@@ -710,6 +712,7 @@ static void keepSelectionShown(int selected) {
 static const char *rowKeyWord(int row) {
   switch (row) {
     case ROW_GAME:
+    case ROW_BEZEL:
     case ROW_DOWNLOADS:
     case ROW_FIGURE:
     case ROW_SETTINGS:
@@ -783,7 +786,7 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
         snprintf(value, sizeof value, "%s", audioVolumeName());
         break;
       case ROW_BEZEL:
-        snprintf(value, sizeof value, "%s", BEZEL_NAMES[bezelTheme]);
+        snprintf(value, sizeof value, "%s", bezelName());
         break;
       case ROW_BEZEL_LEVEL:
         snprintf(value, sizeof value, "%d%%", BEZEL_LEVELS[bezelLevel]);
@@ -804,6 +807,113 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
 }
 
 // Changes the setting of a row; returns true when the frame behind the panel has to be redrawn (the bezel preview).
+// ---- Border: a list like Game selection, with the selected border's picture (the owner, 26 November) -----------------------------
+// "None", then the borders on the card (/borders/*.bdr, put there by the web app). The picture is the whole panel drawn small, the game's
+// square dark in the middle, at the chosen border brightness.
+static char borderNames[BEZEL_CARD_MAX][BEZEL_CARD_NAME];
+static int borderCount = 0;
+
+static void drawBorderPicture(uint16_t *canvas, int selected) {
+  constexpr int S = BOARD_PREVIEW_SIZE;
+  const bool have = selected > 0 && bezelPeek(borderNames[selected - 1]);
+  for (int y = 0; y < S; y++) {
+    uint16_t *row = canvas + (size_t)(PREVIEW_Y + y) * UI_W + PREVIEW_X;
+    const int py = y * LCD_HEIGHT / S;
+    for (int x = 0; x < S; x++) {
+      const int px = x * LCD_WIDTH / S;
+      const bool game = px >= LCD_X0 && px < LCD_X0 + LCD_PX && py >= LCD_Y0 && py < LCD_Y0 + LCD_PX;
+      row[x] = game ? 0x2104 : have ? bezelDim(bezelPeekPixel(px, py)) : 0;
+    }
+  }
+  uiStrokeRound(PREVIEW_X, PREVIEW_Y, S, S, MENU_BAR_RADIUS, 2, MENU_TRACK, 16);
+  if (!have)
+    uiText(UI_FONT_SMALL, PREVIEW_X + 12, PREVIEW_Y + S - 20, selected ? "Can't read" : "No border", MENU_QUIET);
+}
+
+static void drawBorderList(uint16_t *canvas, int selected, int scroll, bool full) {
+  const int total = borderCount + 1;
+  uiSetTarget(canvas);
+  drawPanel(canvas, full);
+  menuLookTitle("Border");
+  menuLookScrollBar(SWITCH_ROW_TOP, SWITCH_VISIBLE_ROWS * SWITCH_ROW_H - 8, SWITCH_VISIBLE_ROWS, total, scroll);
+  drawBorderPicture(canvas, selected);
+  for (int r = 0; r < SWITCH_VISIBLE_ROWS && scroll + r < total; r++) {
+    const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H, baseline = menuLookBaseline(top, MENU_GAME_BAR_H);
+    const bool on = i == selected;
+    const char *name = i == 0 ? "None" : borderNames[i - 1];
+    const bool inUse = i == 0 ? bezelTheme == 0 : (bezelTheme == BEZEL_CARD && !strcmp(name, bezelCardName()));
+    const char *tag = inUse ? "In use" : "";
+    if (on)
+      menuLookBar(top, MENU_GAME_BAR_H, false, SWITCH_ROW_X, SWITCH_ROW_W);
+    const int tagW = tag[0] ? uiTextWidth(UI_FONT_SMALL, tag) + 10 : 0;
+    char cut[BEZEL_CARD_NAME + 4];
+    menuLookFit(UI_FONT_BODY, name, MENU_RIGHT - MENU_GAME_TEXT_X - tagW, cut, sizeof cut);
+    uiText(UI_FONT_BODY, MENU_GAME_TEXT_X, baseline, cut, on ? MENU_ON_ACCENT : MENU_TEXT);
+    uiTextRight(UI_FONT_SMALL, MENU_RIGHT, baseline - 1, tag, on ? MENU_ON_ACCENT : MENU_QUIET);
+  }
+  if (!borderCount)
+    menuLookHelp("No borders yet. Make them in the web app:", "they go in the borders folder on the card.");
+  menuLookHints("use");
+}
+
+// Returns true when another border was chosen (it is saved: this game's, or every game's, as the Border for setting says).
+static bool runBorderList(uint16_t *canvas) {
+  borderCount = bezelCardList(borderNames, BEZEL_CARD_MAX);
+  const int total = borderCount + 1;
+  int selected = 0;
+  for (int i = 0; i < borderCount; i++)
+    if (bezelTheme == BEZEL_CARD && !strcmp(borderNames[i], bezelCardName()))
+      selected = i + 1;
+  int scroll = menuLookScroll(selected, SWITCH_VISIBLE_ROWS, total);
+  MenuKeys keys;
+  menuKeysBegin(&keys);
+  drawBorderList(canvas, selected, scroll, false);
+  pushWithTitle(canvas);
+  Serial.printf("[settings] border list: %d on the card\n", borderCount);
+  bool changed = false, done = false;
+  while (!done) {
+    serviceSerial(canvas);
+    const uint8_t events = menuKeysPoll(&keys);
+    int tx = 0, ty = 0;
+    const bool tapped = pollTap(&tx, &ty);
+    int next = menuStep(selected, events, total);
+    bool choose = (events & MENU_CHOOSE) != 0, back = (events & MENU_BACK) != 0;
+    if (tapped) {
+      const int row = ty >= SWITCH_ROW_TOP ? (ty - SWITCH_ROW_TOP) / SWITCH_ROW_H : -1;
+      if (row >= 0 && row < SWITCH_VISIBLE_ROWS && scroll + row < total && tx >= SWITCH_ROW_X && tx < SWITCH_ROW_X + SWITCH_ROW_W) {
+        next = scroll + row;
+        choose = true;
+      } else if (tapOutsidePanel(ty)) {
+        back = true;
+      }
+    }
+    if (next != selected) {
+      selected = next;
+      scroll = menuLookScroll(selected, SWITCH_VISIBLE_ROWS, total);
+      drawBorderList(canvas, selected, scroll, false);
+      pushPanel(canvas, false);
+    }
+    if (back) {
+      done = true;
+    } else if (choose) {
+      const uint8_t before = bezelTheme;
+      const String nameBefore = bezelCardName();
+      if (selected == 0)
+        bezelTheme = 0;
+      else if (!bezelLoadCard(borderNames[selected - 1]))
+        continue;  // not a border file: the picture already says so
+      changed = bezelTheme != before || nameBefore != bezelCardName();
+      bezelDirty = true;
+      gameSaveBorder("bez", bezelTheme);
+      gameSaveBorderName(bezelCardName());
+      Serial.printf("[settings] border: %s\n", bezelName());
+      done = true;
+    }
+    delay(6);
+  }
+  return changed;
+}
+
 static bool changeSetting(int row) {
   switch (row) {
     case ROW_SCREEN:
@@ -822,12 +932,6 @@ static bool changeSetting(int row) {
     case ROW_VOLUME:
       audioNextVolume();
       return false;
-    case ROW_BEZEL:
-      bezelTheme = (uint8_t)((bezelTheme + 1) % BEZEL_COUNT);
-      bezelDirty = true;
-      gameSaveBorder("bez", bezelTheme);
-      Serial.printf("[settings] border: %s\n", BEZEL_NAMES[bezelTheme]);
-      return true;
     case ROW_BEZEL_LEVEL:
       bezelLevel = (uint8_t)((bezelLevel + 1) % BEZEL_LEVEL_COUNT);
       bezelDirty = true;
@@ -952,6 +1056,10 @@ bool menuRun(SwitchRequest *request) {
           powerOffArmed = true;  // the first press asks, the second switches off
         else
           lifecyclePowerOff();
+      } else if (row == ROW_BEZEL) {
+        runBorderList(canvas);  // backing out returns here
+        menuKeysBegin(&keys);
+        redrawAll = true;  // the border preview behind the panel may have changed
       } else if (row == ROW_DOWNLOADS) {
         dlcMenuRun(canvas);  // backing out returns here
         menuKeysBegin(&keys);

@@ -9,6 +9,7 @@ import { IDL_BY_ID, IDL_GROUPS } from "./idl-characters.js";
 import { waitForWaitingScreen, enterBridgeMode, leaveBridgeMode, relay } from "./partner-link.js";
 import { TamagoPartner, runTamagoLink, CHARACTERS as TAMAGO_CHARACTERS } from "./tamago-link.js";
 import { compareVersions } from "./board.js";
+import { disconnectBoard, setAfterConnect, setProgress, runJob } from "./files.js";
 import { crc32 } from "./checksums.js";
 
 const $ = (id) => document.getElementById(id);
@@ -286,7 +287,7 @@ function renderPanel(game) {
     const row = document.createElement("div");
     row.className = "device";
     const label = document.createElement("b");
-    label.textContent = count > 1 ? `Tamagotchi ${device + 1}` : "Tamagotchi";
+    label.textContent = count > 1 ? `Character ${device + 1}` : "Character";
     const text = game === GAME_PS ? `${PS_ROM_NAMES[chosen]} (goes by ${names[device].toLowerCase()})` : SHEETS[game].names[chosen];
     row.append(label, characterPicker(game, chosen, text, (index) => {
       if (game === GAME_PLUS_COLOR) state.species = index; else if (game === GAME_ID_L) state.idlSpecies = index; else if (game === GAME_TAMA_GO) state.tgSpecies = index; else state.psSpecies[device] = index;
@@ -326,12 +327,21 @@ function muteButton(device) {
 }
 
 // How far a link has got, 0 to 1. A complete P's link moves about 13.5 thousand bytes from each friend and, back to it, 25 thousand (one friend), 30 thousand (two) or
-// 34.6 thousand (three) bytes. A Plus Color visit is one way: the pretend one hears 178 pulses (measured with two modules linked to each other). The iD L has no known
-// size (its link has not been seen to the end), so no figure: the bar just moves and the status counts what was exchanged.
+// 34.6 thousand (three) bytes. A Plus Color visit is one way: the other one hears 178 pulses (measured with two modules linked to each other). The iD L's size was
+// never measured to the end: it starts from a guess near the P's (the same engine) and each link that runs its course keeps its real total in this browser.
 const PS_BYTES_TO_FRIEND = { 1: 25232, 2: 30456, 3: 34552 };
 const PLUS_COLOR_PULSES = 178;
+const IDL_BYTES_GUESS = 38000;
+const linkedBytes = (partners) => partners.reduce((n, p) => n + p.x.p_dbg(10) + p.x.p_dbg(11) + p.x.p_dbg(12) + p.x.p_dbg(13), 0);
+function idlBytesExpected() {
+  try { return Number(localStorage.getItem("idlLinkBytes")) || IDL_BYTES_GUESS; } catch { return IDL_BYTES_GUESS; }
+}
+function idlBytesLearn(total) {   // a link that ran its course: its total, for the next bar
+  if (total > 2000) try { localStorage.setItem("idlLinkBytes", String(total)); } catch { /* not kept */ }
+}
 function linkFraction(partners, game, count) {
   if (game === GAME_PLUS_COLOR) return Math.min(0.99, partners[0].x.p_dbg(11) / PLUS_COLOR_PULSES);
+  if (game === GAME_ID_L) return Math.min(0.97, linkedBytes(partners) / idlBytesExpected());
   if (game !== GAME_PS) return null;
   const expected = 13500 + (PS_BYTES_TO_FRIEND[count] || 34552);
   let done = 0;
@@ -379,7 +389,7 @@ async function startTamagoLink() {
       $("partnerMuteSlot").replaceChildren();
       $("partnerExtra").replaceChildren();
       $("partnerWindow").hidden = false;
-      log(took ? `The pretend ${friends ? "Friends" : "Tama-Go"} starts from a copy of your board's save${friends ? "" : `, as ${character}`}.` : `No usable save was found: the pretend ${friends ? "Friends" : "Tama-Go"} starts like a new one and cannot link until it has a Tamagotchi.`, took ? "ok" : "err");
+      log(took ? `The other ${friends ? "Friends" : "Tama-Go"} starts from a copy of your Tama's save${friends ? "" : `, as ${character}`}.` : `No usable save was found: the other ${friends ? "Friends" : "Tama-Go"} starts like a new one and cannot link until it has a Tamagotchi.`, took ? "ok" : "err");
       partner.canvas = $("partnerScreen");
       partner.draw();
       let ended = false;
@@ -406,7 +416,7 @@ async function startPartner() {
   // The pretend Tamagotchi has to play exactly the game file the board is playing (another version of the game cannot link with it).
   const romFile = (state.listing ? state.listing.files : []).find((f) => isPlaying(f));
   const game = romFile ? partnerGameOf(romFile) : undefined;
-  if (!board || !romFile || game === undefined) { log("The board has to be playing a Plus Color or iD L game: the pretend Tamagotchi plays a copy of the same file.", "err"); return; }
+  if (!board || !romFile || game === undefined) { log("Your Tama has to be playing Plus Color, iD L, iD L E, P's, Tama-Go or Friends.", "err"); return; }
   const species = game === GAME_PLUS_COLOR ? state.species : game === GAME_ID_L ? state.idlSpecies : null;   // not for P's yet
   const count = game === GAME_PS ? state.psCount : 1;
   const guestNames = game === GAME_PS ? psGuestNames(state.psSpecies.slice(0, count)) : [];
@@ -414,6 +424,7 @@ async function startPartner() {
 
   // The pretend Tamagotchi plays the same game file as the board (it is not part of this page). It is copied from the card once and kept
   // in this browser, so later links, reconnects and reloads do not copy it again; Forget the copy when the game on the card changes.
+  if (state.partnerRomPath !== romFile.path) { state.partnerRom = null; state.partnerRomPath = romFile.path; }   // (a copy of another game: not this one)
   if (!state.partnerRom) state.partnerRom = await gameCopy.get(romFile);
   if (!state.partnerRom) {
     const ok = await busy(`Copying ${baseName(romFile.path)} from the board (once)`, async () => {
@@ -506,7 +517,7 @@ async function startPartner() {
             if (started) {  // the game closes its link window a few seconds after the exchange goes quiet
               if (partners.some((p) => p.linkBusy())) quietSince = 0;
               else if (!quietSince) quietSince = now;
-              else if (now - quietSince > 10000) { keepPlaying = true; finish("The link is over. The pretend Tamagotchi keeps playing: press Stop to close it.", "ok"); }
+              else if (now - quietSince > 10000) { keepPlaying = true; if (game === GAME_ID_L) idlBytesLearn(linkedBytes(partners)); finish("The link is over. The other Tamagotchi keeps playing: press Stop to close it.", "ok"); }
             }
             const fraction = started ? linkFraction(partners, game, count) : null;   // how much of the exchange has gone by (null: not known)
             const bar = $("partnerProgress");
@@ -529,7 +540,7 @@ async function startPartner() {
       render();
     }
   });
-  log("Pretend link ended.");
+  log("Link ended.");
   if (keepPlaying && state.partners) {   // the pretend games run on, drawn and heard, with nothing connected to them
     await new Promise((resolve) => {
       state.partnerRun = { stop: resolve };
@@ -546,18 +557,88 @@ async function startPartner() {
 
 // ---- the page around it ---------------------------------------------------------------------------------------------------------
 
+let connectedHere = false;   // the connection was made from this tab: it is only for linking
+// The window of the last link (the other Tamagotchi's screen and name) stays up after a link on purpose; a new connection, a restart into
+// another game or a disconnect takes it away: it still showed the iD L's Kuchipatchi on the P's (the owner, 26 November).
+function clearLinkWindow() {
+  if (state.partnerRun) state.partnerRun.stop();
+  for (const p of state.partners || []) { try { p.stop(); } catch (e) { /* already stopped */ } }
+  state.partners = null;
+  $("partnerWindow").hidden = true;
+  $("partnerWindowName").textContent = "";
+  $("partnerWindowArt").replaceChildren();
+  $("partnerMuteSlot").replaceChildren();
+  $("partnerExtra").replaceChildren();
+  $("partnerProgress").hidden = true;
+  $("partnerStatus").textContent = "";
+}
+
 window.addEventListener("tamacube:connected", (event) => {
+  clearLinkWindow();
   state.link = event.detail.link;
   state.board = event.detail.board;
+  connectedHere = event.detail.where === "multi";
+  state.listing = null;   // (its games are read next: until then nothing is said about them)
   state.partnerRom = null;   // (the kept copy is looked up again by file name and size for the game now playing)
   render();
 });
 window.addEventListener("tamacube:listing", (event) => {
   state.listing = event.detail;
   render();
+  refuseUnsupported();
+  if (!document.getElementById("panel-multiplayer").hidden) getGameReady();
 });
+
+// Connected from this tab, the card read: the game the Tama plays is copied to this browser now, inside the connection's bar, so Start link
+// does not have to (the owner, 26 November). Kept in the browser (gameCopy): the next connection with the same game skips this.
+async function copyGame(listing, board, from) {
+  if (!listing || !board || board.waitingForRom) return;
+  state.listing = listing;   // (isPlaying reads it)
+  const romFile = listing.files.find((f) => isPlaying(f));
+  if (!romFile || !(partnerGameOf(romFile) !== undefined || isTamagoKind(romFile))) return;   // not a game to link: refused once the list is told
+  if (gameReady(romFile)) return;
+  let rom = await gameCopy.get(romFile);
+  if (!rom) {
+    rom = await board.download(romFile.path, (done, total) => setProgress("", from + (0.98 - from) * done / total, 0.98));
+    await gameCopy.put(romFile, rom);
+  }
+  if (isTamagoKind(romFile)) {
+    state.tamagoRom = rom;
+    state.tamagoRomPath = romFile.path;
+  } else {
+    state.partnerRom = rom;
+    state.partnerRomPath = romFile.path;
+  }
+}
+// Is the copy of this game in the page? Start link only runs on it then.
+function gameReady(romFile) {
+  return isTamagoKind(romFile) ? !!state.tamagoRom && state.tamagoRomPath === romFile.path : !!state.partnerRom && state.partnerRomPath === romFile.path;
+}
+setAfterConnect((listing, board) => copyGame(listing, board, 0.45));
+
+// Connected from the Home tab and then this tab opened: the game is copied now, in this tab's bar (Start link never has to).
+async function getGameReady() {
+  if (!state.board || !state.listing || state.busy || state.partnerRun) return;
+  const romFile = state.listing.files.find((f) => isPlaying(f));
+  if (!romFile || !(partnerGameOf(romFile) !== undefined || isTamagoKind(romFile)) || gameReady(romFile)) return;
+  await runJob("Connecting to your Tama", () => copyGame(state.listing, state.board, 0.02), "multi");
+  render();
+}
+window.addEventListener("tamacube:tab", (event) => { if (event.detail === "multiplayer") getGameReady(); });
+
+// Connected from this tab and the Tama plays a game that cannot be linked: no point staying connected (the owner, 26 November).
+async function refuseUnsupported() {
+  if (!connectedHere || !state.board || state.board.waitingForRom || !state.listing) return;
+  const file = state.listing.files.find((f) => isPlaying(f));
+  if (file && (partnerGameOf(file) !== undefined || isTamagoKind(file))) return;
+  const name = (file && file.game) || state.listing.nowPlaying || "";
+  connectedHere = false;
+  await disconnectBoard();
+  $("multi-message").textContent = `Not connected: your Tama is playing an unsupported game${name ? ` (${name})` : ""}. Open one of the games above on it, then connect again.`;
+  $("multi-message").className = "error";
+}
 window.addEventListener("tamacube:disconnected", () => {
-  if (state.partnerRun) state.partnerRun.stop();
+  clearLinkWindow();
   state.link = null;
   state.board = null;
   state.listing = null;
@@ -581,12 +662,17 @@ function render() {
   $("psPanel").hidden = playingKind !== "ps";
   $("tamagoPanel").hidden = playingKind !== "tamago";
   $("friendsPanel").hidden = playingKind !== "friends";
-  $("partnerGameNote").textContent = playingGame ? `Your board is playing ${playingGame}. The pretend Tamagotchi can only link with Plus Color and iD L so far.` : "";
+  $("partnerGameNote").textContent = "";   // (the line above says it: the supported games are listed at the top of the tab)
   $("partnerStartBtn").disabled = !(idle && board && board.canManageFiles && state.listing && state.listing.files.some((f) => (partnerGameOf(f) !== undefined || isTamagoKind(f)) && isPlaying(f)));
   $("partnerStopBtn").hidden = !state.partnerRun;
   $("detected").hidden = !connected;
-  $("detected").textContent = !connected ? "" : !board ? "Connected, but the board did not answer." : board.waitingForRom ? "Board connected: it is waiting for a game on its card." : !playingGame ? "Board connected, but it did not say which game it is playing." : supported ? `Board connected, playing ${playingGame}.` : `Board connected, playing ${playingGame}: a pretend Tamagotchi can only link with Plus Color, iD L and P's.`;
-  $("linkSection").hidden = !supported;
+  // The game's name: the board's reading of the file, else the name the board gives what it runs (a game it does not list, the Smart or Pix app).
+  const playingName = playingGame || (state.listing && state.listing.nowPlaying) || "";
+  $("detected").textContent = !connected ? "" : !board ? "Connected, but the board did not answer." : board.waitingForRom ? "Board connected: it is waiting for a game on its card."
+    : !state.listing ? ""   // connected, its games not read yet: unsupported would be a guess (the owner's screenshot, 26 November)
+    : supported ? `Board connected, playing ${playingGame}.`
+    : `Board connected, but it is playing an unsupported game${playingName ? `: ${playingName}` : ""}.`;
+  $("linkSection").hidden = !supported || !(playingFile && gameReady(playingFile));   // the link once the game is copied
   window.dispatchEvent(new CustomEvent("tamacube:linkstate", { detail: !!state.partnerRun || state.busy }));
 }
 
@@ -615,6 +701,8 @@ function wire() {
     log("The kept copy of the game file is gone; the next link copies it again.");
     $("forgetCopyBtn").textContent = "Forgotten";
     setTimeout(() => { $("forgetCopyBtn").textContent = "Forget game copy"; }, 2000);
+    render();
+    getGameReady();   // copied again at once (the link shows when it is there)
   });
   $("copyLogBtn").addEventListener("click", () => {
     navigator.clipboard.writeText($("log").innerText).then(() => log("Log copied."), () => log("Could not copy the log: select it and copy by hand.", "err"));

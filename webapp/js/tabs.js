@@ -13,6 +13,7 @@ function select(tab, focus = false) {
   if (focus) tab.focus();
   const name = NAMES[tab.id];
   history.replaceState(null, "", name === "home" ? location.pathname + location.search : "#" + name);
+  window.dispatchEvent(new CustomEvent("tamacube:tab", { detail: name }));   // (the multiplayer tab gets the game ready when it opens)
 }
 
 for (const tab of tabs) {

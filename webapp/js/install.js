@@ -1,7 +1,11 @@
 // The Install button: writes the firmware of the latest release to the board (esptool-js, through flasher.js). It uses the port the page has open, or
 // asks for one. The running game is saved first when the board can do that and confirms it. Settings and saves in the chip are never erased.
+// A Tama that already has this release's version is left alone unless the owner says otherwise, and only the parts of the chip that differ from
+// the release are written (each part's checksum read from the chip first): reinstalling the same thing restarted it and rewrote it all (26 November).
 import { page, latestRelease, openOn, releasePort, pickPort, showConnection } from "./files.js";
 import { fetchImage, offsetOf } from "./updates.js";
+import { compareVersions } from "./board.js";
+import { md5 } from "./checksums.js";
 
 const $ = (id) => document.getElementById(id);
 const IMAGES = [["bootloader", 0x0], ["partitions", 0x8000], ["tama", 0x10000], ["meets", 0x610000], ["pix", 0xB10000]];
@@ -68,11 +72,17 @@ async function install() {
       } catch (error) { /* not next to this page: installed without it */ }
     }
     const { connectLoader, writeImages, blankOtadata, finish } = await import("./flasher.js");
-    images.push(blankOtadata());   // the board starts the Tamagotchi app, whichever app it was in
 
     if (!page.link) {   // a board that is running answers here, and its game can be saved; a new one does not
       say("Looking at the board...");
       try { await openOn(port, { seconds: 5 }); } catch (error) { /* a new board: nothing to save */ }
+    }
+    if (page.board && compareVersions(page.board.version, manifest.version) >= 0) {
+      const same = compareVersions(page.board.version, manifest.version) === 0;
+      const question = same
+        ? `Your Tama already has version ${manifest.version}.\n\nInstall it again anyway? Only parts that are different get written.`
+        : `Your Tama has version ${page.board.version}, newer than this release (${manifest.version}).\n\nInstall the older one anyway?`;
+      if (!confirm(question)) { say(`Your Tama already has version ${page.board.version}. Nothing was installed.`); return; }
     }
     say("Saving the game...");
     const unsure = await saveGame();
@@ -88,7 +98,19 @@ async function install() {
     }
     try {
       if (!/ESP32-S3/.test(session.chip)) throw new Error(`This is not an ESP32-S3 (it is ${session.chip}). Nothing was written.`);
-      await writeImages(session.loader, images, (fraction) => { progress(fraction); say(`Writing Tama: ${Math.round(fraction * 100)}%. Do not unplug the board.`); });
+      say("Checking what is on the Tama...");
+      const changed = [];
+      for (const image of images) {
+        let have = "";
+        try { have = String(await session.loader.flashMd5sum(image.address, image.data.length)).toLowerCase(); } catch (error) { /* unknown: written */ }
+        if (have !== md5(image.data).toLowerCase()) changed.push(image);
+      }
+      if (!changed.length) {
+        say(`Your Tama already has everything in version ${manifest.version}. Nothing was written.`);
+        return;   // (finally: the loader lets go and the Tama starts again as it was)
+      }
+      changed.push(blankOtadata());   // the board starts the Tamagotchi app, whichever app it was in
+      await writeImages(session.loader, changed, (fraction) => { progress(fraction); say(`Writing Tama: ${Math.round(fraction * 100)}%. Do not unplug the board.`); });
       flashed = true;
     } finally {
       await finish(session.loader, session.transport);
