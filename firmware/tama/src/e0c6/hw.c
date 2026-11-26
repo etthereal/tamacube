@@ -46,8 +46,11 @@ void hw_release(void)
 }
 
 /* The first-generation handhelds share one LCD glass (32 x 16 dots and 8 icons) but not one way of driving the icons. The P1 family wires
- * every icon over four commons (see below); Umino and Tamaotch light each icon from a single common (com 0 for the top row, com 15 for the
- * bottom row), as measured from what their ROMs write. Which one a ROM is follows from its first words. */
+ * every icon over four commons (see below); Umino, Tamaotch and Genjintchi light each icon from a single common (com 0 for the top row,
+ * com 15 for the bottom row), as measured from what their ROMs write. Which one a ROM is follows from its first words.
+ * Genjintchi was read the P1's way until 26 November: its row showed the four bottom icons always on and all eight with the first
+ * one chosen. Its ROM drives whole segments (8, 17, 18, 19 for the top row, 39, 38, 37, 28 for the bottom), and BrickEmuPy's face of it
+ * (and of Mothra, which starts with the same words) has the icons on com 0 and com 15 of those. */
 static u8_t icon_direct;
 
 /* The Digital Monster (Ver. 1 to 4) has the same glass but mounted the other way round and wired differently: half its dots are not
@@ -101,7 +104,8 @@ static u8_t digimon;
 void hw_select_device(const u12_t *program)
 {
 	icon_direct = (program[0] == 0xE0F && program[1] == 0xE80) /* Umino */
-		|| (program[0] == 0xE50 && program[1] == 0x002); /* Tamaotch */
+		|| (program[0] == 0xE50 && program[1] == 0x002) /* Tamaotch */
+		|| (program[0] == 0x581 && program[1] == 0xB70); /* Genjintchi, Mothra */
 	digimon = program[0] == 0x587 && program[1] == 0xB71; /* Digimon Ver. 1, 2 and 3 */
 }
 

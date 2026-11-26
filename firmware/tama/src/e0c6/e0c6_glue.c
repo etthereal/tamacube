@@ -86,10 +86,48 @@ void e0c6g_reset(void) {
 	hw_init();
 }
 
+/* ---- the sensor behind the screen ---------------------------------------------------------------------------------------------
+ * Angel, Morino, Genjintchi, Umino and Tamaotch have a fourth input, K03: a knock sensor (the real toys are tapped on the case; it is
+ * "screenFrame" in BrickEmuPy's descriptions of them). A knock is not a level: the sensor chatters, and the games look for that. Tamaotch
+ * reads the port 16 times a millisecond apart, every other tick, and wants to see K03 change (its code at 0x8EF); held low it never
+ * counts. Measured on the PC, 26 November: K03 held low for 0.4 s changes nothing in the Angel, the Morino or Tamaotch, K03 flipped
+ * every 2 ms changes their memory every time and gives Tamaotch its sensor event (8 in its key cell 0x124); every 5 ms only sometimes.
+ * So while the board says "knock" (a finger on its touch screen, app/e0c6.cpp) K03 flips every 1.2 to 2.2 ms of the toy's time. The
+ * gaps are uneven on purpose: flipped every 64 ticks exactly, K03 was in step with the games' own 256 Hz timer, which then read the
+ * same level every time (the Angel noticed 0 of 8 knocks, the Morino 2). */
+static uint8_t sensor_on, sensor_low;
+static uint32_t sensor_flipped_at, sensor_gap = 53, sensor_noise = 0xACE1u;
+
+int e0c6g_has_sensor(void) {
+	if (!program_words) {
+		return 0;
+	}
+	const uint16_t w0 = program_words[0], w1 = program_words[1];
+	return (w0 == 0xFC4 && w1 == 0xFC5)     /* Angel, Morino */
+		|| (w0 == 0x581 && w1 == 0xB70) /* Genjintchi (and Mothra, which has the same first words and no sensor: K03 does nothing there) */
+		|| (w0 == 0xE0F && w1 == 0xE80) /* Umino */
+		|| (w0 == 0xE50 && w1 == 0x002); /* Tamaotch */
+}
+
+void e0c6g_sensor(int knocking) {
+	if (!knocking && (sensor_on || sensor_low)) {
+		cpu_set_input_pin(PIN_K03, PIN_STATE_HIGH);  /* at rest */
+		sensor_low = 0;
+	}
+	sensor_on = knocking ? 1 : 0;
+}
+
 uint32_t e0c6g_run(uint32_t ticks) {
 	state_t *s = cpu_get_state();
 	const uint32_t start = *s->tick_counter;
 	while ((uint32_t)(*s->tick_counter - start) < ticks) {
+		if (sensor_on && (uint32_t)(*s->tick_counter - sensor_flipped_at) >= sensor_gap) {
+			sensor_flipped_at = *s->tick_counter;
+			sensor_noise = (sensor_noise >> 1) ^ ((0u - (sensor_noise & 1u)) & 0xB400u);  /* a 16-bit shift register: 40 to 71 ticks */
+			sensor_gap = 40 + (sensor_noise & 31);
+			sensor_low ^= 1;
+			cpu_set_input_pin(PIN_K03, sensor_low ? PIN_STATE_LOW : PIN_STATE_HIGH);
+		}
 		if (cpu_step()) {
 			crashed = 1;
 			crashPc = *s->pc;
@@ -127,7 +165,43 @@ int e0c6g_state_load(const uint8_t *in, uint32_t size) {
 	for (int key = 0; key < 3; key++) {
 		e0c6g_key(key, 0);
 	}
+	sensor_on = 1;  /* (so that the next line puts K03 at rest whatever the save held) */
+	e0c6g_sensor(0);
 	return 1;
+}
+
+/* Which toy's glass this is, for the icons printed on it (app/e0c6_icons.h, in that order): 0 the P1 and P2, 1 the Angel, 2 the Morino,
+ * 3 Genjintchi (Mothra starts with the same words and gets its icons too), 4 Umino, 5 Tamaotch; -1 for a toy without icons of its
+ * own there (anything unknown). The Angel and the Morino share their first four words: the fifth tells them apart. */
+int e0c6g_icon_set(void) {
+	if (!program_words) {
+		return -1;
+	}
+	const uint16_t w0 = program_words[0], w1 = program_words[1];
+	if (w0 == 0xFA2 && w1 == 0xC87) {
+		return 0;
+	}
+	if (w0 == 0xFC4 && w1 == 0xFC5) {
+		return program_words[4] == 0x5C8 ? 1 : program_words[4] == 0x5CA ? 2 : -1;
+	}
+	if (w0 == 0x581 && w1 == 0xB70) {
+		return 3;
+	}
+	if (w0 == 0xE0F && w1 == 0xE80) {
+		return 4;
+	}
+	if (w0 == 0xE50 && w1 == 0x002) {
+		return 5;
+	}
+	return -1;
+}
+
+/* How long a quick tap has to stay down for this game to count it. The P1 family reads its keys every 27 ms; Tamaotch only counts a key
+ * it has seen at three of its 51 ms ticks, so a tap of 80 ms never counted: its A did not mark the clock as set and C would not
+ * confirm it. With 180 ms, 15 of 20 single presses count (the rest meet the game's own half-second repeat), measured 26 November. */
+int e0c6g_min_tap_ms(void) {
+	const int tamaotch = program_words && program_words[0] == 0xE50 && program_words[1] == 0x002;
+	return tamaotch ? 180 : 80;
 }
 
 int e0c6g_ram_get(int n) {

@@ -18,11 +18,11 @@ void e0c6WipeSave();
 
 // ---- picture: the LCD drawn 12x in the middle of the square, the eight icons in a row above it and a row below ----
 constexpr int E0C6_SCALE = 12, E0C6_PICTURE_H = E0C6_H * E0C6_SCALE, E0C6_PICTURE_TOP = (384 - E0C6_PICTURE_H) / 2;
-constexpr int E0C6_ICON_ART = 24, E0C6_ICON_SCALE = 2, E0C6_ICON_PX = E0C6_ICON_ART * E0C6_ICON_SCALE, E0C6_ICON_PITCH = 96;
+constexpr int E0C6_ICON_ART = 48, E0C6_ICON_SCALE = 1, E0C6_ICON_PX = E0C6_ICON_ART * E0C6_ICON_SCALE, E0C6_ICON_PITCH = 96;
 constexpr int E0C6_ICON_LEFT = (384 - (E0C6_ICONS_PER_ROW - 1) * E0C6_ICON_PITCH - E0C6_ICON_PX) / 2;
 constexpr int E0C6_ICON_TOP = (E0C6_PICTURE_TOP - E0C6_ICON_PX) / 2, E0C6_ICON_BOTTOM = 384 - E0C6_PICTURE_TOP + E0C6_ICON_TOP;
 void e0c6Picture(uint8_t *shades);          // 32 x 16 bytes, 0 (light) or 3 (dark)
 void e0c6Icons(uint8_t *shades);            // 8 bytes, 0 (off) or 3 (on)
-uint32_t e0c6IconRow(int icon, int row);    // one row of icon `icon`'s 24 x 24 art, bit 23 = leftmost pixel
+const uint8_t *e0c6IconRow(int icon, int row);  // one row of icon `icon`'s 48 x 48 art: 12 bytes, two bits a pixel (iconArtPixel, tamago.h)
 void e0c6DrawDimmed(uint16_t *canvas480);   // the picture dimmed, for behind a menu
 void e0c6CopyPicture(uint16_t *image128);   // 128 x 128 RGB565, for the screenshot command

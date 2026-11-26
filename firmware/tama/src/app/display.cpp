@@ -262,7 +262,7 @@ static void renderTamago(bool force) {
 
   // what a panel row shows: a picture row, a row of icon art (1000 + art row: top icons, 2000 + art row: bottom icons) or nothing
   // (the same key twice = copy the row above)
-  constexpr int iconArt = TAMAGO_ICON_ART, iconScale = TAMAGO_ICON_SCALE;
+  constexpr int iconArt = TAMAGO_ICON_ART, iconScale = TAMAGO_ICON_SCALE;  // (the art is 48 x 48, drawn one to one)
   auto rowKey = [&](int y) {
     const int py = y - PICTURE_TOP, top = y - TAMAGO_ICON_TOP, bottom = y - TAMAGO_ICON_BOTTOM;
     if (py >= 0 && py < PICTURE_H)
@@ -304,13 +304,16 @@ static void renderTamago(bool force) {
       if (key >= 1000) {
         const int first = key >= 2000 ? TAMAGO_ICONS_PER_ROW : 0, artRow = key % 1000;
         for (int i = 0; i < TAMAGO_ICONS_PER_ROW; i++) {
-          const uint32_t bits = tamagoIconRow(first + i, artRow);
+          const uint8_t *art = tamagoIconRow(first + i, artRow);
           const uint16_t c = iconColour[icons[first + i] & 3];
+          // 48 x 48 art drawn one to one: full ink in the icon's colour, the two edge levels a third and two thirds of the way to it
+          const uint16_t ink[4] = {palette[0], uiBlend(palette[0], c, 5), uiBlend(palette[0], c, 11), c};
           uint16_t *dst = row + TAMAGO_ICON_LEFT + i * TAMAGO_ICON_PITCH;
-          for (int x = 0; x < iconArt; x++)
-            if (bits & (1u << (iconArt - 1 - x)))
-              for (int k = 0; k < iconScale; k++)
-                dst[x * iconScale + k] = c;
+          for (int x = 0; x < iconArt; x++) {
+            const int level = iconArtPixel(art, x);
+            if (level)
+              dst[x] = ink[level];
+          }
         }
       }
     }
@@ -351,7 +354,7 @@ static void renderE0c6(bool force) {
   const uint16_t gridColour = uiBlend(palette[0], palette[1], 3);
 
   // what a panel row shows: a picture row, a row of icon art (1000 + art row: top icons, 2000 + art row: bottom icons) or nothing
-  constexpr int iconArt = E0C6_ICON_ART, iconScale = E0C6_ICON_SCALE;
+  constexpr int iconArt = E0C6_ICON_ART, iconScale = E0C6_ICON_SCALE;  // (the art is 48 x 48, drawn one to one)
   auto rowKey = [&](int y) {
     const int py = y - E0C6_PICTURE_TOP, top = y - E0C6_ICON_TOP, bottom = y - E0C6_ICON_BOTTOM;
     if (py >= 0 && py < E0C6_PICTURE_H)
@@ -393,13 +396,16 @@ static void renderE0c6(bool force) {
       if (key >= 1000) {
         const int first = key >= 2000 ? E0C6_ICONS_PER_ROW : 0, artRow = key % 1000;
         for (int i = 0; i < E0C6_ICONS_PER_ROW; i++) {
-          const uint32_t bits = e0c6IconRow(first + i, artRow);
+          const uint8_t *art = e0c6IconRow(first + i, artRow);
           const uint16_t c = iconColour[icons[first + i] & 3];
+          // 48 x 48 art drawn one to one: full ink in the icon's colour, the two edge levels a third and two thirds of the way to it
+          const uint16_t ink[4] = {palette[0], uiBlend(palette[0], c, 5), uiBlend(palette[0], c, 11), c};
           uint16_t *dst = row + E0C6_ICON_LEFT + i * E0C6_ICON_PITCH;
-          for (int x = 0; x < iconArt; x++)
-            if (bits & (1u << (iconArt - 1 - x)))
-              for (int k = 0; k < iconScale; k++)
-                dst[x * iconScale + k] = c;
+          for (int x = 0; x < iconArt; x++) {
+            const int level = iconArtPixel(art, x);
+            if (level)
+              dst[x] = ink[level];
+          }
         }
       }
     }
