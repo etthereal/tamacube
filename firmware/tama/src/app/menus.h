@@ -12,6 +12,10 @@ bool menuRun(SwitchRequest *request);
 // openedFromSmart / openedFromPix: that app is shown as the game being played, and is where the list starts.
 bool menuRunGameList(SwitchRequest *request, bool openedFromSmart = false, bool openedFromPix = false);
 
+// The screen while there is no game to play (no card, or no ROM on it), instead of a dead end: an empty game list, from which B or holding C
+// opens the menu. Returns after a few seconds so that the card is looked at again; true when another app's game was picked in the menu.
+bool menuRunNoGame(SwitchRequest *request, bool cardReadable);
+
 // The dimmed game and the sheet over it, for other menus (the download menu). `full` draws it anew, else the part below the title is restored
 // from a copy kept in PSRAM. menuCacheAcquire makes that copy if there is none: true if it did, which then goes to menuCacheRelease.
 bool menuCacheAcquire();

@@ -96,6 +96,8 @@ static bool isOtherApp(SwitchKind kind) {
 
 // Saves the running game: the state snapshot (not for the Meets, which has none) and every changed ROM page.
 static void saveGame(bool withSnapshot) {
+  if (!romIsOpen())  // no game (no card): a snapshot now would be of nothing, over a real one
+    return;
   previewSave();  // its picture in the game list: as it was left
   if (withSnapshot && game.isTamago)
     tamagoSave();  // the Tama-Go keeps its state next to the ROM on the card

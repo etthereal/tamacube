@@ -6,6 +6,7 @@
 #include "boardtime.h"
 #include "setup_wizard.h"
 #include "buttons.h"
+#include "console.h"
 #include "display.h"
 #include "dlc.h"
 #include "dlc_menu.h"
@@ -217,13 +218,16 @@ static bool rowIsPlaying(int row) {
   return false;
 }
 
+static bool listCardSeen = true;  // the card was there when the list was made
+
 static void buildEntries() {
   entryCount = 0;
   for (int i = 0; i < cardRomCount && entryCount < CARD_ROM_MAX; i++) {
     const CardRom &r = cardRoms[i];
     boardGameFill(&entries[entryCount++], ROM_PROFILES[r.profile].title, r.path, r.group, r.build);
   }
-  boardGamesAddApps(entries, &entryCount, MAX_ENTRIES, cardPixFiles);  // the Smart, and the Pix app's games, where installed
+  if (listCardSeen)  // (their ROMs are on the card as well: without one the list is empty)
+    boardGamesAddApps(entries, &entryCount, MAX_ENTRIES, cardPixFiles);  // the Smart, and the Pix app's games, where installed
   boardGamesSort(entries, entryCount);  // each family's versions in their own order, not the card's
   for (int i = 0; i < entryCount; i++)
     entryGroup[i] = boardGameView(entries[i]);
@@ -346,7 +350,10 @@ static void drawNoGames(uint16_t *canvas) {
   uiSetTarget(canvas);
   drawPanel(canvas, true);
   menuLookTitle("Game selection");
-  menuLookEmpty("No games on the card", "Copy your ROM files onto the microSD", "card, then open Game selection again.");
+  if (listCardSeen)
+    menuLookEmpty("No ROMs found", "on the microSD card.", "Add your ROMs, then open this again.");
+  else
+    menuLookEmpty("MicroSD card is required", "Put one in to add your ROMs.");
   menuLookHints(nullptr, false);
 }
 
@@ -413,7 +420,7 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request, bool panelKept
   static int filesLastScan = 0;
   menuLoadingBegin(canvas, "Game selection", "Looking for games on the card", "game", "games", filesLastScan, panelKept);
   filesLastScan = 0;
-  cardScan([](int filesSeen, int romsFound) {
+  listCardSeen = cardScan([](int filesSeen, int romsFound) {
     filesLastScan = filesSeen;
     menuLoadingStep(filesSeen, romsFound);
   });
@@ -998,6 +1005,49 @@ bool menuRun(SwitchRequest *request) {
   }
   Serial.println("[settings] menu closed");
   return picked;
+}
+
+constexpr uint32_t LOOK_AGAIN_MS = 4000;  // how often the card is looked at while there is no game
+
+bool menuRunNoGame(SwitchRequest *request, bool cardReadable) {
+  static int shown = -1;  // what is on the panel: drawn again only when it changes
+  static bool keysReady = false;
+  static MenuKeys keys;
+  if (!keysReady) {
+    menuKeysBegin(&keys);
+    keysReady = true;
+  }
+  listCardSeen = cardReadable;
+  if (shown != (int)cardReadable) {
+    uint16_t *canvas = uiCanvasAlloc();
+    if (canvas) {
+      boardLoadingForget();
+      uiSetTarget(canvas);
+      drawPanel(canvas, true);
+      menuLookTitle("Game selection");
+      if (cardReadable)
+        menuLookEmpty("No ROMs found", "on the microSD card.", "Add them with the web app.");
+      else
+        menuLookEmpty("MicroSD card is required", "Put one in to add your ROMs.");
+      uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, "menu", MENU_QUIET);
+      uiPush(canvas, 0, UI_H);
+      uiCanvasFree(canvas);
+      shown = (int)cardReadable;
+      Serial.printf("[launcher] no game: %s\n", cardReadable ? "no ROM on the card" : "no card");
+    }
+  }
+  const uint32_t t0 = millis();
+  while (millis() - t0 < LOOK_AGAIN_MS) {
+    consolePollWhileWaitingForRom();
+    if (menuKeysPoll(&keys) & (MENU_CHOOSE | MENU_BACK)) {
+      const bool picked = menuRun(request);
+      shown = -1;
+      keysReady = false;
+      return picked && request->kind != SWITCH_RELOAD;
+    }
+    delay(6);
+  }
+  return false;
 }
 
 constexpr uint32_t HOLD_TO_OPEN_MS = 2000;

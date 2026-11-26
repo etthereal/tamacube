@@ -1,6 +1,8 @@
 #include "romcard.h"
 
 #include <SD.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <SPI.h>
 #include <board_games.h>
 #include <board_loading.h>
@@ -597,6 +599,8 @@ bool romPersistStep() {
   return false;
 }
 
+static void makeFolders(const String &path);  // below, with the card listing
+
 void cardReceiveFile() {
   cardForgetScan();  // a file may be replaced by another of the same size: the next scan looks at every file again
   String line = Serial.readStringUntil('\n');
@@ -605,6 +609,22 @@ void cardReceiveFile() {
   const uint32_t size = comma > 0 ? (uint32_t)strtoul(line.c_str() + comma + 1, 0, 10) : 0;
   const String path = comma > 0 ? line.substring(0, comma) : String("");
   const bool alreadyMounted = cardHeldByRom();
+  if (comma > 0 && !size && path.length() >= 2 && path[0] == '/' && path.endsWith("/") && path.indexOf("..") < 0) {  // F/folder/,0
+    if (!alreadyMounted && !cardMount()) {
+      Serial.println("[sdput] no card");
+      return;
+    }
+    String folder = path.substring(0, path.length() - 1);
+    makeFolders(folder);
+    File made = SD.open(folder.c_str());
+    const bool ok = made && made.isDirectory();
+    if (made)
+      made.close();
+    Serial.printf("[sdput] %s folder %s\n", ok ? "made" : "FAILED to make", folder.c_str());
+    if (!alreadyMounted)
+      cardUnmount();
+    return;
+  }
   if (!size || path.length() < 2 || path[0] != '/') {
     Serial.printf("[sdput] usage: F/path,bytes (got '%s' n=%u)\n", line.c_str(), (unsigned)size);
     return;
@@ -738,10 +758,10 @@ void cardDeleteFile() {
   cardForgetScan();
   String path = Serial.readStringUntil('\n');
   path.trim();
-  const int slash = path.lastIndexOf('/');
-  const bool inAllowedFolder = slash == 0 || (path.startsWith("/roms/") && path.indexOf("..") < 0);
-  if (path.length() < 2 || path[0] != '/' || !inAllowedFolder) {
-    Serial.printf("[sdrm] usage: E/file or E/roms/[folder/]file (got '%s')\n", path.c_str());
+  // Anywhere on the card (the web app's file browser, 25 November: this was the top folder and /roms only), a file or an empty folder.
+  // Not the card's system folder, and never a path that climbs out ("..").
+  if (path.length() < 2 || path[0] != '/' || path.indexOf("..") >= 0 || path.startsWith("/System Volume Information")) {
+    Serial.printf("[sdrm] usage: E/path, a file or an empty folder (got '%s')\n", path.c_str());
     return;
   }
   if (romOpened && path == romOpenPath) {
@@ -753,7 +773,113 @@ void cardDeleteFile() {
     Serial.println("[sdrm] no card");
     return;
   }
-  Serial.printf("[sdrm] %s %s\n", SD.remove(path.c_str()) ? "deleted" : "FAILED to delete", path.c_str());
+  File target = SD.open(path.c_str());
+  const bool isFolder = target && target.isDirectory();
+  if (target)
+    target.close();
+  if (isFolder)
+    Serial.printf("[sdrm] %s folder %s\n", SD.rmdir(path.c_str()) ? "deleted" : "FAILED to delete (is it empty?)", path.c_str());
+  else
+    Serial.printf("[sdrm] %s %s\n", SD.remove(path.c_str()) ? "deleted" : "FAILED to delete", path.c_str());
+  if (!alreadyMounted)
+    cardUnmount();
+}
+
+// ---- the whole card, and moving things on it ----------------------------------------------------------------------------------------
+
+// Makes the folders of `path` ("/a/b/c" -> /a, /a/b, /a/b/c), one level at a time: the card's mkdir makes one.
+static void makeFolders(const String &path) {
+  for (int i = 1; i <= (int)path.length(); i++) {
+    if (i == (int)path.length() || path[i] == '/') {
+      const String part = path.substring(0, i);
+      if (part.length() > 1 && !SD.exists(part.c_str()))
+        SD.mkdir(part.c_str());
+    }
+  }
+}
+
+constexpr int LIST_DEPTH_MAX = 8;
+constexpr int LIST_ENTRIES_MAX = 4000;
+
+static void listFolder(const char *dir, int depth, int *entries, int *files, uint64_t *bytes) {
+  char full[200];
+  snprintf(full, sizeof full, "%s%s", BOARD_SD_MOUNT, strcmp(dir, "/") ? dir : "");
+  DIR *d = opendir(full);
+  if (!d)
+    return;
+  for (const struct dirent *e = readdir(d); e && *entries < LIST_ENTRIES_MAX; e = readdir(d)) {
+    const char *name = e->d_name;
+    if (name[0] == '.' || !strcasecmp(name, "System Volume Information"))
+      continue;
+    char path[160];
+    snprintf(path, sizeof path, "%s/%s", strcmp(dir, "/") ? dir : "", name);
+    (*entries)++;
+    if (e->d_type == DT_DIR) {
+      Serial.printf("[ls] dir %s\n", path);
+      if (depth < LIST_DEPTH_MAX)
+        listFolder(path, depth + 1, entries, files, bytes);
+    } else {
+      struct stat st;
+      char fullPath[240];
+      snprintf(fullPath, sizeof fullPath, "%s%s", BOARD_SD_MOUNT, path);
+      const unsigned long size = stat(fullPath, &st) == 0 ? (unsigned long)st.st_size : 0;
+      Serial.printf("[ls] %lu %s\n", size, path);
+      (*files)++;
+      *bytes += size;
+    }
+    if (*entries % 16 == 0)
+      delay(2);  // the USB buffer: a long list must not outrun the page reading it
+  }
+  closedir(d);
+}
+
+void cardListAll() {
+  const bool alreadyMounted = cardHeldByRom();
+  if (!alreadyMounted && !cardMount()) {
+    Serial.println("[ls] no card");
+    return;
+  }
+  int entries = 0, files = 0;
+  uint64_t bytes = 0;
+  listFolder("/", 0, &entries, &files, &bytes);
+  Serial.printf("[ls] end: %d files, %llu bytes%s\n", files, (unsigned long long)bytes, entries >= LIST_ENTRIES_MAX ? " (list cut)" : "");
+  if (!alreadyMounted)
+    cardUnmount();
+}
+
+void cardMoveFile() {
+  cardForgetScan();
+  String line = Serial.readStringUntil('\n');
+  line.trim();
+  const int split = line.indexOf(",/");  // "m/from,/to": the second path starts after the comma
+  if (split < 2 || line[0] != '/') {
+    Serial.printf("[sdmv] usage: m/from,/to (got '%s')\n", line.c_str());
+    return;
+  }
+  const String from = line.substring(0, split), to = line.substring(split + 1);
+  const bool unsafe = from.indexOf("..") >= 0 || to.indexOf("..") >= 0 || from.startsWith("/System Volume Information") ||
+                      to.startsWith("/System Volume Information") || to.endsWith("/") || from == to;
+  if (unsafe || to.length() < 2) {
+    Serial.printf("[sdmv] not allowed: %s -> %s\n", from.c_str(), to.c_str());
+    return;
+  }
+  if (romOpened && from == romOpenPath) {
+    Serial.println("[sdmv] that ROM is the one running");
+    return;
+  }
+  const bool alreadyMounted = cardHeldByRom();
+  if (!alreadyMounted && !cardMount()) {
+    Serial.println("[sdmv] no card");
+    return;
+  }
+  if (!SD.exists(from.c_str())) {
+    Serial.printf("[sdmv] not on the card: %s\n", from.c_str());
+  } else if (SD.exists(to.c_str())) {
+    Serial.printf("[sdmv] already there: %s\n", to.c_str());
+  } else {
+    makeFolders(to.substring(0, to.lastIndexOf('/')));
+    Serial.printf("[sdmv] %s %s -> %s\n", SD.rename(from.c_str(), to.c_str()) ? "moved" : "FAILED to move", from.c_str(), to.c_str());
+  }
   if (!alreadyMounted)
     cardUnmount();
 }

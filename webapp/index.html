@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tamacube</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Tamacube</h1>
+    <p class="tagline">Tamagotchi emulator for the Waveshare ESP32-S3-Touch-AMOLED-2.16. Install it from your browser.</p>
+    <div role="tablist" aria-label="Pages" class="tabs">
+      <button type="button" role="tab" id="tab-home" aria-controls="panel-home" aria-selected="true">Home</button>
+      <button type="button" role="tab" id="tab-multiplayer" aria-controls="panel-multiplayer" aria-selected="false" tabindex="-1">Simulate multiplayer</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="panel-home" role="tabpanel" aria-labelledby="tab-home">
+      <section id="install" class="step">
+        <h2><span class="number">1</span> Install Tamacube</h2>
+        <div class="card">
+          <p>Plug the ESP32 in and press install. Choose the port and wait for install.</p>
+          <p><button type="button" id="install-button" class="main">Install Tamacube</button></p>
+          <progress id="install-progress" max="100" value="0" hidden></progress>
+          <p id="install-status" role="status"></p>
+          <p class="note" id="update-line">Connect your board to check for updates.</p>
+        </div>
+      </section>
+
+      <section id="roms" class="step">
+        <h2><span class="number">2</span> Add your games</h2>
+        <div class="card">
+        <p id="roms-hint">Put a microSD card in the board, press Connect board, then upload your ROMs.</p>
+          <p class="connect-row">
+            <button type="button" class="connect-button">Connect board</button>
+            <button type="button" class="disconnect-button" hidden>Disconnect</button>
+            <span class="connection-status" role="status">Not connected.</span>
+          </p>
+
+        <div id="files" hidden>
+          <p>
+            <button type="button" id="upload-button">Upload ROM</button>
+            <input type="file" id="upload-input" multiple hidden>
+            <button type="button" id="new-folder-button" hidden>New folder</button>
+            <button type="button" id="refresh-button">Refresh</button>
+            <label><input type="checkbox" id="show-all"> Show all files on the card</label>
+          </p>
+          <p id="path" aria-label="Where you are on the card" hidden></p>
+          <table>
+            <thead id="file-head"></thead>
+            <tbody id="file-rows"></tbody>
+          </table>
+          <p class="note">You can also drop files on the list to upload them.</p>
+        </div>
+        <p id="file-message" role="status"></p>
+        </div>
+      </section>
+    </div>
+
+    <div id="panel-multiplayer" role="tabpanel" aria-labelledby="tab-multiplayer" hidden>
+      <section id="connectivity" class="step">
+        <h2>Simulate multiplayer</h2>
+        <div class="card">
+        <p id="supported"><strong>Fully supported:</strong> Tamagotchi Plus Color, iD L (Japanese and English), P's, Tama-Go and Friends.</p>
+        <p id="connectivity-hint">Open the game you want to link on your Tamacube, then press Connect board.</p>
+          <p class="connect-row">
+            <button type="button" class="connect-button">Connect board</button>
+            <button type="button" class="disconnect-button" hidden>Disconnect</button>
+            <span class="connection-status" role="status">Not connected.</span>
+          </p>
+        <p id="detected" class="detected" hidden></p>
+
+        <div id="linkSection" hidden>
+        <section id="plusPanel" class="gamepanel" hidden>
+          <h3>Link with pretend Plus Color</h3>
+          <div id="plusDevices" class="devices"></div>
+          <p id="plusNote" class="note"></p>
+        </section>
+        <section id="idlPanel" class="gamepanel" hidden>
+          <h3>Link with pretend iD L</h3>
+          <div id="idlDevices" class="devices"></div>
+          <p id="idlNote" class="note"></p>
+        </section>
+        <section id="psPanel" class="gamepanel" hidden>
+          <h3>Link with pretend P's</h3>
+          <p>How many pretend friends: <label><input type="radio" name="psCount" value="1" checked> 1</label> <label><input type="radio" name="psCount" value="2"> 2</label> <label><input type="radio" name="psCount" value="3"> 3</label></p>
+          <div id="psDevices" class="devices"></div>
+          <p id="psNote" class="note"></p>
+        </section>
+        <section id="tamagoPanel" class="gamepanel" hidden>
+          <h3>Link with pretend Tama-Go</h3>
+          <p>Play: <label><input type="radio" name="tgMode" value="game" checked> GAME</label> <label><input type="radio" name="tgMode" value="visit"> VISIT</label></p>
+          <div id="tamagoDevices" class="devices"></div>
+          <p id="tamagoNote" class="note"></p>
+        </section>
+        <section id="friendsPanel" class="gamepanel" hidden>
+          <h3>Link with pretend Friends</h3>
+          <p>Play: <label><input type="radio" name="fgMode" value="visit" checked> VISIT BUMP, my board visits</label> <label><input type="radio" name="fgMode" value="host"> VISIT BUMP, my board hosts</label> <label><input type="radio" name="fgMode" value="bff"> BFF BUMP</label></p>
+          <p class="note">Press Start link, then on your Tamacube open the fifth icon (heart with waves), choose VISIT BUMP and VISIT (or HOST), or BFF BUMP, and stay on the CONNECT screen.</p>
+        </section>
+        <p>
+          <button id="partnerStartBtn" disabled>Start link</button>
+          <button id="partnerStopBtn" hidden>Stop</button>
+          <label title="Plays the pretend Tamagotchis' sounds while a link is running; each pretend device also has its own Mute button"><input type="checkbox" id="partnerSound" checked> Sound</label>
+        </p>
+        <p id="partnerGameNote" class="note" hidden></p>
+        <div id="partnerStatus" role="status"></div>
+        <progress id="partnerProgress" max="100" hidden></progress>
+        <div id="partnerWindow" class="linkwindow" hidden>
+          <canvas id="partnerScreen" width="128" height="128"></canvas>
+          <span id="partnerWindowArt"></span>
+          <div>
+            <b id="partnerWindowName"></b>
+            <span id="partnerMuteSlot"></span>
+          </div>
+        </div>
+        <div id="partnerExtra"></div>
+
+
+        </div>
+
+        <details>
+          <summary>Trouble?</summary>
+          <p><button id="forgetCopyBtn" title="The page keeps one copy of the game file in this browser; forget it if you change the game on the card">Forget game copy</button> <span class="note">Use this after you change the game on the card.</span></p>
+          <pre class="log" id="log" aria-live="polite"></pre>
+          <p><button id="copyLogBtn">Copy log</button> <button id="clearLogBtn">Clear</button></p>
+        </details>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    <p>Tamacube meow &middot; <a href="https://github.com/maragotchi/tamacube">GitHub</a></p>
+  </footer>
+
+
+  <dialog id="dialog">
+    <form method="dialog" id="dialogForm">
+      <h3 id="dialogTitle"></h3>
+      <div id="dialogBody"></div>
+      <p id="dialogButtons"></p>
+    </form>
+  </dialog>
+  
+  <dialog id="progressDialog">
+    <h3 id="progressTitle">Working</h3>
+    <p id="progressText"></p>
+    <progress id="progressBar" max="100" value="0"></progress>
+    <p>Do not unplug the board or close this page.</p>
+  </dialog>
+
+  <script type="module" src="js/tabs.js"></script>
+  <script type="module" src="js/files.js"></script>
+  <script type="module" src="js/install.js"></script>
+  <script type="module" src="js/multiplayer.js"></script>
+</body>
+</html>

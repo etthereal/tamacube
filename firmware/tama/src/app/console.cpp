@@ -140,13 +140,26 @@ static void cmdDelete(int) {
   cardDeleteFile();
   keepWebSession();
 }
+static void cmdCardList(int) {
+  cardListAll();
+  keepWebSession();
+}
+static void cmdCardMove(int) {
+  cardMoveFile();
+  keepWebSession();
+}
 static void cmdRomList(int) {
   Serial.printf("[roms] now playing %s\n", gameName());
+  Serial.printf("[roms] playing file %s\n", game.path);  // the name above is cut at 23 characters: tools match the file by this
   cardScan();
   Serial.printf("[roms] microSD: %d .bin file(s)\n", cardRomCount);
   for (int i = 0; i < cardRomCount; i++) {
-    Serial.printf("[roms]   %s -> %s\n", cardRoms[i].path,
-                  cardRoms[i].profile >= 0 ? ROM_PROFILES[cardRoms[i].profile].title : "not a ROM I know");
+    // the title is for people; "[device]" says what the ROM is (the emulator profile its content matched), for tools: the web page decides
+    // by it which pretend Tamagotchi can link (a title like "iD L E" was turned away as not an iD L, 23 November)
+    if (cardRoms[i].profile >= 0)
+      Serial.printf("[roms]   %s -> %s [%s]\n", cardRoms[i].path, ROM_PROFILES[cardRoms[i].profile].title, ROM_PROFILES[cardRoms[i].profile].device);
+    else
+      Serial.printf("[roms]   %s -> not a ROM I know\n", cardRoms[i].path);
   }
   cardPrintFiles();
 }
@@ -480,7 +493,9 @@ static const struct Command {
     {'@', EPSON, cmdWebSession, "@1 / @0: the web manager is connected / gone (a notice on the screen)"},
     {'f', ANY, cmdDownload, "f/path: send a file from the card (web page: web/)"},
     {'r', ANY, cmdSwitchRom, "r/path: switch to another ROM on the card"},
-    {'E', ANY, cmdDelete, "E/path: delete a file from the card (not the running ROM)"},
+    {'E', ANY, cmdDelete, "E/path: delete a file or an empty folder from the card (not the running ROM)"},
+    {'l', ANY, cmdCardList, "l: every file and folder on the card: [ls] <bytes> <path>, [ls] dir <path>, [ls] end: ..."},
+    {'m', ANY, cmdCardMove, "m/from,/to: rename or move a file or folder on the card"},
     {'T', ANY, cmdToneLog, "log every tone event"},
     {'K', ANY, cmdTouchCalibration, "print the touch calibration"},
     {'V', EPSON, [](int) { batteryMeterPrintStatus(); }, "battery and power chip status"},
@@ -614,12 +629,23 @@ void consolePoll() {
   }
 }
 
+bool consoleUsedLately() {
+  return lastInputMs && millis() - lastInputMs < 10000;
+}
+
 void consolePollWhileWaitingForRom() {
   while (Serial.available()) {
     const int key = Serial.read();
     lastInputMs = millis();
-    if (key == 'F')
+    if (key == 'F') {
       cardReceiveFile();
+      lastInputMs = millis();  // a long file: from its end
+    } else if (key == 'l')
+      cardListAll();
+    else if (key == 'm')
+      cardMoveFile();
+    else if (key == 'a' || key == 'b' || key == 'c')
+      cmdInjectKey(key);
     else if (key == 'f')
       cardSendFile();
     else if (key == 'E')

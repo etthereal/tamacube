@@ -40,20 +40,19 @@ static int loadRom() {
     if (!path[0]) {
       const bool cardReadable = cardScan();
       int pick = -1;
-      for (int i = 0; i < cardRomCount && pick < 0; i++) {
+      const bool filesComing = consoleUsedLately();  // the PC is still putting files on the card: the game waits until it is done
+      for (int i = 0; i < cardRomCount && pick < 0 && !filesComing; i++) {
         if (!strcmp(ROM_PROFILES[cardRoms[i].profile].device, "plus-color"))
           pick = i;
       }
-      if (pick < 0 && cardRomCount > 0)
+      if (pick < 0 && cardRomCount > 0 && !filesComing)
         pick = 0;
       if (pick < 0) {
-        displayMessage(cardReadable ? "Put Tamagotchi ROMs (.bin)" : "No microSD card found.",
-                       cardReadable ? "on the SD card." : NULL);
-        const uint32_t t0 = millis();
-        while (millis() - t0 < 2500) {
-          consolePollWhileWaitingForRom();
-          delay(10);
-        }
+        gameSelect("");  // no game: the menus work without one
+        game.profile = -1;
+        SwitchRequest request;
+        if (menuRunNoGame(&request, cardReadable))
+          lifecycleBootPick(request);
         continue;
       }
       strlcpy(path, cardRoms[pick].path, sizeof path);

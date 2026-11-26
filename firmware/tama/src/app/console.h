@@ -9,6 +9,7 @@ void consolePoll();
 
 // While the board waits for a ROM on the card only the file upload and the ROM list work.
 void consolePollWhileWaitingForRom();
+bool consoleUsedLately();  // the PC sent something in the last ten seconds
 
 // When the last byte arrived (the power saver stays awake for a few seconds after).
 uint32_t consoleLastInputMs();

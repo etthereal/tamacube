@@ -67,6 +67,10 @@ bool romWritePage(size_t offset, const uint8_t *data);
 // Writes back one changed NOR page of the running Epson-core game. True if there was one.
 bool romPersistStep();
 
+// The web app's file browser (serial l, m, E and F/folder/,0; docs/SERIAL.md).
+void cardListAll();   // every file and folder on the card: "[ls] dir <path>", "[ls] <bytes> <path>", "[ls] end: <n> files, <bytes> bytes"
+void cardMoveFile();  // m/from,/to: renames or moves a file or folder
+
 // Serial "F/path,bytes" + raw bytes: stores a file on the card. One '.' is sent back per 4 KB chunk (tool: tools/sdput.py).
 void cardReceiveFile();
 

@@ -1,0 +1,80 @@
+// A board that is a list in memory, for trying the page without hardware: open the page with ?fake. Same methods as Board (board.js).
+const TITLES = { "plus_color": ["Plus Color", "plus-color"], "ps_en": ["P's", "ps"], "idl": ["iD L E", "idl"], "meets": ["Meets", "meets"], "tamago": ["Tama-Go", "tamago"], "p1_japan": ["Classic", "e0c6"], "friends": ["Friends", "friends"] };
+
+export class FakeBoard {
+  constructor() {
+    this.version = "1.2.0";
+    const want = new URLSearchParams(location.search).get("fake");   // ?fake=tamago: that game is the one playing
+    this.playing = want ? `/${want}.bin` : "/plus_color.bin";
+    this.files = new Map();
+    const add = (path, size) => this.files.set(path, size);
+    for (const [name, size] of [["plus_color", 4194304], ["ps_en", 8388608], ["idl", 8388608], ["meets", 8388608], ["tamago", 655360], ["p1_japan", 12288], ["friends", 786432]]) add(`/${name}.bin`, size);
+    for (const name of ["tamago", "p1_japan", "friends"]) { add(`/${name}.sav`, 7160); add(`/${name}.sav2`, 7160); }
+    for (const name of ["plus_color", "ps_en", "idl", "meets", "tamago"]) add(`/${name}.prv`, 32776);
+    add("/backups/idl/20261125.bin", 8388608);
+    add("/dlc/Games/readme.txt", 200);
+    add("/overlays/README", 287088);
+    add("/overlays/act-led.dtbo", 589);
+    add("/kernel.img", 6291456);
+    add("/roms/Meets/ON Magic.bin", 8388608);
+    this.kinds = new Map();   // what each game file is (the real board reads it from the file's content, not its name)
+    for (const path of this.files.keys()) {
+      const name = path.split("/").pop().replace(/\.bin$/i, "");
+      if (/\.bin$/i.test(path)) this.kinds.set(path, TITLES[name] || (path.startsWith("/roms/Meets/") ? ["ON Magic", "meets"] : null));
+    }
+    this.folders = new Set(["/backups", "/backups/idl", "/dlc", "/dlc/Games", "/overlays", "/roms", "/roms/Meets", "/roms/Plus Color"]);
+  }
+
+  async listAll() {
+    return [...this.folders].map((path) => ({ type: "dir", path, size: 0 })).concat([...this.files].map(([path, size]) => ({ type: "file", path, size })));
+  }
+
+  async list() {
+    const files = [];
+    for (const [path, size] of this.files) {
+      const known = this.kinds.get(path) || null;
+      if (/\.bin$/i.test(path)) files.push({ path, size, game: known ? known[0] : null, device: known ? known[1] : null });
+    }
+    return { nowPlaying: this.playing.split("/").pop().replace(/\.bin$/i, ""), nowPlayingPath: this.playing, files, answered: true };
+  }
+
+  async upload(path, data, progress) {
+    for (let i = 1; i <= 4; i++) { await new Promise((r) => setTimeout(r, 120)); if (progress) progress(i * data.length / 4, data.length); }
+    this.files.set(path, data.length);
+    if (/\.bin$/i.test(path)) this.kinds.set(path, ["Plus Color", "plus-color"]);   // pretend every uploaded ROM is recognised
+  }
+
+  async download(path, progress) {
+    if (progress) progress(10, 10);
+    return new Uint8Array(10);
+  }
+
+  async remove(path) {
+    if (path === this.playing) throw new Error("The board said: that ROM is the one running");
+    if (this.files.delete(path)) return;
+    if (this.folders.has(path)) {
+      if ([...this.files.keys(), ...this.folders].some((p) => p !== path && p.startsWith(path + "/"))) throw new Error("The board said: FAILED to delete (is it empty?) folder " + path);
+      this.folders.delete(path);
+      return;
+    }
+    throw new Error("The board said: FAILED to delete " + path);
+  }
+
+  async move(from, to) {
+    if (from === this.playing) throw new Error("The board said: that ROM is the one running");
+    if (this.files.has(to) || this.folders.has(to)) throw new Error("The board said: already there: " + to);
+    if (this.files.has(from)) {
+      this.files.set(to, this.files.get(from));
+      this.files.delete(from);
+      if (this.kinds.has(from)) { this.kinds.set(to, this.kinds.get(from)); this.kinds.delete(from); }
+      return;
+    }
+    throw new Error("The board said: not on the card: " + from);
+  }
+
+  async makeFolder(path) {
+    this.folders.add(path);
+  }
+
+  async close() {}
+}
