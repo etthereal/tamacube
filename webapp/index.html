@@ -12,6 +12,7 @@
     <p class="tagline">Tamagotchi emulator for the Waveshare ESP32-S3-Touch-AMOLED-2.16. Install it from your browser.</p>
     <div role="tablist" aria-label="Pages" class="tabs">
       <button type="button" role="tab" id="tab-home" aria-controls="panel-home" aria-selected="true">Home</button>
+      <button type="button" role="tab" id="tab-dlc" aria-controls="panel-dlc" aria-selected="false" tabindex="-1">Load DLC</button>
       <button type="button" role="tab" id="tab-multiplayer" aria-controls="panel-multiplayer" aria-selected="false" tabindex="-1">Simulate multiplayer</button>
     </div>
   </header>
@@ -65,6 +66,37 @@
         <div class="card">
           <p>The borders round the game screen. Make one from any picture, or rename and remove the ones on your Tama. On the Tama they are in Settings, Border.</p>
           <p><button type="button" id="borders-manage">Manage borders</button> <button type="button" id="border-open">Make a border</button></p>
+        </div>
+      </section>
+    </div>
+
+    <div id="panel-dlc" role="tabpanel" aria-labelledby="tab-dlc" hidden>
+      <section id="dlc" class="step">
+        <h2>Load DLC</h2>
+        <div class="card">
+        <p><strong>Works with:</strong> P's (with VDP pierces), iD L, iD, 4U downloads and Tama-Go figures.</p>
+        <p id="dlc-hint">Open the game on your Tamacube, then press Connect board.</p>
+          <p class="connect-row">
+            <button type="button" class="connect-button">Connect board</button>
+            <button type="button" class="disconnect-button" hidden>Disconnect</button>
+            <span class="connection-status" role="status">Not connected.</span>
+          </p>
+        <div class="work" id="work-dlc" role="status" hidden><span class="work-text"></span><progress max="100" value="0"></progress></div>
+        <div id="dlc-section" hidden>
+          <p id="dlc-game" class="detected"></p>
+          <p id="dlc-pick">
+            <button type="button" id="dlc-folder-button" class="main">Choose a folder</button>
+            <button type="button" id="dlc-files-button">Choose files</button>
+            <input type="file" id="dlc-folder" webkitdirectory multiple hidden>
+            <input type="file" id="dlc-files" multiple hidden>
+          </p>
+          <div id="dlc-plan" hidden>
+            <table><tbody id="dlc-counts"></tbody></table>
+            <p class="note" id="dlc-left-out"></p>
+            <p><button type="button" id="dlc-put" class="main">Put on the Tama</button></p>
+          </div>
+        </div>
+        <p id="dlc-message" role="status"></p>
         </div>
       </section>
     </div>
@@ -191,5 +223,6 @@
   <script type="module" src="js/install.js"></script>
   <script type="module" src="js/borders.js"></script>
   <script type="module" src="js/multiplayer.js"></script>
+  <script type="module" src="js/dlc.js"></script>
 </body>
 </html>

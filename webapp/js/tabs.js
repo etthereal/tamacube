@@ -1,7 +1,7 @@
 // The page's tabs: Home (update, install, your ROMs) and Simulate multiplayer. The connection is shared by both. The chosen tab is
 // kept in the address (#multiplayer), so a reload or a link comes back to it.
 const tabs = [...document.querySelectorAll('[role="tab"]')];
-const NAMES = { "tab-home": "home", "tab-multiplayer": "multiplayer" };
+const NAMES = { "tab-home": "home", "tab-dlc": "dlc", "tab-multiplayer": "multiplayer" };
 
 function select(tab, focus = false) {
   for (const other of tabs) {

@@ -43,7 +43,7 @@ export function showConnection(text) {
 // "games" (step 2), "borders" (step 3's list), "dialog" (the border window), "multi" (the multiplayer tab). Each has a plain bar ("Working...
 // 42 %") and a message line; nothing shows anywhere else. The bar only moves forward: steps that know how far they are set it, and between
 // them it creeps on towards 90 %, so it never stands still while the Tama works.
-const MESSAGE_IDS = { games: "file-message", borders: "border-list-status", dialog: "border-status", multi: "multi-message" };
+const MESSAGE_IDS = { games: "file-message", borders: "border-list-status", dialog: "border-status", multi: "multi-message", dlc: "dlc-message" };
 let place = "games";
 let barCeiling = 90;
 // The connection's own steps use this much of the bar: all of it, or the first part when the multiplayer tab copies the game afterwards.
@@ -138,6 +138,17 @@ export function endProgress(done = true) {
   barValue = 100;
   ending = true;   // it glides to 100 %, then goes (drawBar)
   const full = new Promise((resolve) => { atFull = resolve; });
+  // A tab in the background gets no animation frames: the bar would never reach 100 % and the job would never end. Two seconds is plenty
+  // for the glide on a visible page; after that it is over regardless (27 November).
+  const waitingFor = atFull;
+  setTimeout(() => {
+    if (atFull !== waitingFor) return;
+    ending = false;
+    const bar = $("work-" + barPlace);
+    if (bar) bar.hidden = true;
+    atFull = null;
+    waitingFor();
+  }, 2000);
   showBar();
   if (!$("work-" + barPlace)) { atFull(); atFull = null; }   // (no bar to watch)
   return full;
@@ -329,7 +340,7 @@ function connectionLost(text) {
 
 // showGames: the games list opens with the connection (Connect board in step 2); from the border window it stays folded.
 // What the bar says while a connection is made, by the section it was made from (the owner, 26 November).
-const CONNECT_LABELS = { games: "Reading your games", borders: "Reading your borders", dialog: "Connecting to your Tama", multi: "Connecting to your Tama" };
+const CONNECT_LABELS = { games: "Reading your games", borders: "Reading your borders", dialog: "Connecting to your Tama", multi: "Connecting to your Tama", dlc: "Checking your game" };
 
 async function connect(showGames = true, where = "games") {
   const connecting = CONNECT_LABELS[where] || "Connecting to your Tama";
@@ -682,7 +693,7 @@ function render() {
 
 // ---- wiring -------------------------------------------------------------------------------------------------------------------------
 
-each(".connect-button", (b) => b.addEventListener("click", () => connect(true, b.closest("#panel-multiplayer") ? "multi" : "games")));
+each(".connect-button", (b) => b.addEventListener("click", () => connect(true, b.closest("#panel-multiplayer") ? "multi" : b.closest("#panel-dlc") ? "dlc" : "games")));
 $("show-games").addEventListener("click", () => { state.showGames = true; render(); });
 each(".disconnect-button", (b) => b.addEventListener("click", disconnect));
 $("refresh-button").addEventListener("click", () => work("Reading your games", refresh));
