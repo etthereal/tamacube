@@ -25,6 +25,12 @@ keys, and the sound comes out of the board's speaker.
 
 No ROMs are included: you need dumps of handhelds you own.
 
+## Coming soon: Digicube
+
+**Digicube** is Tamacube's sister project for the **Digital Monster** (Ver. 1, 2 and 3), on the same board. The Digimon have moved
+out of Tamacube into it, where they get full support of their own: their screen and icons, sound, battles and the clock. Watch this
+space.
+
 Saved games live where the real handheld keeps them: inside the ROM file on the microSD card. A full snapshot of the emulator is also
 kept in the chip's flash, so the game continues exactly where you left it after a restart or a power-off.
 
