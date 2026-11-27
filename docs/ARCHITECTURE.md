@@ -49,7 +49,7 @@ no such partition (the breadboard test unit keeps its own built-in ROM in raw fl
 | `emulation` | the main loop for the Epson cores: pacing against wall time, running the CPU, peripherals, link window, saving, statistics |
 | `spinwait` | fast-forwarding the firmware's busy-wait loops |
 | `meets` | the Meets' own loop, picture copy and sound scheduling around `src/meets/` |
-| `e0c6` | the first-generation handhelds (P1, P2, Digimon, Yasashii ...): loop, picture, keys, sound and saved game around `src/e0c6/` |
+| `e0c6` | the first-generation handhelds (P1, P2, Yasashii ...; not the Digimon, which go to the Digicube): loop, picture, keys, sound and saved game around `src/e0c6/` |
 | `audio` | the piezo emulation: tone events -> 48 kHz stream -> piezo-like high-pass -> ES8311; also the app's jingles |
 | `link` | the board-to-board link: IR records over ESP-NOW (or USB serial to a PC bridge) |
 | `petting` | Plus Color touch petting: hearts, the "tap -> comes up to the glass" scene, strokes, win fanfare |
@@ -127,7 +127,7 @@ What each family does with it (only when `Manually select time` is off and the c
   the game's clock fields 0.6 s after the game starts and again every minute until the first key is pressed or the game is seen counting, so its clock-setting screen
   opens already showing the real time and the player only confirms (checked on the PC harness for all six ROMs). Once the game is counting, its clock is compared with the board
   time every 5 s and rewritten when more than a few seconds off. Only the clock nibbles are written.
-* **Tama-Go / Friends, Digimon, Umino, Yasashii, Tamaotch:** not followed (clock fields not found, or not a time of day; see the notes in `e0c6_glue.c`).
+* **Tama-Go / Friends, Umino, Yasashii, Tamaotch:** not followed (clock fields not found, or not a time of day; see the notes in `e0c6_glue.c`).
 
 ## Memory (what limits the design)
 
@@ -153,7 +153,7 @@ The Epson games draw with a software sprite engine that the handheld copies to R
 manual and measured against a real unit); iD L runs one cycle per instruction. Both are selected by the game's `GAME_CONFIGS` row.
 The measurements behind it are in the author's development notes, which are not part of the repository.
 
-## E0C6 games (P1, P2, Digimon, Yasashii ...)
+## E0C6 games (P1, P2, Yasashii ...)
 
 The first-generation handhelds run on a 4-bit Epson E0C6S46 / E0C6S48 with a 12-bit ROM (12 or 16 KB), a 32 x 16 dot LCD, eight icons and a buzzer.
 `src/e0c6` holds the core: TamaLIB by Jean-Christophe Rona (GPL-2.0-or-later, `src/e0c6/LICENSE`), adapted here (names prefixed so they cannot clash with
@@ -162,9 +162,9 @@ the only C face the app sees. `app/e0c6.cpp` mimics `tamago.cpp`: the card scan 
 big-endian 16-bit word having a zero top nibble (`e0c6LooksLikeRom`), the ROM is read into internal RAM as 12-bit words, the clock of the core (32768
 ticks per second) follows the wall clock, keys A / B / C are the left / middle / right buttons, the buzzer goes through the same tone events as the
 Tama-Go, and the state (CPU, RAM, timers, 645 bytes) is written to `<rom>.sav` next to the ROM every minute and on every switch. The picture is drawn
-12x with the icons above and below (`renderE0c6`); the icon art is the Tama-Go's plus a light bulb, so Digimon's printed icons are only approximated.
+12x with the icons above and below (`renderE0c6`); the icon art is the Tama-Go's plus a light bulb.
 The LCD segment map is the P1's for every ROM; only the icon wiring differs: the P1 family lights an icon over four commons, Umino and Tamaotch from one
-common (`hw_select_device` in `hw.c` picks it from the ROM's first words). Thirteen dumps are checked on the PC (P1 x2, P2, Digimon V1-V3, Yasashii, Angel,
+common (`hw_select_device` in `hw.c` picks it from the ROM's first words). Thirteen dumps are checked on the PC (P1 x2, P2, Yasashii, Angel,
 Morino, Genjintchi, Mothra, Umino, Tamaotch): `tools/e0c6-test/fw/` has a play, a soak and a regression harness that build against these sources. Umino reads
 FD0 and Tamaotch FE6-FE9, registers the core does not have (they read 0 and the games run). Because the core is GPL, a build that contains it (this one does) must not be put on the public web page without the
 source; `tools/build.py` publishes to `web/firmware/`, so check before running it.

@@ -1,4 +1,4 @@
-// The first-generation handhelds (Epson E0C6S46 / E0C6S48 chip, 12-bit ROM): Tamagotchi P1 and P2, Digimon V1-V3, Yasashii and the other old
+// The first-generation handhelds (Epson E0C6S46 / E0C6S48 chip, 12-bit ROM): Tamagotchi P1 and P2, Yasashii and the other old
 // 12 / 16 KB dumps. A 32 x 16 dot LCD with 8 icons, a buzzer and three keys. The core is TamaLIB (src/e0c6, GPL-2.0-or-later). The game's state
 // (CPU, RAM, timers) is saved next to the ROM in two slots, "<rom>.sav" and "<rom>.sav2" (cardsave.h).
 #pragma once

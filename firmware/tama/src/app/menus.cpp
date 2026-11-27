@@ -738,7 +738,7 @@ static const char *rowKeyWord(int row) {
 }
 
 // The game's name as the game list gives it on a row of its own ("P's", "iD L 15th", "ON Fairy"), not its file's ("ps_en"): the
-// owner, 24 November. A game the list knows by its file alone (a classic, a Digimon, a Meets build it has no name for) keeps that.
+// owner, 24 November. A game the list knows by its file alone (a classic, a Meets build it has no name for) keeps that.
 static const char *gameTitle() {
   static BoardGame named;
   static uint32_t namedHash = 0;

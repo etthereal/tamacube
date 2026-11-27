@@ -41,7 +41,7 @@ const RomProfile ROM_PROFILES[] = {
     // The Tama-Go's ROM is recognised by its size and vectors instead (identify()): resetVector 0 never matches.
     {"tamago", "Tama-Go", 0, 0, CONFIG_TAMAGO},
     {"friends", "Friends", 0, 0, CONFIG_TAMAGO},   // also recognised by size and vectors (tamago.cpp), as the Tama-Go
-    // The first-generation handhelds (P1, P2, Digimon, Yasashii ...): 12 / 16 KB of 12-bit words, recognised by size and content (e0c6.cpp).
+    // The first-generation handhelds (P1, P2, Yasashii ...; not the Digimon): 12 / 16 KB of 12-bit words, recognised by size and content (e0c6.cpp).
     {"e0c6", "Classic", 0, 0, CONFIG_E0C6},
     // One more 8 MB dump with the iD L's memory map (booted on the PC with the "idl" device; sleep/link addresses of that profile are unchecked for them).
     {"idl", "iD", 0x024CA942u, 0x400000, 1},          // iD v43, 2010-02-25

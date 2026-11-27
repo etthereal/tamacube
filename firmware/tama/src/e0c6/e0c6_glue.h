@@ -26,7 +26,6 @@ int e0c6g_has_sensor(void);         // this game has one
 void e0c6g_sensor(int knocking);    // while 1 the sensor chatters as it does when the toy is tapped; 0: at rest
 const uint8_t *e0c6g_lcd(void);     // 16 rows of 32 dots, 1 = dark
 const uint8_t *e0c6g_icons(void);   // 8 icons, 1 = on
-int e0c6g_is_digimon(void);         // a Digital Monster: its own icons (status, food, training, battle / clean, light, medical, call)
 int e0c6g_icon_set(void);           // whose icons are on the glass: the index into E0C6_ICON_SETS (app/e0c6_icons.h), or -1 for none of them
 int e0c6g_crashed(void);            // an op-code the core does not know stopped it
 uint32_t e0c6g_crash_pc(void);

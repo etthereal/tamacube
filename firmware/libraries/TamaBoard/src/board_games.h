@@ -26,7 +26,6 @@ enum BoardGroup : uint8_t {
   BOARD_GROUP_MEETS,       // the Japanese Meets: Fairy, Magic, Pastel, Sanrio, Fantasy, Sweets (and builds not known by name)
   BOARD_GROUP_ON,          // the English On: Fairy, Magic, Wonder Garden (the Meets' hardware and core)
   BOARD_GROUP_CLASSIC,     // the first-generation handhelds: P1, P2, Yasashii, Angel ...
-  BOARD_GROUP_DIGIMON,     // Digimon V1-V3 (the same chip as the classics)
   BOARD_GROUP_SMART,       // the Smart app
   BOARD_GROUP_PIX,         // the Pix app's games: Pix Party, Pix
   BOARD_GROUP_COUNT
@@ -53,8 +52,7 @@ constexpr uint8_t BOARD_ORDER_LAST = 0xFF;
 constexpr uint8_t BOARD_PIX_AS_LEFT = 0xFF;  // the Pix app starts the game it played last (neither file was seen on the card)
 
 // The group of a ROM: `title` is its handheld's name as the Tamagotchi app titles it, `head` the file's first 4 bytes (or null),
-// `build` the word at BOARD_MEETS_BUILD_OFFSET of a Meets / On image (0: not read). Digimon are told from the other classics by
-// their first word (71 0B 87 05 in all three versions), or by "digimon" in the file name; the On from the Meets by its build.
+// `build` the word at BOARD_MEETS_BUILD_OFFSET of a Meets / On image (0: not read). The On is told from the Meets by its build.
 uint8_t boardGameGroup(const char *title, const char *path, const uint8_t head[4], uint32_t build = 0);
 // Fills in everything the list says about a ROM of that group.
 void boardGameFill(BoardGame *g, const char *title, const char *path, uint8_t group, uint32_t build);

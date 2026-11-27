@@ -59,6 +59,11 @@ static const char *titleOfSmallRom(File &f, size_t size) {
   }
   if (size != 12288 && size != 16384)  // the first generation: 12-bit words stored big-endian in 16 bits
     return nullptr;
+  f.seek(0);
+  // Not supported (the owner, 26 November): the Digimon V1-V3 (they go to the Digicube) and Yasashii (eight keys). As in e0c6.cpp.
+  if (f.read(v, 4) == 4 && ((v[0] == 0x05 && v[1] == 0x87 && v[2] == 0x0B && v[3] == 0x71) ||
+                            (v[0] == 0x05 && v[1] == 0x5F && v[2] == 0x08 && v[3] == 0x63)))
+    return nullptr;
   uint8_t buffer[512];
   f.seek(0);
   for (size_t done = 0; done < size;) {
@@ -135,13 +140,6 @@ uint8_t boardGameGroup(const char *title, const char *path, const uint8_t head[4
   }
   if (strcmp(title, "Classic"))
     return BOARD_GROUP_NONE;
-  static const uint8_t DIGIMON_HEAD[4] = {0x71, 0x0B, 0x87, 0x05};
-  if (head && !memcmp(head, DIGIMON_HEAD, 4))
-    return BOARD_GROUP_DIGIMON;
-  for (const char *p = path; *p; p++) {
-    if (!strncasecmp(p, "digimon", 7))
-      return BOARD_GROUP_DIGIMON;
-  }
   return BOARD_GROUP_CLASSIC;
 }
 
@@ -156,7 +154,7 @@ void boardGameFill(BoardGame *g, const char *title, const char *path, uint8_t gr
   if (length >= LISTED_NAME)
     length = LISTED_NAME - 1;
   memcpy(g->file, base, length);
-  strlcpy(g->tag, group == BOARD_GROUP_DIGIMON ? "Digimon" : title, sizeof g->tag);  // the classics' chip, but not a Tamagotchi
+  strlcpy(g->tag, title, sizeof g->tag);
   strlcpy(g->path, path, sizeof g->path);
   g->app = BOARD_APP_TAMA;
   g->group = group;
@@ -179,7 +177,7 @@ void boardGameFill(BoardGame *g, const char *title, const char *path, uint8_t gr
   }
   if (!name && group == BOARD_GROUP_NONE)  // Tama-Go, Friends: the handheld is the name
     name = full = title;
-  if (!name)  // a classic, a Digimon, a Meets build without a name: the file's
+  if (!name)  // a classic, a Meets build without a name: the file's
     name = full = g->file;
   strlcpy(g->name, name, sizeof g->name);
   strlcpy(g->full, full, sizeof g->full);
@@ -198,7 +196,7 @@ void boardGamesSort(BoardGame *games, int n) {
 }
 
 const char *boardGroupName(uint8_t group) {
-  static const char *const NAMES[BOARD_GROUP_COUNT] = {"", "iD L", "iD", "4U", "Plus Color", "P's", "Meets", "ON", "Classic", "Digimon", "Smart", "Pix"};
+  static const char *const NAMES[BOARD_GROUP_COUNT] = {"", "iD L", "iD", "4U", "Plus Color", "P's", "Meets", "ON", "Classic", "Smart", "Pix"};
   return group < BOARD_GROUP_COUNT ? NAMES[group] : "";
 }
 
@@ -212,7 +210,7 @@ static BoardFolder *folders = nullptr;  // in PSRAM where there is some: the Sma
 static int folderCount = 0;
 
 // What boardMakeRomFolders puts in /roms: a folder for each family, in the list's order, and for the games of no family.
-static const char *const ROM_FOLDERS[] = {"iD L", "iD", "4U", "Plus Color", "P's", "Meets", "ON", "Classic", "Digimon", "Tama-Go", "Friends"};
+static const char *const ROM_FOLDERS[] = {"iD L", "iD", "4U", "Plus Color", "P's", "Meets", "ON", "Classic", "Tama-Go", "Friends"};
 
 static bool isFolderView(uint8_t view) {
   return view > BOARD_VIEW_FOLDER && view - BOARD_VIEW_FOLDER <= folderCount;

@@ -38,6 +38,13 @@ static bool resyncWanted = true;
 bool e0c6LooksLikeRom(File &f, size_t size) {
   if (size != 12288 && size != 16384)
     return false;
+  // Not supported, by their first two words (the owner, 26 November): the Digital Monster V1-V3 (0x587, 0xB71), which go to the
+  // Digicube, and Yasashii (0x55F, 0x863), which needs eight keys. Keep this list the same as board_games.cpp's.
+  uint8_t head[4] = {0};
+  f.seek(0);
+  if (f.read(head, 4) == 4 && ((head[0] == 0x05 && head[1] == 0x87 && head[2] == 0x0B && head[3] == 0x71) ||
+                               (head[0] == 0x05 && head[1] == 0x5F && head[2] == 0x08 && head[3] == 0x63)))
+    return false;
   uint8_t buffer[512];
   f.seek(0);
   for (size_t done = 0; done < size;) {
@@ -151,15 +158,15 @@ void e0c6Icons(uint8_t *shades) {
 
 // The icons are printed on the LCD glass, not in the ROM, and every toy has its own: the P1 has food, light, play, medicine / toilet,
 // status, discipline, attention, the Angel starts with the status meter, Genjintchi has a balance, a bone, a snake ... Each known toy's
-// own are in e0c6_icons.h (the P1 and P2, the Angel, the Morino, Genjintchi, Umino, Tamaotch, the Digital Monster): 48 x 48 with soft
+// own are in e0c6_icons.h (the P1 and P2, the Angel, the Morino, Genjintchi, Umino, Tamaotch): 48 x 48 with soft
 // edges, the size they have on the panel, made from BrickEmuPy's drawings of the glass (Tamaotch's from the icon pictures in its guide).
-// Until 26 November they were 24 x 24 dots drawn double, and every toy but the Digimon showed the P1's order in the Tama-Go's art: right
+// Until 26 November they were 24 x 24 dots drawn double, and every toy showed the P1's order in the Tama-Go's art: right
 // in meaning for the P1 and P2 only. A toy the list does not know gets the P1's set.
 const uint8_t *e0c6IconRow(int icon, int row) {
   static int set = -1;
   if (set < 0 && ready) {
     const int own = e0c6g_icon_set();
-    set = e0c6g_is_digimon() ? (int)E0C6_ICONSET_DIGIMON : (own >= 0 && own < E0C6_ICONSET_DIGIMON) ? own : (int)E0C6_ICONSET_P1;
+    set = own >= 0 && own < E0C6_ICONSET_COUNT ? own : (int)E0C6_ICONSET_P1;
   }
   return E0C6_ICON_SETS[set < 0 ? (int)E0C6_ICONSET_P1 : set][icon][row];
 }

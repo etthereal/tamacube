@@ -143,7 +143,6 @@ void e0c6g_key(int key, int down) {
 
 const uint8_t *e0c6g_lcd(void) { return &lcd[0][0]; }
 const uint8_t *e0c6g_icons(void) { return icons; }
-int e0c6g_is_digimon(void) { return hw_is_digimon(); }
 int e0c6g_crashed(void) { return crashed; }
 uint32_t e0c6g_crash_pc(void) { return crashPc; }
 uint32_t e0c6g_state_size(void) { return cpu_state_size(); }
@@ -167,6 +166,7 @@ int e0c6g_state_load(const uint8_t *in, uint32_t size) {
 	}
 	sensor_on = 1;  /* (so that the next line puts K03 at rest whatever the save held) */
 	e0c6g_sensor(0);
+	hw_release_test_pads();  /* a save from before 27 November holds K10-K13 low: the test pads shorted, a debug mode on */
 	return 1;
 }
 
