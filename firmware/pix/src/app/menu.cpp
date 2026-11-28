@@ -100,7 +100,9 @@ void menuBegin() {
   brightness = prefs.getUChar(BRIGHTNESS_KEY, BRIGHTNESS_DEFAULT);
   if (brightness < BRIGHTNESS_MIN || brightness > BRIGHTNESS_MAX)
     brightness = BRIGHTNESS_DEFAULT;
+  boardLoadingPanelTake();  // at the start the loading screen's task is still drawing its bar: one at a time on the panel
   gfx->setBrightness((uint8_t)(brightness * BRIGHTNESS_STEP));
+  boardLoadingPanelGive();
 }
 
 static void drawPanel(uint16_t *canvas, const char *title) {

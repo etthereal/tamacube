@@ -79,7 +79,9 @@ void menuBegin() {
   brightness = prefs.getUChar(BRIGHTNESS_KEY, BRIGHTNESS_DEFAULT);
   if (brightness < BRIGHTNESS_MIN || brightness > BRIGHTNESS_MAX)
     brightness = BRIGHTNESS_DEFAULT;
+  boardLoadingPanelTake();  // at the start the loading screen's task is still drawing its bar: one at a time on the panel
   gfx->setBrightness((uint8_t)(brightness * BRIGHTNESS_STEP));
+  boardLoadingPanelGive();
   fast = prefs.getBool(FAST_KEY, false);
   sm_set_frame_hz(fast ? FAST_STEPS_PER_SECOND : TOY_STEPS_PER_SECOND);
 }
