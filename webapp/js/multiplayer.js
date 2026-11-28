@@ -34,7 +34,7 @@ function isTamagoKind(f) {
 const GAME_TAMA_GO = 3;   // (the Tama-Go has no number in partner.js: its pretend toy is tamago-link.js)
 const NO_LINK_MS = 60000;  // a link that has not started by then is given up
 const FIRST_VERSION_WITH_FASTER_CLOCK = "1.2.1";
-const state = { tgSpecies: 0, idlSpecies: IDL_BY_ID.indexOf("Mametchi"), psCount: 1, psSpecies: [PS_ROM_NAMES.indexOf("Mametchi"), PS_ROM_NAMES.indexOf("Memetchi"), PS_ROM_NAMES.indexOf("Kuchipatchi")], psNames: loadPsNames(), partnerPool: [], muted: [], species: CHARACTERS.indexOf("Memetchi"), partnerRun: null, partnerRom: null, partner: null, link: null, board: null, listing: null, busy: false };
+const state = { tgSpecies: 0, idlSpecies: IDL_BY_ID.indexOf("Mametchi"), psCount: 1, psSpecies: [PS_ROM_NAMES.indexOf("Mametchi"), PS_ROM_NAMES.indexOf("Memetchi"), PS_ROM_NAMES.indexOf("Kuchipatchi")], psNames: loadPsNames(), idlName: loadIdlName(), partnerPool: [], muted: [], species: CHARACTERS.indexOf("Memetchi"), partnerRun: null, partnerRom: null, partner: null, link: null, board: null, listing: null, busy: false };
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 
@@ -263,6 +263,9 @@ function psFiveLetters(name) {
 function loadPsNames() {   // kept in this browser (only a convenience: it starts empty without it)
   try { const v = JSON.parse(localStorage.getItem("psNames") || "[]"); return Array.isArray(v) ? v.slice(0, 3).map(psTypedName) : []; } catch { return []; }
 }
+function loadIdlName() {
+  try { return psTypedName(localStorage.getItem("idlName") || ""); } catch { return ""; }
+}
 function psTypedName(text) {
   return String(text || "").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 5);
 }
@@ -302,7 +305,8 @@ function renderPanel(game) {
       if (!state.partnerRun) $("partnerWindow").hidden = true;
       renderPanel(game);
     }));
-    if (game === GAME_PS) {   // the name your P's keeps this friend under in its friends list
+    if (game === GAME_PS || game === GAME_ID_L) {   // the name your P's / iD L keeps this friend under in its friends list
+      const idl = game === GAME_ID_L;
       const nameBox = document.createElement("label");
       nameBox.className = "psname";
       const input = document.createElement("input");
@@ -310,16 +314,16 @@ function renderPanel(game) {
       input.maxLength = 5;
       input.autocomplete = "off";
       input.spellcheck = false;
-      input.placeholder = psFiveLetters(PS_ROM_NAMES[chosen]);
-      input.value = psTypedName(state.psNames[device]);
-      input.title = "Up to 5 letters (A to Z). Empty: named after the character.";
+      input.placeholder = idl ? "your board's" : psFiveLetters(PS_ROM_NAMES[chosen]);
+      input.value = psTypedName(idl ? state.idlName : state.psNames[device]);
+      input.title = idl ? "Up to 5 letters (A to Z). Empty: the name your board's own iD L has." : "Up to 5 letters (A to Z). Empty: named after the character.";
       input.addEventListener("input", () => {
         const clean = psTypedName(input.value);
         if (input.value !== clean) input.value = clean;
       });
       input.addEventListener("change", () => {
-        state.psNames[device] = psTypedName(input.value);
-        try { localStorage.setItem("psNames", JSON.stringify(state.psNames)); } catch { /* not kept: fine */ }
+        if (idl) state.idlName = psTypedName(input.value); else state.psNames[device] = psTypedName(input.value);
+        try { localStorage.setItem(idl ? "idlName" : "psNames", idl ? state.idlName : JSON.stringify(state.psNames)); } catch { /* not kept: fine */ }
         renderPanel(game);
       });
       nameBox.append("Name ", input);
@@ -451,7 +455,7 @@ async function startPartner() {
   const species = game === GAME_PLUS_COLOR ? state.species : game === GAME_ID_L ? state.idlSpecies : null;   // not for P's yet
   const count = game === GAME_PS ? state.psCount : 1;
   const guestNames = game === GAME_PS ? psGuestNames(state.psSpecies.slice(0, count)) : [];
-  const name = game === GAME_PLUS_COLOR ? CHARACTERS[species] : game === GAME_ID_L ? IDL_BY_ID[species] : `${PS_ROM_NAMES[state.psSpecies[0]]} (${guestNames[0].trim().toLowerCase()})`;   // (P's: this window is the first friend, the others get their own)
+  const name = game === GAME_PLUS_COLOR ? CHARACTERS[species] : game === GAME_ID_L ? (state.idlName ? `${IDL_BY_ID[species]} (${state.idlName.toLowerCase()})` : IDL_BY_ID[species]) : `${PS_ROM_NAMES[state.psSpecies[0]]} (${guestNames[0].trim().toLowerCase()})`;   // (P's: this window is the first friend, the others get their own)
 
   // The pretend Tamagotchi plays the same game file as the board (it is not part of this page). It is copied from the card once and kept
   // in this browser, so later links, reconnects and reloads do not copy it again; Forget the copy when the game on the card changes.
@@ -484,7 +488,7 @@ async function startPartner() {
       await link.exclusive(async () => {
         for (let i = 0; i < count; i++) {   // one pretend Tamagotchi per friend the board invites (each its own copy of the game, with its own name)
           const p = state.partnerPool[i] || (state.partnerPool[i] = await Partner.create());
-          p.start(state.partnerRom, game === GAME_PS ? null : species, game, { name: guestNames[i], species: game === GAME_PS ? state.psSpecies[i] : undefined });
+          p.start(state.partnerRom, game === GAME_PS ? null : species, game, { name: game === GAME_ID_L ? state.idlName : guestNames[i], species: game === GAME_PS ? state.psSpecies[i] : undefined });
           partners.push(p);
         }
         partner = state.partner = partners[0];

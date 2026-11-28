@@ -53,6 +53,16 @@ export function psNameBytes(name) {
   return Uint8Array.from([...String(name).toUpperCase().replace(/[^A-Z]/g, "").padEnd(5, " ").slice(0, 5)].map((c) => (c >= "A" && c <= "Z" ? 0xe0 + c.charCodeAt(0) - 65 : 0x6c)));
 }
 const PS_NAME_OFFSET = 0x5f;
+// The iD L keeps its own name in the record at 0x59 (the byte before it is the character), and each friend in its FRIENDS list as the same
+// block (friend 1's name at 0xAC). Found 28 November on the PC: CIPT written at 0xAC shows in FRIENDS; a friend made by an earlier link with a
+// pretend iD L (a copy of the board's file) carries that file's own name from 0x59. The game stores a short name centred ("  A  ").
+const IDL_NAME_OFFSET = 0x59;
+export function idlNameBytes(name) {
+  const letters = String(name).toUpperCase().replace(/[^A-Z]/g, "").slice(0, 5);
+  const left = Math.floor((5 - letters.length) / 2);
+  const text = " ".repeat(left) + letters + " ".repeat(5 - left - letters.length);
+  return Uint8Array.from([...text].map((c) => (c === " " ? 0x6c : 0xe0 + c.charCodeAt(0) - 65)));
+}
 
 export class Partner {
   static async create(wasmUrl = "wasm/partner.wasm") {
@@ -152,6 +162,11 @@ export class Partner {
     if (species != null && game === GAME_PLUS_COLOR) {  // the copy in this page only: the card is not touched
       if (rom.length < SAVE_PAGE + 0x1000 || image[SAVE_PAGE] >= CHARACTERS.length) throw new Error("This game file has no saved Tamagotchi where it was expected, so the character cannot be chosen.");
       image[SAVE_PAGE] = species;
+    }
+    if (game === GAME_ID_L && options.name) {   // the name the board keeps this pretend Tamagotchi under in its FRIENDS list
+      if (rom.length < IDL_SAVE_PAGE + 0x1000) throw new Error("This game file has no saved Tamagotchi where it was expected, so its name cannot be set.");
+      const bytes = idlNameBytes(options.name);
+      for (let copy = 0; copy < 3; copy++) if (image[IDL_SAVE_PAGE + copy * IDL_RECORD] !== 0xff) image.set(bytes, IDL_SAVE_PAGE + copy * IDL_RECORD + IDL_NAME_OFFSET);
     }
     if (game === GAME_PS && options.name) {   // the name this pretend Tamagotchi goes by (the host tells its friends apart by it)
       if (rom.length < IDL_SAVE_PAGE + 0x1000) throw new Error("This game file has no saved Tamagotchi where it was expected, so its name cannot be set.");
