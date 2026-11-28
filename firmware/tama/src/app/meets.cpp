@@ -68,14 +68,17 @@ static bool frameIsBlank(const uint16_t *frame) {
 static uint32_t picturesSent = 0;  // pictures the firmware has sent to its LCD (the key buffer asks whether one came since a press)
 
 // The toy's backlight: channel 1 of its timer block as a PWM (C0020020 control, bit 13 = running; C0020028 the reload, 0xCBEB in every
-// build; C002002C the compare). Lit from the reload up to the compare: 0xCBEA is off, 0xE5F4 (half the period) the brightest of the
-// CONTRAST setting's four steps, then 0xE0BF, 0xDB89, 0xD654 (40, 30, 20 %). Returns 0 (off) to 255 (the brightest step).
+// build; C002002C the compare). Lit from the reload up to the compare: 0xCBEA is off. The CONTRAST setting is a bar of seven: 0xE5F4
+// (half the period) is its default, the fourth bar; B goes up to 0xEB29, 0xF05F, 0xF594 (60, 70, 80 %), A down to 0xE0BF, 0xDB89,
+// 0xD654 (40, 30, 20 %). Returns 0 (off) to 255 (the brightest step, 80 %), as the Epson games' BRIGHTNESS is followed (emulation.cpp).
+// Until 28 November half the period counted as the brightest: only the steps below the default had been tried on the PC (25 November),
+// so the three bars above it changed nothing ("There's 7 bar, only the first 4 from the left show changes").
 static int backlightLevel() {
   const uint32_t control = core->tmr[0x20 >> 2], reload = core->tmr[0x28 >> 2] & 0xFFFF, compare = core->tmr[0x2C >> 2] & 0xFFFF;
   if (!(control & 0x2000) || compare <= reload + 1)
     return 0;
   const uint32_t lit = (compare - reload) * 1000u / (0x10000u - reload);  // per mille of the period
-  return constrain((int)(lit * 255u / 500u), 1, 255);
+  return constrain((int)((lit * 255u + 400u) / 800u), 1, 255);
 }
 
 // Settings > Screen "Always on" (2026-11-28; until then the Meets showed the row and ignored it). The toy puts itself to sleep about 31 s after the
