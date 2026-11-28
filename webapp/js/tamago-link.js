@@ -8,9 +8,22 @@ const CLOCK_KHZ = 8000;                 // the toy's CPU runs at 8 MHz
 const KEY_A = 1, KEY_B = 2, KEY_C = 4;
 const PALETTE = [[206, 218, 176], [148, 164, 128], [84, 100, 82], [26, 32, 28]];
 const CONNECT_ICON = { tamago: 7, friends: 4 };   // the heart sending waves
-// The characters of the Tama-Go: the Tamagotchi's species byte ($0310) is the same number as the figure's character id.
-export const CHARACTERS = [[3, "Mametchi"], [4, "Memetchi"], [5, "Kuchipatchi"], [6, "Chamametchi"], [7, "Violetchi"], [8, "Ringotchi"],
-                           [9, "Kuromametchi"], [10, "Sebiretchi"], [11, "Ponytchi"], [12, "Ichigotchi"], [13, "Shimashimatchi"], [14, "Makiko"]];
+// The characters of the Tama-Go by their species byte ($0310). Until 28 November this list was the figures' ids (3 Mametchi ... 14 Makiko), but the
+// species byte numbers the game's own characters, so every picture had the wrong name. Each number was drawn by the game on the PC and matched to the
+// Tamagotchi Wiki's Tama-Go sprites (TamaTown Tama-Go/Character list): babies, children, teens, then the adult boys, the adult girls and the seniors,
+// boys before girls in every stage. 37 on are Nazotchi and characters the game has but never raises: left out.
+export const CHARACTERS = [
+  [1, "Kinotchi"], [2, "Nokotchi"],                                                         // baby
+  [3, "Ahirukutchi"], [4, "Mattaritchi"], [5, "Belltchi"], [6, "Hoshitchi"],                // child
+  [7, "Kilalatchi"], [8, "Korokotchi"], [9, "Monpatchi"], [10, "Shelltchi"], [11, "Mikazukitchi"], [12, "Chuchutchi"],   // teen
+  [13, "Mametchi"], [14, "Kuromametchi"], [15, "Kikitchi"], [16, "Kuchipatchi"], [17, "Shimashimatchi"], [18, "Wooltchi"],
+  [19, "Tarakotchi"], [20, "Nonopotchi"], [21, "Gozarutchi"], [22, "Necktietchi"], [23, "Oyajitchi"],                  // adult boys
+  [24, "Lovelitchi"], [25, "Violetchi"], [26, "Chamametchi"], [27, "Memetchi"], [28, "Makiko"], [29, "Ringotchi"],
+  [30, "Uwasatchi"], [31, "Kunoitchi"], [32, "Marotchi"], [33, "Pipotchi"], [34, "Grippatchi"],                      // adult girls
+  [35, "Ojitchi"], [36, "Otokitchi"],                                                       // senior
+];
+// The picker's groups, as positions in its list (position 0 is "the same as my board's", then the characters above in order).
+export const CHARACTER_GROUPS = [["Your board's", 0, 1], ["Baby", 1, 3], ["Child", 3, 7], ["Teen", 7, 13], ["Adult", 13, 35], ["Senior", 35, 37]];
 const SPECIES_ADDRESS = 0x310;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 

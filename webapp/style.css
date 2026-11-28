@@ -277,6 +277,24 @@ summary {
   position: static;
 }
 
+.devices .psname {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0.9;
+}
+
+.devices .psname input {
+  width: 6.5em;
+  text-transform: uppercase;
+  font: inherit;
+  letter-spacing: 0.08em;
+}
+
+@media (max-width: 560px) {
+  .devices .device { flex-wrap: wrap; }
+}
+
 .devices .picklist {
   left: 0;
   top: 100%;

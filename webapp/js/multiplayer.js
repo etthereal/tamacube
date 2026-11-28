@@ -7,7 +7,7 @@ import { Partner, CHARACTERS, GAME_PLUS_COLOR, GAME_ID_L, GAME_PS } from "./part
 import { PS_ROM_NAMES } from "./ps-characters.js";
 import { IDL_BY_ID, IDL_GROUPS } from "./idl-characters.js";
 import { waitForWaitingScreen, enterBridgeMode, leaveBridgeMode, relay } from "./partner-link.js";
-import { TamagoPartner, runTamagoLink, CHARACTERS as TAMAGO_CHARACTERS } from "./tamago-link.js";
+import { TamagoPartner, runTamagoLink, CHARACTERS as TAMAGO_CHARACTERS, CHARACTER_GROUPS as TAMAGO_GROUPS } from "./tamago-link.js";
 import { compareVersions } from "./board.js";
 import { disconnectBoard, setAfterConnect, setProgress, runJob } from "./files.js";
 import { crc32 } from "./checksums.js";
@@ -34,7 +34,7 @@ function isTamagoKind(f) {
 const GAME_TAMA_GO = 3;   // (the Tama-Go has no number in partner.js: its pretend toy is tamago-link.js)
 const NO_LINK_MS = 60000;  // a link that has not started by then is given up
 const FIRST_VERSION_WITH_FASTER_CLOCK = "1.2.1";
-const state = { tgSpecies: 0, idlSpecies: IDL_BY_ID.indexOf("Mametchi"), psCount: 1, psSpecies: [PS_ROM_NAMES.indexOf("Mametchi"), PS_ROM_NAMES.indexOf("Memetchi"), PS_ROM_NAMES.indexOf("Kuchipatchi")], partnerPool: [], muted: [], species: CHARACTERS.indexOf("Memetchi"), partnerRun: null, partnerRom: null, partner: null, link: null, board: null, listing: null, busy: false };
+const state = { tgSpecies: 0, idlSpecies: IDL_BY_ID.indexOf("Mametchi"), psCount: 1, psSpecies: [PS_ROM_NAMES.indexOf("Mametchi"), PS_ROM_NAMES.indexOf("Memetchi"), PS_ROM_NAMES.indexOf("Kuchipatchi")], psNames: loadPsNames(), partnerPool: [], muted: [], species: CHARACTERS.indexOf("Memetchi"), partnerRun: null, partnerRom: null, partner: null, link: null, board: null, listing: null, busy: false };
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
 
@@ -203,8 +203,8 @@ const SHEETS = {
   [GAME_PLUS_COLOR]: { url: "img/pc-characters.png", names: CHARACTERS, devices: "plusDevices", note: "plusNote" },
   [GAME_ID_L]: { url: "img/idl-characters.png", names: IDL_BY_ID, groups: IDL_GROUPS, devices: "idlDevices", note: "idlNote" },
   [GAME_PS]: { url: "img/ps-characters.png", names: PS_ROM_NAMES, devices: "psDevices", note: "psNote" },
-  // img/tg-characters.png is cut out of the emulator's own screen (tools/make_tamago_art.py); cell 0 is "the same as the board's", then the characters 3 to 14
-  [GAME_TAMA_GO]: { url: "img/tg-characters.png", names: ["Same as my board's", ...TAMAGO_CHARACTERS.map((c) => c[1])], devices: "tamagoDevices", note: "tamagoNote" },
+  // img/tg-characters.png is cut out of the emulator's own screen (tools/make_tamago_art.py); cell 0 is "the same as the board's", then TAMAGO_CHARACTERS in order (1 Kinotchi ... 36 Otokitchi)
+  [GAME_TAMA_GO]: { url: "img/tg-characters.png", names: ["Same as my board's", ...TAMAGO_CHARACTERS.map((c) => c[1])], groups: TAMAGO_GROUPS, devices: "tamagoDevices", note: "tamagoNote" },
 };
 
 // Pixel art stays crisp only when each of its pixels covers a whole number of the screen's pixels: with the display scaled to 125 % a picture twice the size would
@@ -259,10 +259,18 @@ function characterPicker(game, chosen, label, onPick) {
 function psFiveLetters(name) {
   return String(name).toUpperCase().replace(/[^A-Z]/g, "").padEnd(5, "X").slice(0, 5);
 }
+// The name the owner typed for a friend (2026-11-28: the friend is kept in the P's friends list under it), up to five letters A-Z; "" = the automatic one.
+function loadPsNames() {   // kept in this browser (only a convenience: it starts empty without it)
+  try { const v = JSON.parse(localStorage.getItem("psNames") || "[]"); return Array.isArray(v) ? v.slice(0, 3).map(psTypedName) : []; } catch { return []; }
+}
+function psTypedName(text) {
+  return String(text || "").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 5);
+}
 function psGuestNames(characters) {   // distinct names even when the same character is picked twice
   const used = new Set();
-  return characters.map((index) => {
-    let name = psFiveLetters(PS_ROM_NAMES[index]);
+  return characters.map((index, device) => {
+    const typed = psTypedName(state.psNames[device]);
+    let name = typed ? typed.padEnd(5, " ").slice(0, 5) : psFiveLetters(PS_ROM_NAMES[index]);
     for (let k = 0; used.has(name); k++) name = name.slice(0, 4) + String.fromCharCode(65 + k);
     used.add(name);
     return name;
@@ -288,12 +296,35 @@ function renderPanel(game) {
     row.className = "device";
     const label = document.createElement("b");
     label.textContent = count > 1 ? `Character ${device + 1}` : "Character";
-    const text = game === GAME_PS ? `${PS_ROM_NAMES[chosen]} (goes by ${names[device].toLowerCase()})` : SHEETS[game].names[chosen];
+    const text = game === GAME_PS ? `${PS_ROM_NAMES[chosen]} (goes by ${names[device].trim().toLowerCase()})` : SHEETS[game].names[chosen];
     row.append(label, characterPicker(game, chosen, text, (index) => {
       if (game === GAME_PLUS_COLOR) state.species = index; else if (game === GAME_ID_L) state.idlSpecies = index; else if (game === GAME_TAMA_GO) state.tgSpecies = index; else state.psSpecies[device] = index;
       if (!state.partnerRun) $("partnerWindow").hidden = true;
       renderPanel(game);
     }));
+    if (game === GAME_PS) {   // the name your P's keeps this friend under in its friends list
+      const nameBox = document.createElement("label");
+      nameBox.className = "psname";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.maxLength = 5;
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      input.placeholder = psFiveLetters(PS_ROM_NAMES[chosen]);
+      input.value = psTypedName(state.psNames[device]);
+      input.title = "Up to 5 letters (A to Z). Empty: named after the character.";
+      input.addEventListener("input", () => {
+        const clean = psTypedName(input.value);
+        if (input.value !== clean) input.value = clean;
+      });
+      input.addEventListener("change", () => {
+        state.psNames[device] = psTypedName(input.value);
+        try { localStorage.setItem("psNames", JSON.stringify(state.psNames)); } catch { /* not kept: fine */ }
+        renderPanel(game);
+      });
+      nameBox.append("Name ", input);
+      row.appendChild(nameBox);
+    }
     holder.appendChild(row);
   }
   $(note).textContent = game === GAME_PS
@@ -380,9 +411,9 @@ async function startTamagoLink() {
   await busy(null, async () => {
     try {
       const partner = state.tamagoPartner || (state.tamagoPartner = await TamagoPartner.create());
-      const species = !friends && state.tgSpecies ? state.tgSpecies + 2 : null;   // the picker's entry 0 is "the same as the board's", then the characters 3 to 14
+      const species = !friends && state.tgSpecies ? TAMAGO_CHARACTERS[state.tgSpecies - 1][0] : null;   // the picker's entry 0 is "the same as the board's", then TAMAGO_CHARACTERS in order
       const took = partner.start(state.tamagoRom, save, species, friends);
-      const index = Math.max(0, Math.min(TAMAGO_CHARACTERS.length, partner.species() - 2));
+      const index = TAMAGO_CHARACTERS.findIndex((c) => c[0] === partner.species()) + 1;   // (0: not in the list, shown as "?")
       const character = friends ? "Tamagotchi Friends" : (TAMAGO_CHARACTERS.find((c) => c[0] === partner.species()) || [0, "character " + partner.species()])[1];
       $("partnerWindowName").textContent = character;
       $("partnerWindowArt").replaceChildren(...(friends ? [] : [charArt(GAME_TAMA_GO, index, true)]));
@@ -420,7 +451,7 @@ async function startPartner() {
   const species = game === GAME_PLUS_COLOR ? state.species : game === GAME_ID_L ? state.idlSpecies : null;   // not for P's yet
   const count = game === GAME_PS ? state.psCount : 1;
   const guestNames = game === GAME_PS ? psGuestNames(state.psSpecies.slice(0, count)) : [];
-  const name = game === GAME_PLUS_COLOR ? CHARACTERS[species] : game === GAME_ID_L ? IDL_BY_ID[species] : `${PS_ROM_NAMES[state.psSpecies[0]]} (${guestNames[0].toLowerCase()})`;   // (P's: this window is the first friend, the others get their own)
+  const name = game === GAME_PLUS_COLOR ? CHARACTERS[species] : game === GAME_ID_L ? IDL_BY_ID[species] : `${PS_ROM_NAMES[state.psSpecies[0]]} (${guestNames[0].trim().toLowerCase()})`;   // (P's: this window is the first friend, the others get their own)
 
   // The pretend Tamagotchi plays the same game file as the board (it is not part of this page). It is copied from the card once and kept
   // in this browser, so later links, reconnects and reloads do not copy it again; Forget the copy when the game on the card changes.
@@ -468,7 +499,7 @@ async function startPartner() {
           canvas.width = canvas.height = 128;
           const text = document.createElement("div");
           const title = document.createElement("b");
-          title.textContent = `${PS_ROM_NAMES[state.psSpecies[i]]} (${guestNames[i].toLowerCase()})`;
+          title.textContent = `${PS_ROM_NAMES[state.psSpecies[i]]} (${guestNames[i].trim().toLowerCase()})`;
           text.append(title, document.createElement("br"), muteButton(i));
           box.append(canvas, charArt(GAME_PS, state.psSpecies[i], true), text);
           $("partnerExtra").appendChild(box);
@@ -499,7 +530,7 @@ async function startPartner() {
         for (const p of partners) p.go();
         partners.forEach((p, i) => p.setSound(audio && !state.muted[i] ? audio : null));
         $("partnerStatus").textContent = "linking";
-        log(`Linking your board with ${game === GAME_PS ? guestNames.map((n, i) => `${PS_ROM_NAMES[state.psSpecies[i]]} (${n.toLowerCase()})`).join(", ") : name}.`, "ok");
+        log(`Linking your board with ${game === GAME_PS ? guestNames.map((n, i) => `${PS_ROM_NAMES[state.psSpecies[i]]} (${n.trim().toLowerCase()})`).join(", ") : name}.`, "ok");
         // B on "Waiting..." starts the exchange. The P's host shows "POINT AT TAMAGOTCHI YOU WANT TO INVITE" until the guest has answered over the link, then
         // "PRESS B WHEN READY!": a B before that does nothing, so it is pressed every few seconds until the exchange has begun.
         // (With P's the page leaves the board's keys to the person: they press B themselves once the board says "PRESS B WHEN READY!".)
