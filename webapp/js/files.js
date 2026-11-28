@@ -409,6 +409,8 @@ export async function openOn(port, { plain = false, seconds = 30 } = {}) {
   showConnection(`Connected: Tamacube firmware ${board.version}.`);
   stepBar(0.15, 0.75);
   showUpdateStatus(board.version);
+  try { console.log("[tamacube] board clock: " + (await board.syncClock())); }   // (never stops the connection)
+  catch (error) { console.log("[tamacube] board clock not synced: " + error.message); }
   tell("connected", { link, board, where: state.connectPlace });
   await refresh();
 }

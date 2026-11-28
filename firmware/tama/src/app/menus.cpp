@@ -20,6 +20,8 @@
 #include <TamaBoard.h>
 #include <board_games.h>
 #include "ui.h"
+#include "lifecycle.h"
+#include "usbdrive.h"
 #include <board_menu_look.h>
 
 // ---- layout ------------------------------------------------------------------------------------------------------------------
@@ -645,6 +647,103 @@ static bool runFigureList() {
   return changed;
 }
 
+#ifndef TAMA_APP_MEETS
+// ---- Load files via USB: the card as a USB drive ---------------------------------------------------------------------------------
+// The owner, 23 and 27 November: a row above Settings that opens the card on a PC as a folder, to copy games and downloads onto it.
+// B saves the game and starts the drive (usbdrive.cpp); the screen follows what the cable and the PC do. It ends with C (or hold C), or
+// 3 s after the PC ejects the drive: the USB port goes back to serial and the board restarts into the same game. The game is paused the
+// whole time.
+enum UsbScreen { USB_INTRO, USB_STARTING, USB_NO_CARD, USB_CABLE, USB_WAITING, USB_CONNECTED, USB_EJECTED };
+
+static void drawUsbScreen(uint16_t *canvas, UsbScreen screen) {
+  uiSetTarget(canvas);
+  drawPanel(canvas, true);
+  menuLookTitle("Load files via USB");
+  switch (screen) {
+    case USB_INTRO:
+      menuLookEmpty("Use the card on a PC", "Plug the board into a computer to copy", "games and downloads onto the card.",
+                    "The game pauses until you finish.");
+      menuLookHints("start", false);
+      break;
+    case USB_STARTING:
+      menuLookEmpty("Saving your game...", "");
+      break;
+    case USB_NO_CARD:
+      menuLookEmpty("No card found", "Put the microSD card in the board.");
+      menuLookHints("try again", false);
+      break;
+    case USB_CABLE:
+      menuLookEmpty("Plug in the USB cable", "Connect the board to your computer.");
+      menuLookHelp("Press C when you are done.");
+      break;
+    case USB_WAITING:
+      menuLookEmpty("Waiting for the computer...", "The card will show up as a drive.");
+      menuLookHelp("Press C when you are done.");
+      break;
+    case USB_CONNECTED:
+      menuLookEmpty("Connected", "Copy your games and downloads onto", "the drive, then eject it on the computer.");
+      menuLookHelp("Press C when you are done.");
+      break;
+    case USB_EJECTED:
+      menuLookEmpty("Safe to unplug", "Back to your game in a moment.");
+      break;
+  }
+}
+
+static void runUsbDrive(uint16_t *canvas) {
+  UsbScreen screen = USB_INTRO, shown = USB_INTRO;
+  bool driving = false;
+  uint32_t checkedAt = 0, ejectedAt = 0;
+  MenuKeys keys;
+  menuKeysBegin(&keys);
+  drawUsbScreen(canvas, screen);
+  pushPanel(canvas, true);
+  for (;;) {
+    if (!driving)
+      serviceSerial(canvas);  // (the serial port is the drive's once it runs)
+    const uint8_t events = menuKeysPoll(&keys);
+    int tx = 0, ty = 0;
+    const bool tapped = pollTap(&tx, &ty);
+    const bool quit = (events & (MENU_UP | MENU_BACK)) || (tapped && tapOutsidePanel(ty));
+    if (!driving) {
+      if (quit)
+        return;
+      if (events & MENU_CHOOSE) {
+        screen = USB_STARTING;
+        drawUsbScreen(canvas, screen);
+        pushPanel(canvas, true);
+        shown = screen;
+        if (lifecycleDriveBegin())
+          driving = true;
+        else
+          screen = USB_NO_CARD;
+      }
+    } else {
+      if (quit)
+        lifecycleDriveEnd("C");  // does not return
+      if (millis() - checkedAt > 300) {  // the power chip is asked a few times a second, not on every pass
+        checkedAt = millis();
+        const bool cable = usbDriveCablePlugged();
+        screen = usbDriveEjected() ? USB_EJECTED : usbDriveHostSeen() ? USB_CONNECTED : cable ? USB_WAITING : USB_CABLE;
+        // Done without C (the owner, 27 November: back to the game by itself): a few seconds after the PC ejected the drive. (Leaving when
+        // the cable came out was tried and taken out the same day: it ended a session a second after the PC opened the drive.)
+        if (screen == USB_EJECTED && !ejectedAt)
+          ejectedAt = millis();
+        if (ejectedAt && millis() - ejectedAt > 3000)
+          lifecycleDriveEnd("ejected");  // does not return
+      }
+    }
+    if (screen != shown) {
+      shown = screen;
+      drawUsbScreen(canvas, screen);
+      pushPanel(canvas, true);
+    }
+    delay(6);
+  }
+}
+
+#endif  // TAMA_APP_MEETS
+
 // The menu is short (the owner's layout, 19 November): Game selection, then the running game's own things (its pierces and
 // downloads, figures, test mode: none for a game without any), then Settings, Power off and Back. Settings is a page of its own
 // with the board's settings. It has no "Time" and no "Manually select time" any more (the owner, 24 November: every game keeps the
@@ -653,6 +752,7 @@ enum SettingsRow {
   ROW_GAME,
   ROW_DOWNLOADS,  // P's (VDP pierces are among them), iD L, iD and 4U, from the card only
   ROW_FIGURE,     // Tama-Go only: the figure stage
+  ROW_USB,        // "Load files via USB": the card as a drive on a PC (above Settings: the owner, 27 November)
   ROW_SETTINGS,   // opens the settings page
   ROW_POWER_OFF,
   ROW_CLOSE,      // "Back": on with the game, as holding C does (the owner, 24 November: a row for it in every app's menu, the last one)
@@ -684,6 +784,10 @@ static void buildVisibleRows() {
       continue;
     if (r == ROW_DOWNLOADS && !downloadsAvailable)
       continue;
+#ifdef TAMA_APP_MEETS
+    if (r == ROW_USB)  // not in the Meets / On app: the USB library takes about 30 KB of internal RAM, which that app needs
+      continue;
+#endif
     visibleRows[visibleCount++] = r;
   }
 }
@@ -724,6 +828,7 @@ static const char *rowKeyWord(int row) {
     case ROW_BEZEL:
     case ROW_DOWNLOADS:
     case ROW_FIGURE:
+    case ROW_USB:
     case ROW_SETTINGS:
     case ROW_SETUP:
       return "open";
@@ -763,7 +868,7 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
   menuLookTitle(onSettingsPage ? "Settings" : gameTitle());  // the menu is the game's: its name is the title, and is said once
 
   static const char *const LABELS[ROW_COUNT] = {
-      "Game selection", "Downloads", "Load figure", "Settings", "Power off", "Back",
+      "Game selection", "Downloads", "Load figure", "Load files via USB", "Settings", "Power off", "Back",
       "Screen", "Brightness", "Volume", "Border", "Border brightness", "Border for",
       TOUCH_FEATURE ? "Screen & touch setup" : "Screen direction", "Back"};
   keepSelectionShown(selected);
@@ -860,8 +965,6 @@ static void drawBorderList(uint16_t *canvas, int selected, int scroll, bool full
     uiText(UI_FONT_BODY, MENU_GAME_TEXT_X, baseline, cut, on ? MENU_ON_ACCENT : MENU_TEXT);
     uiTextRight(UI_FONT_SMALL, MENU_RIGHT, baseline - 1, tag, on ? MENU_ON_ACCENT : MENU_QUIET);
   }
-  if (!borderCount)
-    menuLookHelp("No borders yet. Make them in the web app:", "they go in the borders folder on the card.");
   menuLookHints("use");
 }
 
@@ -1053,6 +1156,12 @@ bool menuRun(SwitchRequest *request) {
           done = true;  // the game goes on with the figure on the stage
         menuKeysBegin(&keys);
         redrawAll = true;
+#ifndef TAMA_APP_MEETS
+      } else if (row == ROW_USB) {
+        runUsbDrive(canvas);  // backing out returns here (finishing restarts the board)
+        menuKeysBegin(&keys);
+        redrawAll = true;
+#endif
       } else if (row == ROW_CLOSE) {
         back = true;  // the menu's own Back: closes it
       } else if (row == ROW_SETTINGS || row == ROW_BACK) {

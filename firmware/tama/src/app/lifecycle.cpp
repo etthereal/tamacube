@@ -18,6 +18,7 @@
 #include "snapshot.h"
 #include "e0c6.h"
 #include "tamago.h"
+#include "usbdrive.h"
 
 constexpr uint32_t SAVE_TIMEOUT_MS = 6000;
 constexpr uint8_t ESP_IMAGE_MAGIC = 0xE9;  // first byte of an app image
@@ -187,6 +188,31 @@ void lifecycleSwitch(const SwitchRequest &request) {
   for (;;)
     delay(1000);
 }
+
+#ifndef TAMA_APP_MEETS  // (the Meets / On app has no USB drive: menus.cpp)
+bool lifecycleDriveBegin() {
+  if (!usbDriveCardPresent())
+    return false;
+  audioSilence();
+  saveGame(true);  // the snapshot and every changed ROM page, as for a switch
+  romClose();      // the card file is complete: the PC gets the card as it is
+  prefs.putString("usbend", "running");  // still this at the next start: the session never ended on its own (a crash, the power cut)
+  return usbDriveStart();
+}
+
+void lifecycleDriveEnd(const char *why) {
+  Serial.println("[usb] leaving: the board restarts");
+  prefs.putString("usbend", why);  // (the serial port is the drive's: the next start says it)
+  prefs.putString("sdpath", game.path);  // the same game, resumed as it was (no reset-button press)
+  prefs.putBool("rst", false);
+  boardAudioOff();
+  usbDriveStop();  // before the restart: the port's owner survives it (usbdrive.h)
+  delay(300);
+  ESP.restart();
+  for (;;)
+    delay(1000);
+}
+#endif
 
 void lifecycleBootPick(const SwitchRequest &request) {
   if (isOtherApp(request.kind)) {

@@ -43,3 +43,9 @@ void lifecycleResume();
 // Saves, then the power chip cuts all power; a short press of B wakes the board and the game resumes. With USB plugged in
 // the chip may stay powered; it then deep-sleeps and A or C wake it. Does not return.
 [[noreturn]] void lifecyclePowerOff();
+
+// "Load files via USB" (the menu): saves the running game, closes its card file and turns the card into a USB drive. False (nothing
+// changed): no card.
+bool lifecycleDriveBegin();
+// Leaving it: the USB port back to serial, then a restart into the same game, as it was. Does not return.
+[[noreturn]] void lifecycleDriveEnd(const char *why);  // why: what ended it ("C", "ejected"), kept for the next start

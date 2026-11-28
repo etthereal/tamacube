@@ -230,6 +230,30 @@ export class Board {
     });
   }
 
+  // Sets the board clock (RTC) to this computer's time when it is wrong or was never set (the owner, 27 November: the files the PC copies
+  // over USB are dated by it). Serial t reads it and t<year> <month> <day> <hour> <minute> <second> sets it; the board keeps local time, as
+  // its own Set time does. Firmware before 1.2.0 is left alone (its t may not be the clock). Returns what happened, for the log.
+  async syncClock() {
+    if (!this.version || compareVersions(this.version, "1.2.0") < 0) return "firmware too old";
+    const link = this.link;
+    return link.exclusive(async () => {
+      link.discardInput();
+      await link.write("t\n");
+      const read = await link.waitForLine(/^\[time\] (\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\s+valid (\d)/, 4000);
+      if (!read) return "no answer";
+      const n = read.slice(1).map(Number);
+      const board = new Date(n[0], n[1] - 1, n[2], n[3], n[4], n[5]);
+      const off = Math.round((board - Date.now()) / 1000);
+      if (n[6] === 1 && Math.abs(off) <= 2) return `already right (${off} s)`;
+      const now = new Date();
+      const pad = (v) => String(v).padStart(2, "0");
+      await link.write(`t${now.getFullYear()} ${now.getMonth() + 1} ${now.getDate()} ${now.getHours()} ${now.getMinutes()} ${now.getSeconds()}\n`);
+      const set = await link.waitForLine(/^\[time\] set .*: (ok|refused)/, 4000);
+      const when = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+      return set ? `set to ${when}: ${set[1]} (was ${n[6] === 1 ? off + " s off" : "never set"})` : "set sent, no answer";
+    });
+  }
+
   // Sends one command and collects what it prints (for the console box).
   async raw(text) {
     return this.link.exclusive(async () => {

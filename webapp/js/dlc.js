@@ -2,7 +2,7 @@
 // (firmware dlc.cpp / dlc_menu.cpp). The sorting is tools/dlc_card.py's, done here in the browser: each download's record says what it is
 // (a meal, a snack, a game ...) and goes into that category's folder, and the card's names.txt gets its name. Tama-Go figures (.bin) go to
 // /figures. A file already on the card with the same size is not sent again.
-import { page, cardEntries, runJob, setProgress } from "./files.js";
+import { page, cardEntries, refreshCard, runJob, setProgress } from "./files.js";
 import { crc32 } from "./checksums.js";
 
 const $ = (id) => document.getElementById(id);
@@ -148,6 +148,8 @@ async function plan(files, game) {
     const top = parts.length > 2 ? parts[1] : "";   // the folder inside the chosen one (a VDP pack)
     const record = extract(new Uint8Array(await file.arrayBuffer()));
     if (!record) { leftOut.damaged++; continue; }
+    // The VDP+ pierce parts (id "DecoPierceLoader...") are the P's alone: their record types read as Seeds on the iD L (27 November).
+    if (game !== "ps" && recordId(record).startsWith("DecoPierce")) { leftOut["for the P's"] = (leftOut["for the P's"] || 0) + 1; continue; }
     const kind = kindOf(record, game);
     if (!kind) { leftOut["no known store"]++; continue; }
     const crc = crc32(record) >>> 0;
@@ -214,9 +216,17 @@ function showPlan() {
   $("dlc-plan").hidden = false;
 }
 
+// The page runs one job at a time and drops a new one while another runs: what was chosen meanwhile (the connection still reading the card)
+// waits its turn instead of being lost.
+async function whenFree() {
+  for (let i = 0; i < 600 && (page.busy || page.linking); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+}
+
 async function choose(fileList) {
-  if (!fileList || !fileList.length || !state.game) return;
+  if (!fileList || !fileList.length) return;
   const files = [...fileList];
+  await whenFree();
+  if (!state.game) return;
   state.plan = null;
   showPlan();
   await runJob("Sorting your downloads", async () => {
@@ -227,12 +237,17 @@ async function choose(fileList) {
 }
 
 async function putOnTama() {
+  await whenFree();
   const p = state.plan, game = state.game;
   if (!p || !page.board) return;
   await runJob("Uploading", async () => {
     const board = page.board;
     const onCard = new Map(cardEntries().filter((e) => e.type === "file").map((e) => [e.path.toLowerCase(), e.size]));
-    const todo = p.files.filter((f) => onCard.get(f.card.toLowerCase()) !== f.file.size);
+    // A figure is found by the board wherever it is (the card's top folder, /figures, /roms/figures): one of the same name and size anywhere
+    // is already there, and a second copy would only show twice in Load figure.
+    const baseOf = (path) => path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+    const figuresOnCard = new Set(game === "figures" ? [...onCard].map(([path, size]) => `${baseOf(path)}\n${size}`) : []);
+    const todo = p.files.filter((f) => onCard.get(f.card.toLowerCase()) !== f.file.size && !figuresOnCard.has(`${baseOf(f.card)}\n${f.file.size}`));
     for (let i = 0; i < todo.length; i++) {
       const { file, card } = todo[i];
       setProgress(`Uploading ${i + 1} of ${todo.length}`, 0.02 + 0.9 * (i / Math.max(1, todo.length)), 0.02 + 0.9 * ((i + 1) / todo.length));
@@ -247,6 +262,8 @@ async function putOnTama() {
       for (const l of p.names) byCrc.set(l.split("\t")[0], l);
       await board.upload(path, new TextEncoder().encode([...byCrc.values()].join("\n") + "\n"));
     }
+    setProgress("Reading the card", 0.98, 0.99);
+    await refreshCard();   // what is on the card now: a second press skips what this one put there
     const sent = todo.length, already = p.files.length - todo.length;
     say(`Done: ${sent} put on your Tama${already ? `, ${already} were already there` : ""}. On the Tama they are in the menu under ${game === "figures" ? "Load figure" : "Downloads"}.`);
   }, "dlc");

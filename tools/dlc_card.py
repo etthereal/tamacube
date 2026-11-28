@@ -156,6 +156,9 @@ def plan(root, game, english=None):
             if record is None:
                 left_out["damaged"] += 1
                 continue
+            if game != "ps" and record_id(record).startswith("DecoPierce"):  # VDP+ pierce parts: the P's alone (on the iD L they read as Seeds)
+                left_out["for the P's"] = left_out.get("for the P's", 0) + 1
+                continue
             kind = kind_of(record, game)
             if kind is None:
                 left_out["no known store"] += 1

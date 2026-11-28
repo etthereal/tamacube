@@ -1,5 +1,7 @@
 #include "console.h"
 
+#include "usbdrive.h"
+
 #include <SD.h>
 #include <esp_rom_crc.h>
 #include <esp_heap_caps.h>
@@ -164,6 +166,15 @@ static void cmdRomList(int) {
   cardPrintFiles();
 }
 static void cmdVersion(int) {
+  Serial.printf("[mem] internal RAM free %u, lowest since start %u%c", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), 10);
+#ifndef TAMA_APP_MEETS
+  usbDriveBootReport();  // after a "Load files via USB" session: what the drive took
+  if (prefs.isKey("usbend")) {  // how the last session ended ("running": it never did on its own)
+    Serial.printf("[usb] last drive session ended: %s%c", prefs.getString("usbend", "").c_str(), 10);
+    prefs.remove("usbend");
+  }
+#endif
   Serial.printf("[mem] PSRAM free %u, largest block %u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
   Serial.printf("[tama] Tama-emu32 %s, built %s %s, game %s (%s)\n", TAMA_EMU32_VERSION, __DATE__, __TIME__, gameName(),
@@ -241,6 +252,7 @@ static void cmdBoardTime(int) {  // t: show the board clock; t<year> <month> <da
   }
   Serial.setTimeout(1000);
   boardRtcDump();
+  Serial.printf("[time] program clock time() %ld%c", (long)time(nullptr), 10);
   BoardTime now;
   if (boardRtcRead(&now))
     Serial.printf("[time] %04d-%02d-%02d %02d:%02d:%02d  valid %d  epoch %u  follow %d\n", now.year, now.month, now.day, now.hour, now.minute, now.second,

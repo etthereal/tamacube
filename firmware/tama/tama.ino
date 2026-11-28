@@ -3,6 +3,7 @@
 // Plays ROM dumps of Tamagotchi handhelds that sit on the microSD card: Plus Color, iD L, iD, 4U, P's and Meets. The
 // emulator cores come from tamaemu by maragotchi (GPL-3.0, src/core) and a Meets core of our own (src/meets); everything
 // else is in src/app. This file only starts things in order and runs the main loop.
+#include "hal/usb_serial_jtag_ll.h"
 #include <Arduino.h>
 #include <TamaBoard.h>
 
@@ -120,6 +121,10 @@ static void startEmulator(const DeviceProfile *device) {
 
 void setup() {
   consoleBootMark("begin");
+  // The chip's one USB PHY belongs to the serial / JTAG port again before anything else. "Load files via USB" hands it to the USB drive,
+  // and which controller owns it survives a restart of the program: a restart that did not come through the drive's own way out (a crash)
+  // left the board gone from the PC until its power was cut (27 November). Harmless when it is already there.
+  usb_serial_jtag_ll_phy_enable_external(false);
   Serial.setRxBufferSize(
       8192);  // link frames from the PC bridge arrive at ~20 KB/s; overflow would misalign them into commands
   Serial.begin(115200);
@@ -134,6 +139,7 @@ void setup() {
   displayBegin();
   consoleBootMark("wire");
   boardBegin();
+  boardSetSystemClock();  // the card's files get the real date when the board writes them
   consoleBootMark("pmu");
   if (!snapshotInit())
     fatalScreen("partition table missing");
