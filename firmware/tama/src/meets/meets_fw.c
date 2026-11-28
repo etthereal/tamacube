@@ -260,6 +260,32 @@ void meets_fw_scan_flash(MeetsCore *c)
     f->flash_scanned = 1;
 }
 
+/* The toy's screen timeout (2026-11-28, PC run of the board's core with the owner's save, en v058): the timer interrupt counts the seconds since
+ * the last key in a byte and, above 30, sets the sleep state; the main loop then puts the backlight out and cuts the power, about 31 s after the
+ * key. The interrupt code is copied to SRAM at start-up:
+ *   ldr r2,=base; ldrb r3,[r2,#k]; adds r3,#1; lsls r3,#24; lsrs r3,#24; strb r3,[r2,#k]; ldrb r3,[r2,#k]; cmp r3,#limit; bhi ...;
+ *   b ...; movs r2,#2; ldr r3,=state; strb r2,[r3]
+ * The counter is base + k. The menu's "Always on" keeps it low while the toy's backlight is lit (meets.cpp). Counts only if found once. */
+static void find_idle_timer(MeetsCore *c, MeetsFw *f)
+{
+    uint32_t at = 0; int hits = 0;
+    for (uint32_t a = MEETS_SRAM_BASE; a + 32 <= MEETS_SRAM_BASE + MEETS_SRAM_SIZE; a += 2) {
+        const uint8_t *m = c->sram + (a - MEETS_SRAM_BASE);
+        uint16_t h[13];
+        for (int i = 0; i < 13; i++) h[i] = (uint16_t)(m[2 * i] | m[2 * i + 1] << 8);
+        if ((h[0] & 0xFF00u) != 0x4A00u) continue;                                    /* ldr r2,[pc,#imm] */
+        if ((h[1] & 0xF83Fu) != 0x7813u || h[2] != 0x3301u || h[3] != 0x061Bu || h[4] != 0x0E1Bu) continue;   /* ldrb r3,[r2,#k]; adds; lsls; lsrs */
+        const uint32_t k = (h[1] >> 6) & 31u;
+        if (h[5] != (0x7013u | k << 6) || h[6] != h[1]) continue;                    /* strb r3,[r2,#k]; ldrb r3,[r2,#k] */
+        if ((h[7] & 0xFF00u) != 0x2B00u || (h[8] & 0xFF00u) != 0xD800u) continue;    /* cmp r3,#limit; bhi */
+        if (h[10] != 0x2202u || (h[11] & 0xFF00u) != 0x4B00u || h[12] != 0x701Au) continue;   /* movs r2,#2; ldr r3,=state; strb r2,[r3] */
+        const uint32_t base = literal(c, a);
+        if (!in_sram(base + k)) continue;
+        at = base + k; f->idle_limit = (uint8_t)(h[7] & 0xFFu); hits++;
+    }
+    if (hits == 1 && f->idle_limit >= 10) f->idle_secs = at;
+}
+
 void meets_fw_scan_sram(MeetsCore *c)
 {
     MeetsFw *f = &c->fw_found; uint32_t r[P_N];
@@ -267,6 +293,7 @@ void meets_fw_scan_sram(MeetsCore *c)
     f->flash_write = r[P_FLASH_WRITE];
     f->sram_scanned = 1;
     find_save_loops(c, f);
+    find_idle_timer(c, f);
     const uint32_t g = r[P_FILL_G], p = r[P_FILL_PAL];
     if (!g || !p) return;
     /* the compositor fill_pal calls: the first RAM address it loads is the object table */

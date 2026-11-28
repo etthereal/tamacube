@@ -65,12 +65,16 @@ static int loadRom() {
     Serial.printf("[launcher] starting %s\n", path);
     int profile;
     if (romLoad(path, &profile)) {
-      if (strcmp(ROM_PROFILES[profile].device, "meets")) {
+      // Only the Epson games keep snapshots. The Meets / On, Tama-Go / Friends and first-generation games save to the card, so they take
+      // no place, and give back one they hold: until 28 November they each took one, and going through the nine classics pushed the
+      // P's, iD L and Plus Color snapshots out.
+      const char *device = ROM_PROFILES[profile].device;
+      if (strcmp(device, "meets") && strcmp(device, "tamago") && strcmp(device, "friends") && strcmp(device, "e0c6")) {
         if (romIsOpen() && strcmp(path, FLASH_ROM_PATH))
           cardFollowMovedSnapshot(path);
         snapshotSelectGame(game.hash);
       } else {
-        snapshotForgetGame(game.hash);  // the Meets keeps no snapshot: its place goes to a game that does
+        snapshotForgetGame(game.hash);
       }
       return profile;
     }

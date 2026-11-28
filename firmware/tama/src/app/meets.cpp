@@ -78,6 +78,29 @@ static int backlightLevel() {
   return constrain((int)(lit * 255u / 500u), 1, 255);
 }
 
+// Settings > Screen "Always on" (2026-11-28; until then the Meets showed the row and ignored it). The toy puts itself to sleep about 31 s after the
+// last key: its timer interrupt counts the seconds in a byte and sleeps above 30 (meets_fw.c find_idle_timer). While its backlight is lit the count
+// is kept under 20, so the screen stays on and the toy goes on living on it; a wake-up from its alarm (backlight off) is left to go back to sleep.
+// The two 2018 Japanese builds count another way: there the setting does nothing yet.
+static void keepAwakeIfAlwaysOn(bool lit) {
+  if (gameSettings.screenMode != SCREEN_ALWAYS_ON || !lit || !core->fw)
+    return;
+  const uint32_t at = core->fw->idle_secs;
+  static bool told = false;
+  if (!told && core->fw->sram_scanned) {
+    told = true;
+    if (at)
+      Serial.printf("[meets] screen always on: keeping the toy's %u s timeout from running out (counter %08x)\n", (unsigned)core->fw->idle_limit + 1, (unsigned)at);
+    else
+      Serial.println("[meets] screen always on: this build's screen timeout was not found, the toy sleeps as usual");
+  }
+  if (!at)
+    return;
+  uint8_t *seconds = core->sram + (at - MEETS_SRAM_BASE);
+  if (*seconds > 20)
+    *seconds = 0;
+}
+
 static void onFlush(MeetsCore *c, void *) {
   const uint32_t pointer = meets_picture_addr(c);  // where the LCD transfer reads its 128 x 128 RGB565 picture from
   if (!pointer)
@@ -616,6 +639,7 @@ void meetsLoop() {
     // the power alone and guessed which wake-ups to show from a key or a sound in the last 3 s: a poop was shown from its sound on, a
     // second into the four the toy stays up for ("screen doesn't stay on long enough when poop").
     const int level = awake ? backlightLevel() : 0;
+    keepAwakeIfAlwaysOn(level > 0);
     static int levelBefore = -1;
     if ((level > 0) != (levelBefore > 0))
       Serial.println(level > 0 ? "[meets] backlight on" : "[meets] backlight off");

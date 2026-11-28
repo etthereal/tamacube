@@ -48,6 +48,9 @@ typedef struct MeetsFw {
     uint32_t lp_lcd, lp_lcd_fn, lp_fill, lp_delay, lp_wait;   /* flash: four plain loops done at the toy's pace (meets_fw.c find_loops): the LCD clear's head and the
                                                       * function it calls, the halfword fill's store, the delay function's entry, the 65535-pass wait's head */
     uint32_t lp_settle[4];                           /* flash: the clock change's settling waits (ldr r3,=5000; subs r3,#1; bne): their subs (meets_fw.c find_loops) */
+    uint32_t idle_secs;                              /* SRAM: the byte that counts the seconds since the last key; above idle_limit the toy goes to sleep
+                                                      * (its timer interrupt sets the sleep state). 0 = not found (meets_fw.c find_idle_timer) */
+    uint8_t idle_limit;                              /* 30 in every build seen: asleep about 31 s after the last key */
     uint8_t nat_scanned;                             /* the timer waits and the slow timer have been searched for (meets_core.c native_find) */
     uint8_t flash_scanned, sram_scanned;             /* the two searches have run (the flash one at load, the SRAM one once the firmware has copied its routines there) */
 } MeetsFw;
