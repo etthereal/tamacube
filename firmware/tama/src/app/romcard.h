@@ -59,6 +59,13 @@ void romLabelOf(const char *path, char *out, size_t size);  // "/roms/My Tama.bi
 bool romLoad(const char *path, int *profileOut);
 bool romIsOpen();
 void romClose();  // flushes and closes the file
+// A Meets / On game's save area is loaded page by page (romcard.cpp): for such a granule E->ovl[g] is the shared blank page and this
+// gives its sixteen 4 KB pages (nullptr = a blank page); nullptr for a granule held whole. Granules below this one are always whole.
+constexpr int ROM_PAGED_FROM_GRANULE = 0x30;  // 3 MB: the Meets core's code searches (meets_fw.c) end here
+uint8_t **romPagedGranule(int g);
+// A big Meets / On game's pictures are not in memory but read in place from the chip's own spare flash (romcard.cpp): the stretch of
+// addresses such granules' pointers lie in (both nullptr when none do). They must not be written through.
+void romSpareBounds(const uint8_t **lo, const uint8_t **hi);
 
 // True when the 4 KB page at `offset` of the stored ROM already holds exactly these bytes (nothing to write).
 bool romPageMatches(size_t offset, const uint8_t *data);

@@ -5,6 +5,7 @@
 #include "core_exports.h"
 #include "display.h"
 #include "romcard.h"
+#include <board_loading.h>
 
 // Plus Color: native redraws are charged 175% of their counted cycles, measured against the full timing model
 // (core/inc/cpu.h tm_set) and a real unit on 2026-10-17.
@@ -150,7 +151,9 @@ void gameApplyConfig() {
   if (gameSettings.brightness < BRIGHTNESS_MIN || gameSettings.brightness > BRIGHTNESS_MAX)
     gameSettings.brightness = 3;
   displaySetGameBacklight(255);  // a game with a backlight of its own says so once it runs (meets.cpp)
+  boardLoadingPanelTake();  // at the start the loading screen's task is still drawing its bar: one at a time on the panel
   gfx->setBrightness(displayBrightnessFull());
+  boardLoadingPanelGive();
   // "mts" = Manually select time (1: the firmware never touches the game's clock). Games that had the older "tft" (follow) switched off stay manual.
   const uint8_t legacyFollow = prefs.getUChar(settingKey("tft"), 1);
   gameSettings.followTime = prefs.getUChar(settingKey("mts"), legacyFollow ? 0 : 1) ? 0 : 1;

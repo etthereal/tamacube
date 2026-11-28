@@ -19,6 +19,7 @@
 #ifndef MEETS_CALLOC
 #define MEETS_CALLOC(n) calloc(1, (n))
 #endif
+#define MEETS_FREE(p) free(p)
 
 #define F_N 0x80000000u
 #define F_Z 0x40000000u
@@ -51,7 +52,31 @@ static inline void set_cpsr(MeetsCore *c, uint32_t v) { switch_mode(c, v); }
 uint8_t *meets_rom_wptr(MeetsCore *c, uint32_t off, int *oom)
 {
     uint32_t g = (off >> MEETS_GRAN_SHIFT) & (MEETS_NGRAN - 1);
-    if (!c->rom[g] || (c->rom_ff && c->rom[g] == c->rom_ff)) {
+    if (c->rom[g] && c->rom_ro_hi && (const uint8_t *)c->rom[g] >= c->rom_ro_lo && (const uint8_t *)c->rom[g] < c->rom_ro_hi) {
+        uint8_t *b = (uint8_t *)MEETS_CALLOC(MEETS_GRAN_SIZE);              /* read in place from where it cannot be written: its own memory first */
+        if (!b) { if (oom) *oom = 1; c->oom_n++; return NULL; }
+        memcpy(b, c->rom[g], MEETS_GRAN_SIZE);
+        c->rom[g] = b; c->inval = 1; c->win_len = 0; c->rom_ro_copied++;
+    }
+    const int whole = c->rom[g] && !(c->rom_ff && c->rom[g] == c->rom_ff);
+    if (!whole && (c->rom_sub[g] || (c->rom_paged_from && g >= c->rom_paged_from))) {   /* held page by page (meets_core.h): memory for this page only */
+        uint8_t **s = c->rom_sub[g];
+        const uint32_t pg = (off >> 12) & 15;
+        if (!s) {
+            s = (uint8_t **)MEETS_CALLOC(16 * sizeof(uint8_t *));
+            if (!s) { if (oom) *oom = 1; c->oom_n++; return NULL; }
+            c->rom_sub[g] = s; c->rom[g] = NULL; c->inval = 1; c->win_len = 0;
+        }
+        if (!s[pg]) {
+            uint8_t *b = (uint8_t *)MEETS_CALLOC(0x1000);
+            if (!b) { if (oom) *oom = 1; c->oom_n++; return NULL; }
+            memset(b, 0xFF, 0x1000);
+            s[pg] = b; c->rom_pages_held++;
+        }
+        c->rom_dirty[g] |= (uint16_t)(1u << pg);
+        return s[pg] + (off & 0xFFFu);
+    }
+    if (!whole) {
         uint8_t *b = (uint8_t *)MEETS_CALLOC(MEETS_GRAN_SIZE);
         if (!b) { if (oom) *oom = 1; c->oom_n++; return NULL; }
         memset(b, 0xFF, MEETS_GRAN_SIZE);
@@ -60,10 +85,23 @@ uint8_t *meets_rom_wptr(MeetsCore *c, uint32_t off, int *oom)
     c->rom_dirty[g] |= (uint16_t)(1u << ((off >> 12) & 15));
     return c->rom[g] + (off & (MEETS_GRAN_SIZE - 1));
 }
+/* A read where there is no whole granule: 0xFF.., or the bytes of a granule held page by page (meets_core.h). Out of line and not in
+ * internal RAM: rd_ is inlined into every instruction that reads memory, and the save area is read seldom. */
+__attribute__((noinline)) uint32_t meets_rom_rd_pages(const MeetsCore *c, uint32_t off, int size)
+{
+    uint32_t v = 0;
+    for (int i = size - 1; i >= 0; i--) { const uint32_t o = (off + (uint32_t)i) & (MEETS_ROM_SIZE - 1); const uint8_t *p = meets_rom_page(c, o); v = (v << 8) | (p ? p[o & 0xFFFu] : 0xFFu); }
+    return v;
+}
 static inline uint8_t rom_rd8(const MeetsCore *c, uint32_t off)
 {
     const uint8_t *p = c->rom[(off >> MEETS_GRAN_SHIFT) & (MEETS_NGRAN - 1)];
-    return p ? p[off & (MEETS_GRAN_SIZE - 1)] : 0xFF;
+    return p ? p[off & (MEETS_GRAN_SIZE - 1)] : (uint8_t)meets_rom_rd_pages(c, off, 1);
+}
+static inline int rom_blank(const MeetsCore *c, uint32_t off)             /* nothing was written there since it was erased: no memory of its own, reads 0xFF */
+{
+    const uint8_t *g = c->rom[(off >> MEETS_GRAN_SHIFT) & (MEETS_NGRAN - 1)];
+    return (!g || (c->rom_ff && g == c->rom_ff)) && !meets_rom_page(c, off);
 }
 
 /* ---------------------------------------------------------------------------------------------------- SPI NOR (25Q64: JEDEC C8 40 17) */
@@ -72,8 +110,13 @@ MEETS_IRAM static void spi_erase_do(MeetsCore *c)
 {
     uint32_t a = c->spi_pend_addr, size = c->spi_pend_size; a = (a % MEETS_ROM_SIZE) & ~(size - 1);
     for (uint32_t o = a; o < a + size; o += 0x1000) {
-        const uint8_t *g = c->rom[(o >> MEETS_GRAN_SHIFT) & (MEETS_NGRAN - 1)];
-        if (!g || (c->rom_ff && g == c->rom_ff)) continue;          /* never written since it was erased: already all 0xFF. The On erases its whole blank save area at every start; giving each of those 41 granules memory ran PSRAM out, and the failed erases kept its flash driver retrying */
+        const uint32_t gi = (o >> MEETS_GRAN_SHIFT) & (MEETS_NGRAN - 1);
+        if (c->rom_sub[gi]) {                                        /* held page by page: an erased page gives its memory back */
+            uint8_t **const s = c->rom_sub[gi]; const uint32_t pg = (o >> 12) & 15;
+            if (s[pg]) { MEETS_FREE(s[pg]); s[pg] = NULL; c->rom_pages_held--; c->rom_dirty[gi] |= (uint16_t)(1u << pg); }
+            continue;
+        }
+        if (rom_blank(c, o)) continue;          /* never written since it was erased: already all 0xFF. The On erases its whole blank save area at every start; giving each of those 41 granules memory ran PSRAM out, and the failed erases kept its flash driver retrying */
         int oom = 0; uint8_t *p = meets_rom_wptr(c, o, &oom);
         if (p) memset(p, 0xFF, 0x1000);
     }
@@ -109,8 +152,7 @@ MEETS_IRAM static uint8_t spi_xfer(MeetsCore *c, uint8_t b)
         if (cmd == 0x02) {
             if (c->spi_wel) {
                 uint32_t a = c->spi_addr % MEETS_ROM_SIZE;
-                const uint8_t *g = c->rom[(a >> MEETS_GRAN_SHIFT) & (MEETS_NGRAN - 1)];
-                if (b != 0xFF || !(!g || (c->rom_ff && g == c->rom_ff))) { int oom = 0; uint8_t *p = meets_rom_wptr(c, a, &oom); if (p) *p &= b; }   /* 0xFF onto an untouched erased granule changes nothing */
+                if (b != 0xFF || !rom_blank(c, a)) { int oom = 0; uint8_t *p = meets_rom_wptr(c, a, &oom); if (p) *p &= b; }   /* 0xFF onto an untouched erased granule changes nothing */
                 c->spi_addr = (c->spi_addr & ~0xFFu) | ((c->spi_addr + 1) & 0xFF);
             }
             return 0xFF;
@@ -378,7 +420,7 @@ static inline __attribute__((always_inline)) uint32_t rd_(MeetsCore *c, uint32_t
     if ((a >> 24) == 0x20 && (a & 0x00FFFFFFu) < MEETS_ROM_SIZE - 3u) {
         uint32_t o = a & 0x7FFFFFu; const uint8_t *g = c->rom[o >> MEETS_GRAN_SHIFT];
         if (((o & 0xFFFFu) + size) <= MEETS_GRAN_SIZE) {
-            if (!g) return size == 4 ? 0xFFFFFFFFu : size == 2 ? 0xFFFFu : 0xFFu;
+            if (!g) return meets_rom_rd_pages(c, o, size);           /* erased, or held page by page (the save area) */
             const uint8_t *p = g + (o & 0xFFFFu);
             if (size == 4) { if (!(a & 3)) return *(const uint32_t *)p; uint32_t v; memcpy(&v, p, 4); return v; }
             if (size == 2) { if (!(a & 1)) return *(const uint16_t *)p; return (uint32_t)p[0] | ((uint32_t)p[1] << 8); }
@@ -1187,8 +1229,7 @@ static const uint32_t FLASH_WRITE_HEAD[4] = {0xE92D47F0u, 0xE1A07000u, 0xE1A0800
 static inline void flash_and_byte(MeetsCore *c, uint32_t addr, uint8_t b)      /* one byte into the flash image, as the chip takes it (bits only go to 0) */
 {
     const uint32_t a = addr & (MEETS_ROM_SIZE - 1);
-    const uint8_t *g = c->rom[a >> MEETS_GRAN_SHIFT];
-    if (b == 0xFF && (!g || (c->rom_ff && g == c->rom_ff))) return;
+    if (b == 0xFF && rom_blank(c, a)) return;
     int oom = 0; uint8_t *p = meets_rom_wptr(c, a, &oom);
     if (p) *p &= b;
 }

@@ -11,19 +11,109 @@ constexpr int ROWS_PER_PUSH = 8;  // 480 x 8 pixels fit the display band buffer
 
 static uint16_t *target = nullptr;
 
-uint16_t *uiCanvasAlloc() {
-  return (uint16_t *)heap_caps_malloc((size_t)UI_W * UI_H * 2, MALLOC_CAP_SPIRAM);
-}
-void uiCanvasFree(uint16_t *canvas) {
-  if (canvas == target)
-    target = nullptr;
-  free(canvas);
-}
-void uiSetTarget(uint16_t *canvas) {
-  target = canvas;
+// ---- canvases, whole or a strip (ui.h) ----------------------------------------------------------------------------------------------
+struct CanvasInfo {
+  uint16_t *base;
+  int rows;
+};
+static CanvasInfo canvases[3];  // the menu's, and a list's own beside it
+static int forcedRows = 0;
+static int clipTop = 0, clipBottom = UI_H;  // what the drawing below keeps to: the rows asked for (uiClipRows) within the strip
+static int userTop = 0, userBottom = UI_H, bandTop = 0, bandBottom = UI_H;
+static std::function<void(uint16_t *)> drawAgain;
+static int drawDepth = 0;
+static bool replaying = false;
+
+static void applyClip() {
+  clipTop = max(userTop, bandTop);
+  clipBottom = max(clipTop, min(userBottom, bandBottom));
 }
 
-void uiPush(const uint16_t *canvas, int y0, int h) {
+// The rows a canvas is drawn in at a time: UI_H for a whole one. 0: not a canvas uiCanvasAlloc gave (a strip's moved pointer).
+static int stripRows(const uint16_t *canvas) {
+  for (const CanvasInfo &c : canvases) {
+    if (c.base && c.base == canvas)
+      return forcedRows ? min(forcedRows, c.rows) : c.rows;
+  }
+  return 0;
+}
+
+uint16_t *uiCanvasAlloc() {
+  // Whole if there is a piece of memory for it; else the tallest strip that leaves the lists some room (their names, a picture).
+  constexpr int HEIGHTS[] = {UI_H, 240, 160, 96, 64, 32, 16};
+  constexpr size_t LEAVE_FREE = 120000;
+  for (const int rows : HEIGHTS) {
+    const size_t bytes = (size_t)UI_W * rows * 2;
+    if (rows < UI_H && rows > 16 && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < bytes + LEAVE_FREE)
+      continue;
+    uint16_t *canvas = (uint16_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (!canvas)
+      continue;
+    for (CanvasInfo &c : canvases) {
+      if (!c.base) {
+        c = {canvas, rows};
+        if (rows < UI_H)
+          Serial.printf("[ui] no room for a whole canvas: the menu is drawn in strips of %d rows (PSRAM free %u, largest block %u)\n", rows,
+                        (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+        return canvas;
+      }
+    }
+    free(canvas);  // (more canvases at once than this knows of)
+    return nullptr;
+  }
+  return nullptr;
+}
+
+void uiCanvasFree(uint16_t *canvas) {
+  for (CanvasInfo &c : canvases) {
+    if (c.base && c.base == canvas)
+      c = {nullptr, 0};
+  }
+  target = nullptr;
+  drawAgain = nullptr;  // (what it draws with may be gone with the screen)
+  bandTop = 0;
+  bandBottom = UI_H;
+  applyClip();
+  free(canvas);
+}
+
+bool uiStrips() {
+  if (forcedRows)
+    return true;
+  for (const CanvasInfo &c : canvases) {
+    if (c.base && c.rows < UI_H)
+      return true;
+  }
+  return false;
+}
+
+bool uiCanvasWhole(const uint16_t *canvas) {
+  return stripRows(canvas) >= UI_H;
+}
+
+void uiForceStrips(int rows) {
+  forcedRows = rows > 0 ? max(16, rows & ~7) : 0;
+}
+
+void uiSetTarget(uint16_t *canvas) {
+  target = canvas;
+  const int rows = stripRows(canvas);
+  if (rows && !replaying) {  // a canvas itself, not a strip's moved pointer: its first rows
+    bandTop = 0;
+    bandBottom = min(rows, UI_H);
+    applyClip();
+  }
+}
+
+UiDrawScope::UiDrawScope(std::function<void(uint16_t *)> again) {
+  if (drawDepth++ == 0 && !replaying)
+    drawAgain = std::move(again);
+}
+UiDrawScope::~UiDrawScope() {
+  drawDepth--;
+}
+
+static void pushRows(const uint16_t *canvas, int y0, int h) {
   for (int y = y0; y < y0 + h; y += ROWS_PER_PUSH) {
     const int rows = min(ROWS_PER_PUSH, y0 + h - y);
     memcpy(displayBand, canvas + (size_t)y * UI_W, (size_t)rows * UI_W * 2);
@@ -31,14 +121,65 @@ void uiPush(const uint16_t *canvas, int y0, int h) {
   }
 }
 
-void uiDumpCanvas(const uint16_t *canvas) {
-  Serial.print("[ui]#");
-  const uint8_t *q = (const uint8_t *)canvas;
-  for (size_t o = 0; o < (size_t)UI_W * UI_H * 2; o += 64) {
+// Rows [y0, y0+h) strip by strip: the screen drawn again into each, then `each` (the push, or the dump).
+template <class Each>
+static void eachStrip(uint16_t *canvas, int rows, int y0, int h, Each each) {
+  const int userTopBefore = userTop, userBottomBefore = userBottom;
+  replaying = true;
+  for (int top = y0; top < y0 + h; top += rows) {
+    const int n = min(rows, y0 + h - top);
+    bandTop = top;
+    bandBottom = top + n;
+    applyClip();
+    uint16_t *moved = canvas - (ptrdiff_t)top * UI_W;  // so that `moved + y * UI_W` is the strip's row y
+    if (drawAgain)
+      drawAgain(moved);
+    each(moved, top, n);
+  }
+  replaying = false;
+  userTop = userTopBefore;
+  userBottom = userBottomBefore;
+  bandTop = 0;
+  bandBottom = min(rows, UI_H);
+  applyClip();
+  target = canvas;
+}
+
+void uiPush(const uint16_t *canvas, int y0, int h) {
+  if (replaying)
+    return;  // a drawing function that pushes by itself, being run again for a strip: the strip is pushed by who runs it
+  const int rows = stripRows(canvas);
+  if (!rows || rows >= UI_H) {
+    pushRows(canvas, y0, h);
+    return;
+  }
+  eachStrip((uint16_t *)canvas, rows, y0, h, [](const uint16_t *moved, int top, int n) { pushRows(moved, top, n); });
+}
+
+static void dumpBytes(const uint8_t *q, size_t bytes) {
+  for (size_t o = 0; o < bytes; o += 64) {
     while (Serial.availableForWrite() < 64)
       delay(1);
-    Serial.write(q + o, 64);
+    Serial.write(q + o, min<size_t>(64, bytes - o));
   }
+}
+
+void uiDumpCanvas(const uint16_t *canvas) {
+  Serial.print("[ui]#");
+  const int rows = stripRows(canvas);
+  if (!rows || rows >= UI_H) {
+    dumpBytes((const uint8_t *)canvas, (size_t)UI_W * UI_H * 2);
+    return;
+  }
+  const int userTopBefore = userTop, userBottomBefore = userBottom;
+  userTop = 0;  // the whole screen, whatever rows the last key press drew
+  userBottom = UI_H;
+  eachStrip((uint16_t *)canvas, rows, 0, UI_H, [](const uint16_t *moved, int top, int n) {
+    dumpBytes((const uint8_t *)(moved + (size_t)top * UI_W), (size_t)n * UI_W * 2);
+  });
+  userTop = userTopBefore;
+  userBottom = userBottomBefore;
+  applyClip();
 }
 
 uint16_t uiBlend(uint16_t a, uint16_t b, int t) {
@@ -47,11 +188,10 @@ uint16_t uiBlend(uint16_t a, uint16_t b, int t) {
                     ((ab * (16 - t) + bb * t) >> 4));
 }
 
-static int clipTop = 0, clipBottom = UI_H;
-
 void uiClipRows(int y0, int y1) {
-  clipTop = max(0, y0);
-  clipBottom = min(UI_H, y1);
+  userTop = max(0, y0);
+  userBottom = min(UI_H, y1);
+  applyClip();
 }
 int uiClipTop() {
   return clipTop;

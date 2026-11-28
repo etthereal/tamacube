@@ -41,6 +41,20 @@ inline volatile bool boardLoadingStopWanted = false;
 inline TaskHandle_t boardLoadingTask = nullptr;
 inline SemaphoreHandle_t boardLoadingLock = nullptr;  // the task's frames and boardLoadingShow's words take turns on the panel
 
+// Around anything the app itself has to tell the panel while the loading screen may be up (its brightness, when a game's settings are
+// read at the start): it waits for the task's frame to be out, and the task waits for it. Two tasks on the panel at once end in an
+// assert of the SPI driver and a restart: the Meets / On app restarted twice in a row at its start, the loading screen still up, before
+// it came through (27 November; the task's frame against the brightness written by the Tamagotchi sketch's gameApplyConfig).
+// Nothing to wait for when no loading screen was ever shown.
+inline void boardLoadingPanelTake() {
+  if (boardLoadingLock)
+    xSemaphoreTake(boardLoadingLock, portMAX_DELAY);
+}
+inline void boardLoadingPanelGive() {
+  if (boardLoadingLock)
+    xSemaphoreGive(boardLoadingLock);
+}
+
 inline uint16_t boardLoadingBlend(uint16_t a, uint16_t b, int t256) {  // a..b, t256 = 0..256
   const int r = ((a >> 11) * (256 - t256) + (b >> 11) * t256) >> 8, g = (((a >> 5) & 63) * (256 - t256) + ((b >> 5) & 63) * t256) >> 8,
             bl = ((a & 31) * (256 - t256) + (b & 31) * t256) >> 8;

@@ -4,7 +4,8 @@
 # 2026-11-21: every ROM is on the microSD card, so the two areas that held ROMs in the chip's own flash are gone: "rom" (0x410000, 0x400000:
 # one built-in game) and "smartrom" (0x810000, 0x5F0000: the Smart's ROM, packed). The apps have the room instead: app0 is 0x2F0000 again
 # (as before 2026-11-11, over the Pix's first place), app1 grew where it is, and app2, the Pix, is the end of what was "smartrom".
-# app3 is new, after app1; 0x910000 to 0xB10000 is unused. nvs, otadata and state are where they always were: they hold the settings and the saves.
+# app3 is new, after app1; 0x910000 to 0xB10000 is in no area: the Meets / On app keeps a big game's pictures there (romcard.cpp:
+# nothing else may use it). nvs, otadata and state are where they always were: they hold the settings and the saves.
 # The areas are found by name and subtype, never by address.
 nvs,      data, nvs,     0x9000,   0x5000,
 phy_init, data, phy,     0xe000,   0x1000,

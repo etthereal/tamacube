@@ -19,6 +19,8 @@ void e0c6g_init(const uint16_t *program, E0c6Sound sound);
 void e0c6g_reset(void);
 // Runs instructions until `ticks` 32768 Hz ticks have passed (a little more: whole instructions). Returns the ticks actually run.
 uint32_t e0c6g_run(uint32_t ticks);
+// Every tick run so far: the toy's own clock. Right inside the buzzer callback too, while a run is under way.
+uint64_t e0c6g_ticks(void);
 void e0c6g_key(int key, int down);  // 0 left, 1 middle, 2 right
 int e0c6g_min_tap_ms(void);         // how long a quick tap must stay down for this game (80 ms; Tamaotch 180 ms)
 // The knock sensor behind the screen of the Angel, Morino, Genjintchi, Umino and Tamaotch (the toy's fourth input, K03).

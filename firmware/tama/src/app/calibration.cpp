@@ -135,6 +135,12 @@ bool calibrationRun(uint16_t *given) {
   uint16_t *canvas = given ? given : uiCanvasAlloc();
   if (!canvas)
     return false;
+  if (!uiCanvasWhole(canvas)) {  // it draws where the finger is, straight into the canvas: not made for a strip of it (ui.h)
+    Serial.println("[touch] the calibration needs a whole canvas (461 KB of memory in one piece): not run");
+    if (!given)
+      uiCanvasFree(canvas);
+    return false;
+  }
   uiSetTarget(canvas);
   touchWake();
   delay(250);

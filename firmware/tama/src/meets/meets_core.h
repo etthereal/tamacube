@@ -167,7 +167,30 @@ struct MeetsCore {
     uint8_t (*on_module)(MeetsCore *c, void *user, uint8_t out);   /* the module's answer to a byte; NULL = no module: every byte comes back 0, at once */
     int      mod_rx;              /* a received byte is waiting */
     void   (*on_module_reset)(MeetsCore *c, void *user);   /* the firmware let the module's reset line go (GPIO 0x2C, C0000044 bit 12, 0 -> 1): it starts afresh */
+    /* ---- flash granules held page by page (see meets_rom_page below) ---- */
+    uint8_t **rom_sub[MEETS_NGRAN];  /* such a granule's sixteen 4 KB pages (NULL = an erased page); rom[g] is NULL for it */
+    uint32_t rom_paged_from;      /* granules from this one up get their memory a page at a time when they are first written (0 = never: a whole granule, as before) */
+    uint32_t rom_pages_held;      /* pages held that way now */
+    /* ---- granules that are not in memory of their own but read in place from somewhere that cannot be written (the board keeps a
+     * big game's pictures in its own flash chip, mapped: app/romcard.cpp). A granule whose pointer lies in [rom_ro_lo, rom_ro_hi) is
+     * read like any other; the first write to it copies it into memory first (meets_rom_wptr). ---- */
+    const uint8_t *rom_ro_lo, *rom_ro_hi;
+    uint32_t rom_ro_copied;       /* statistics: such granules copied into memory because the firmware wrote to them */
 };
+
+/* The toy's flash chip is 8 MB and all there; here it is held in memory, and only where it is not blank. Its top 2.3 MB are the game's
+ * save area: records of a few 4 KB pages each at places 64 KB or more apart. Held in 64 KB granules, each record took a whole granule
+ * for its few pages (the On Wonder Garden, 27 November 2026: 14 granules, 896 KB, for a few dozen pages, and the board's settings menu
+ * no longer had room for its kept panel). So a granule may be held page by page instead: rom[g] is NULL (which every reader already
+ * takes as "erased") and rom_sub[g] has its pages. The program and its pictures stay in whole granules: nothing changes for the
+ * instruction fetch or the code searches, which only look at whole granules (rom_paged_from is never below their reach, 3 MB).
+ * meets_rom_page: the page of a page-held granule that holds flash offset `off`, or NULL (erased, or not such a granule). */
+uint32_t meets_rom_rd_pages(const MeetsCore *c, uint32_t off, int size);   /* `size` bytes (little-endian) where rom[g] is NULL: 0xFF for what is erased */
+static inline const uint8_t *meets_rom_page(const MeetsCore *c, uint32_t off)
+{
+    uint8_t **const s = c->rom_sub[(off >> MEETS_GRAN_SHIFT) & (MEETS_NGRAN - 1)];
+    return s ? s[(off >> 12) & 15] : (const uint8_t *)0;
+}
 
 /* setup: the caller provides the SRAM (256 KB, zeroed) and loads rom[] granules; then meets_reset() */
 void meets_reset(MeetsCore *c);
