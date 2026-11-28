@@ -875,6 +875,33 @@ static void wakeScreenOnAttentionCall() {
   }
 }
 
+// The game's own BRIGHTNESS setting (the P's: Settings > DISPLAY, a bar of 1 to 7). The toy's backlight is 16-bit timer 2 as a PWM: its
+// period is compare B (0x300792) and it is dark for compare A (0x300790) of that. The firmware sets A = period x (9 - level) / 10, so the
+// backlight is lit for (level + 1) tenths: 80 % at 7 bars, 50 % at the default 4, 20 % at 1 bar (the P's, period 150: A = 30, 75, 120; on
+// its BRIGHTNESS screen A makes it dimmer, B brighter). Nothing listened to it, so the setting did nothing on the board. The panel follows
+// it as it follows the Meets / On's CONTRAST: the brightest step is the board's own Brightness setting, the others in proportion to how
+// long the toy's backlight is lit (4 bars 62 %, 1 bar 25 %). The game stops the timer when its screen sleeps: the level is left as it was.
+// The iD, iD Melody, iD L, 15th, Spacey, 4U and 4U+ have the same routine, the same default of 4 and the same seven-bar screen (read from
+// their code on 28 November; the 4U's period is 244): they are followed too. Not the Plus Color and what is built on it: its own toy has
+// no brightness setting (the owner), so the board's Brightness setting alone stays its brightness.
+static void followGameBacklight() {
+  if (!game.isIdlFamily)
+    return;
+  const uint8_t *io = E->ioram + (0x300790 - E->dev.io_base);
+  const uint32_t dark = io[0] | (uint32_t)io[1] << 8, period = io[2] | (uint32_t)io[3] << 8;
+  if ((io[6] & 0x05) != 0x05 || period < 2 || dark >= period)  // not running with its output on
+    return;
+  constexpr uint32_t BRIGHTEST_LIT_TENTHS = 8;  // 7 bars: lit for 8 tenths of the period
+  const uint32_t level = (period - dark) * 2550u / (period * BRIGHTEST_LIT_TENTHS);
+  static uint32_t told = 0;
+  if (level != told) {
+    told = level;
+    Serial.printf("[game] backlight lit %u of %u: panel at %u of 255 of the Brightness setting\n", (unsigned)(period - dark), (unsigned)period,
+                  (unsigned)constrain(level, 1u, 255u));
+  }
+  displayFollowGameBacklight((uint8_t)constrain(level, 1u, 255u));
+}
+
 static void pollKeys(uint64_t nowUs) {
   uint8_t pressed;
   if (buttonsPoll(&pressed)) {
@@ -1051,6 +1078,7 @@ void emulationLoop() {
       applyBoardTime();
   }
   wakeScreenOnAttentionCall();
+  followGameBacklight();
   displayUpdateWakePolicy();
   pettingPoll();
   storePointPoll();

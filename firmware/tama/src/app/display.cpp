@@ -98,6 +98,17 @@ bool displayBacklightChanged() {
   backlightChanged = false;
   return changed;
 }
+// The game's backlight level as it is now, and to the panel at once when it has changed on a lit screen: left to the power code it is
+// written at its next look at the battery, seconds later (a setting's bar moved and the screen followed late). Not while the screen is
+// coming on: that painting is done with the brightness at nothing and ends at the new level by itself. From the loop task, with no
+// picture on its way to the panel.
+void displayFollowGameBacklight(uint8_t scale) {
+  if (scale == gameBacklight)
+    return;
+  displaySetGameBacklight(scale);
+  if (panelOn() && !displayPaintHidden())
+    gfx->setBrightness(displayBrightnessFull());
+}
 
 static BandOverlay overlay = nullptr;
 static bool *overlayActive = nullptr;

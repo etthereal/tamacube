@@ -34,6 +34,7 @@ void displayPanelWake();  // the panel out of its sleep without the driver's 240
 // What the game makes of its own backlight, 0 to 255 of the chosen brightness (255: the game has no say). The panel takes it at once.
 void displaySetGameBacklight(uint8_t scale);
 bool displayBacklightChanged();  // true once after it changed (power.cpp writes the brightness)
+void displayFollowGameBacklight(uint8_t scale);  // sets it, and writes the panel's brightness at once when it changed on a lit screen
 uint8_t displayBrightnessFull();  // the panel brightness for the Brightness setting and the game's backlight together
 
 // The Tama-Go, Friends and first-generation games, once per loop pass before the keys are read. Their toys' LCD never turns off; in "Timer"
