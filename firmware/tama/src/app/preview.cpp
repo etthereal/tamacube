@@ -5,6 +5,7 @@
 #include <esp_heap_caps.h>
 
 #include "app.h"
+#include "audio.h"
 #include "core_exports.h"
 #include "e0c6.h"
 #include "game.h"
@@ -67,10 +68,16 @@ void previewSave() {
 }
 
 void previewTick() {
-  static uint32_t lastMs = 0;
+  static uint32_t lastMs = 0, dueSince = 0;
   static bool first = true;
   const uint32_t ms = millis();
   if (first ? ms > FIRST_PREVIEW_MS : ms - lastMs > PREVIEW_EVERY_MS) {
+    // The write stops the game for ~160 ms: not in the middle of a sound (audio.h). A call that never pauses gets it after 2 minutes.
+    if (!dueSince)
+      dueSince = ms ? ms : 1;
+    if (audioQuietMs() < CARD_WRITE_QUIET_MS && ms - dueSince < CARD_WRITE_GIVE_UP_MS)
+      return;
+    dueSince = 0;
     first = false;
     lastMs = ms;
     previewSave();

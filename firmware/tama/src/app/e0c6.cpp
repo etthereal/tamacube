@@ -7,6 +7,7 @@
 
 #include "../e0c6/e0c6_glue.h"
 #include "app.h"
+#include "audio.h"
 #include "battery_meter.h"
 #include "boardtime.h"
 #include "buttons.h"
@@ -471,7 +472,8 @@ void e0c6Loop() {
       Serial.printf("[e0c6] unknown op-code at %04x: the game stopped\n", (unsigned)e0c6g_crash_pc());
     }
   }
-  if (ms - lastSaveMs > SAVE_EVERY_MS) {
+  if (ms - lastSaveMs > SAVE_EVERY_MS &&
+      (audioQuietMs() >= CARD_WRITE_QUIET_MS || ms - lastSaveMs > SAVE_EVERY_MS + CARD_WRITE_GIVE_UP_MS)) {  // not mid-sound (audio.h)
     lastSaveMs = ms;
     e0c6Save();
   }

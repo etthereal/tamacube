@@ -96,6 +96,10 @@ void audioKeyPressed() {
 bool audioBusy() {
   return toneOn || nextEvent != E->tone_ev_w || jingleStep >= 0 || keyBeepExpected;
 }
+static volatile uint32_t lastSoundMs = 0;  // the audio task notes it every block
+uint32_t audioQuietMs() {
+  return millis() - lastSoundMs;
+}
 
 // ---- event log for diagnostics ------------------------------------------------------------------------------------------------
 
@@ -340,6 +344,8 @@ static void audioTask(void *) {
       audioStats.blocks++;
     }
     lastWriteUs = nowUs;
+    if (audioBusy())
+      lastSoundMs = millis();
   }
 }
 
