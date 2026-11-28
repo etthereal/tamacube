@@ -295,6 +295,8 @@ static void drawThumb(uint16_t *canvas, const ItemLayout &layout) {
                                                                        : layout.pictureScale;
   const int x0 = thumbW * scale > MENU_RIGHT - MENU_LEFT ? MENU_SHEET_X + (MENU_SHEET_W - thumbW * scale) / 2 : MENU_LEFT;
   for (int y = 0; y < thumbH * scale; y++) {
+    if (layout.pictureY + y < uiClipTop() || layout.pictureY + y >= uiClipBottom())
+      continue;  // (only the rows being drawn: ui.h)
     uint16_t *row = canvas + (size_t)(layout.pictureY + y) * UI_W + x0;
     const uint16_t *src = thumb + (size_t)(y / scale) * THUMB_MAX_W;
     for (int x = 0; x < thumbW * scale; x++)
@@ -389,6 +391,7 @@ static void usageText(const Category &category, char *out, size_t size) {
 }
 
 static void drawItems(uint16_t *canvas, const Category &category, int selected, int scroll, bool installed, const char *note, bool full) {
+  UiDrawScope again([&category, selected, scroll, installed, note, full](uint16_t *c) { drawItems(c, category, selected, scroll, installed, note, full); });
   uiSetTarget(canvas);
   menuDrawPanel(canvas, full);
   menuLookTitle(category.label);
@@ -539,6 +542,7 @@ static void scanRemoveTypes() {
 }
 
 static void drawRemoveTypes(uint16_t *canvas, int selected, int scroll, bool full) {
+  UiDrawScope again([=](uint16_t *c) { drawRemoveTypes(c, selected, scroll, full); });
   uiSetTarget(canvas);
   menuDrawPanel(canvas, full);
   menuLookTitle("Remove items");
@@ -558,6 +562,7 @@ static void drawRemoveTypes(uint16_t *canvas, int selected, int scroll, bool ful
 }
 
 static void drawInstalled(uint16_t *canvas, int store, int selected, int scroll, bool armed, bool full) {
+  UiDrawScope again([=](uint16_t *c) { drawInstalled(c, store, selected, scroll, armed, full); });
   uiSetTarget(canvas);
   menuDrawPanel(canvas, full);
   menuLookTitle(dlcStoreName(store));
@@ -653,6 +658,7 @@ static void runRemove(uint16_t *canvas) {
 // ---- the first screen ----------------------------------------------------------------------------------------------------------
 
 static void drawMain(uint16_t *canvas, int selected, int scroll, bool full) {
+  UiDrawScope again([=](uint16_t *c) { drawMain(c, selected, scroll, full); });
   const int rowRemove = categoryCount, mainRows = categoryCount + 1;
   uiSetTarget(canvas);
   menuDrawPanel(canvas, full);
@@ -673,7 +679,7 @@ void dlcMenuRun(uint16_t *given) {
   const bool ownCache = menuCacheAcquire();
   itemNames = (char (*)[NAME_CHARS])heap_caps_malloc((size_t)MAX_ITEMS * NAME_CHARS, MALLOC_CAP_SPIRAM);
   thumb = (uint16_t *)heap_caps_malloc((size_t)THUMB_MAX_W * THUMB_MAX_H * 2, MALLOC_CAP_SPIRAM);
-  if (!canvas || !menuCacheReady() || !itemNames || !thumb) {
+  if (!canvas || !itemNames || !thumb) {
     Serial.println("[dlc] no memory for the menu");
   } else {
     audioSilence();

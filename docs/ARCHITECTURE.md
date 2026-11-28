@@ -13,7 +13,7 @@ to build if they differ, and takes each app's offset and slot size from it):
 | otadata | 0x300000 | 8 KB | which app boots next |
 | app1 | 0x310000 | 3 MB | **Tamagotchi Smart app** (`firmware/smart`) |
 | app3 | 0x610000 | 3 MB | **Meets / On app**: the Tamagotchi app's sketch built a second time with `-DTAMA_APP_MEETS` (`firmware/tama/src/flavor.h`): the Meets core and its Bluetooth module; the Tamagotchi app has neither |
-| (unused) | 0x910000 | 2 MB | not in the table. Until 21 November 2026 `rom` (4 MB at 0x410000: one ROM and its saves in the chip's flash) and `smartrom` (6 MB at 0x810000: the Smart's ROM, packed) were in this part of the flash, for a board without a card |
+| (pictures of a big Meets / On game) | 0x910000 | 2 MB | not in the table, and no installer writes it. The Meets / On app keeps the pictures of a game that would leave too little PSRAM here (3 MB to 5 MB of its flash image, 32 granules) and reads them in place, mapped; each start compares them with the card's file and writes what differs (`romcard.cpp`, `spareHold`). Nothing else may use this stretch. Until 21 November 2026 `rom` (4 MB at 0x410000: one ROM and its saves in the chip's flash) and `smartrom` (6 MB at 0x810000: the Smart's ROM, packed) were in this part of the flash, for a board without a card |
 | app2 | 0xB10000 | 2.94 MB | **Tamagotchi Pix app** (`firmware/pix`): the Pix's ARM core and its board program; plays the Pix Party (`/pix_party.bin`) and the earlier Pix (`/pix_v3.bin`) |
 | state | 0xE00000 | 2 MB | snapshots of the running games |
 
@@ -87,6 +87,8 @@ microseconds for the frame, sound, picture, hand-over and write-back, the worst 
 2. `E` (the emulator state, ~300 KB) is allocated in PSRAM first, then the display's DMA band (9 KB of internal RAM).
 3. `loadRom()`: the last ROM played (`sdpath` in NVS), else Plus Color, else the first ROM on the card; a missing card or an empty card shows a
    message and keeps answering file uploads. The ROM is read as 64 KB granules into PSRAM; an erased granule (all 0xFF) points at one shared page.
+   A Meets / On game's save area (from 3 MB up) is held in 4 KB pages where a granule is not full, and a big one's pictures are read from
+   the chip's own flash (the table above): both in `romcard.cpp`, read through `rom_sub` and `rom_ro_lo` / `rom_ro_hi` of the Meets core.
 4. The ROM's reset vector selects its `ROM_PROFILES` row, which selects the core's device profile and the `GAME_CONFIGS` row.
 5. The emulator is started from its newest snapshot, or from reset. After a ROM switch the snapshot is restored and the reset button is pressed,
    so the firmware shows its own Load / Reset menu.

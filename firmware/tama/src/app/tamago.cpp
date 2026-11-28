@@ -537,6 +537,8 @@ void tamagoDrawDimmed(uint16_t *canvas) {
   for (int s = 0; s < 4; s++)
     dim[s] = uiBlend(tamagoColour(s), 0, 10);
   for (int y = 0; y < LCD_PX; y++) {
+    if (LCD_Y0 + y < uiClipTop() || LCD_Y0 + y >= uiClipBottom())
+      continue;  // (only the rows being drawn: ui.h)
     uint16_t *row = canvas + (size_t)(LCD_Y0 + y) * UI_W + LCD_X0;
     const int py = y - PICTURE_TOP;
     for (int x = 0; x < LCD_PX; x++)

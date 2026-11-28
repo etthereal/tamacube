@@ -117,9 +117,21 @@ void e0c6g_sensor(int knocking) {
 	sensor_on = knocking ? 1 : 0;
 }
 
+/* The toy's own time, for the app's sound events: every tick run through e0c6g_run since the start, read from inside the buzzer
+ * callback too (the core's own counter is 32 bits and comes back with a saved game, so it is not used as it is). */
+static uint64_t ticks_done;
+static uint32_t run_from;
+static uint8_t in_run;
+
+uint64_t e0c6g_ticks(void) {
+	return ticks_done + (in_run ? (uint32_t)(*cpu_get_state()->tick_counter - run_from) : 0u);
+}
+
 uint32_t e0c6g_run(uint32_t ticks) {
 	state_t *s = cpu_get_state();
 	const uint32_t start = *s->tick_counter;
+	run_from = start;
+	in_run = 1;
 	while ((uint32_t)(*s->tick_counter - start) < ticks) {
 		if (sensor_on && (uint32_t)(*s->tick_counter - sensor_flipped_at) >= sensor_gap) {
 			sensor_flipped_at = *s->tick_counter;
@@ -134,7 +146,10 @@ uint32_t e0c6g_run(uint32_t ticks) {
 			break;
 		}
 	}
-	return *s->tick_counter - start;
+	const uint32_t ran = *s->tick_counter - start;
+	in_run = 0;
+	ticks_done += ran;
+	return ran;
 }
 
 void e0c6g_key(int key, int down) {
@@ -171,8 +186,19 @@ int e0c6g_state_load(const uint8_t *in, uint32_t size) {
 }
 
 /* Which toy's glass this is, for the icons printed on it (app/e0c6_icons.h, in that order): 0 the P1 and P2, 1 the Angel, 2 the Morino,
- * 3 Genjintchi (Mothra starts with the same words and gets its icons too), 4 Umino, 5 Tamaotch; -1 for a toy without icons of its
- * own there (anything unknown). The Angel and the Morino share their first four words: the fifth tells them apart. */
+ * 3 Genjintchi, 4 Umino, 5 Tamaotch, 6 Mothra; -1 for a toy without icons of its own there (anything unknown). The Angel and the
+ * Morino share their first four words: the fifth tells them apart. Mothra starts with Genjintchi's first words and showed its
+ * icons until 27 November 2026 (the owner: "they share with genjitchi and they're incorrect"); no Mothra ROM was at hand to pick a
+ * word of its own from, so Genjintchi is known by a checksum of its whole program and whatever else starts that way is Mothra. */
+#define GENJINTCHI_PROGRAM_HASH 0x03A7B016u   /* FNV-1a over the 8192 twelve-bit words (TamagotchiGenjintch.bin, 16384 bytes) */
+static uint32_t programHash(void) {
+	uint32_t h = 2166136261u;
+	for (int i = 0; i < 8192; i++) {
+		h = (h ^ (uint32_t)(program_words[i] & 0xFFF)) * 16777619u;
+	}
+	return h;
+}
+
 int e0c6g_icon_set(void) {
 	if (!program_words) {
 		return -1;
@@ -185,7 +211,7 @@ int e0c6g_icon_set(void) {
 		return program_words[4] == 0x5C8 ? 1 : program_words[4] == 0x5CA ? 2 : -1;
 	}
 	if (w0 == 0x581 && w1 == 0xB70) {
-		return 3;
+		return programHash() == GENJINTCHI_PROGRAM_HASH ? 3 : 6;
 	}
 	if (w0 == 0xE0F && w1 == 0xE80) {
 		return 4;

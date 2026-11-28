@@ -82,8 +82,10 @@ static void drawBox(int x, int top, int w, const char *text, bool active) {
 }
 
 static void drawTimeScreen(uint16_t *canvas, const BoardTime &t, int field, bool allowSkip) {
+  UiDrawScope again([=](uint16_t *c) { drawTimeScreen(c, t, field, allowSkip); });  // (its own push at the end is left out then: ui.h)
   uiSetTarget(canvas);
-  memset(canvas, 0, (size_t)UI_W * UI_H * 2);
+  if (uiClipBottom() > uiClipTop())
+    memset(canvas + (size_t)uiClipTop() * UI_W, 0, (size_t)(uiClipBottom() - uiClipTop()) * UI_W * 2);
   uiTextCentered(UI_FONT_HEAD, 240, 96, "Set the time", UI_WHITE);
   char text[8];
   constexpr int YEAR_W = 104, PAIR_W = 68, GAP = 22, ROW1 = 176, ROW2 = 262;

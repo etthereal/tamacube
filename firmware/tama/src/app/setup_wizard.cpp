@@ -15,8 +15,10 @@ constexpr uint32_t SERIAL_KEY_MS = 150;
 
 // "Which way up is the screen?" — an arrow that has to point up.
 static void drawDirectionScreen(uint16_t *canvas) {
+  UiDrawScope again([](uint16_t *c) { drawDirectionScreen(c); });  // (its own push at the end is left out then: ui.h)
   uiSetTarget(canvas);
-  memset(canvas, 0, (size_t)UI_W * UI_H * 2);
+  if (uiClipBottom() > uiClipTop())
+    memset(canvas + (size_t)uiClipTop() * UI_W, 0, (size_t)(uiClipBottom() - uiClipTop()) * UI_W * 2);
   constexpr int HEAD_TOP = 50, HEAD_BOTTOM = 130, HEAD_HALF_WIDTH = 70;
   for (int y = HEAD_TOP; y <= HEAD_BOTTOM; y++) {
     const int half = (y - HEAD_TOP) * HEAD_HALF_WIDTH / (HEAD_BOTTOM - HEAD_TOP);

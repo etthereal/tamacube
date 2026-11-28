@@ -10,6 +10,7 @@
 #include "../meets/meets_core.h"
 #include "../meets/meets_clockkeep.h"
 #include "../meets/meets_keys.h"
+#include "../meets/meets_sound.h"
 #include "audio.h"
 #include "battery_meter.h"
 #include "boardtime.h"
@@ -24,8 +25,8 @@
 
 // The firmware's sound tick (ch2) runs every 8.75 ms on the real toy but is expired every 8 ticks here; a note it holds
 // for 4 of them is 35 ms (measured from a video of the unit), so notes are replayed 8.75/8 longer. The notes of one
-// burst keep their spacing, and a new burst never overlaps the previous one.
-constexpr double SOUND_STRETCH = 1.094;
+// burst keep their spacing, and a new burst never overlaps the previous one. How far the output may fall behind the game
+// for that is limited: meets/meets_sound.h has the rule and why (key presses in a row, music without a silence).
 constexpr uint32_t INSTRUCTIONS_PER_MS = 22000;  // what the real CPU runs per ms (from the real unit's redraw times)
 constexpr uint32_t TICK_COUNTER_ADDRESS = 0xF8013200u;
 constexpr uint32_t TICK_US = 1000;
@@ -33,11 +34,9 @@ constexpr uint64_t RESYNC_LAG_US = 300000;  // far behind (a menu, a long SD wri
 constexpr uint64_t SLICE_US = 8000;
 constexpr uint32_t SAVE_QUIET_MS = 2000;  // saves are written once the game has been quiet this long
 constexpr uint32_t STATS_INTERVAL_MS = 5000;
-constexpr double SOUND_LATE_SECONDS = 0.03;   // the audio task plays 40 ms behind the clock: an event older than this has been missed
 constexpr double SOUND_AHEAD_SECONDS = 0.04;  // a burst starts this far ahead: after a key press the game's redraw holds its ticks back for about 70 ms, and a
                                               // note's end arriving after its time left the note sounding, a drone under the select chime
 constexpr double SOUND_CHIP_WAKE_SECONDS = 0.1;  // a burst that finds the sound chip in standby (app/power.cpp) starts this much later
-constexpr uint32_t NEW_BURST_TICKS = 240;
 
 static MeetsCore *core = nullptr;
 static uint64_t soundStartUs = 0;  // wall time the audio clock counts from
@@ -111,10 +110,9 @@ static void pushToneEvent(double t, float hz, uint8_t on) {
 
 // The buzzer started a note, changed its pitch or stopped: it goes to the audio task now, placed by the ticks since the burst began. Notes used to be
 // queued only when they ended: by then a long note's start had passed, and it played late, leaving a hole that sounded like a skipped note.
-static void onTone(MeetsCore *c, void *, int on, double hz, uint32_t ticks) {
-  static uint32_t lastTick = 0, burstBase = 0;
-  static double burstOutput = 0, lastOutput = 0;
+static MeetsSound soundPlace;
 
+static void onTone(MeetsCore *c, void *, int on, double hz, uint32_t ticks) {
   if (audioToneLogging) {
     Serial.printf("[meets-tone] %s %.1f Hz len %u ticks (tick %d)\n",
                   on == 2 ? "chg"
@@ -122,25 +120,10 @@ static void onTone(MeetsCore *c, void *, int on, double hz, uint32_t ticks) {
                           : "off",
                   hz, (unsigned)ticks, c->tick_n);
   }
-  const uint32_t tick = (uint32_t)c->tick_n;
   // (the sound chip in standby, as through the toy's own wake-ups: it is set up again once this note is queued, about 50 ms with the
   // amplifier, so the burst starts that much later rather than without the start of its first note)
-  const double now = wallSeconds(), start = now + SOUND_AHEAD_SECONDS + (powerSoundChipDown() ? SOUND_CHIP_WAKE_SECONDS : 0.0);
-  if (on == 1 && (lastTick == 0 || tick - lastTick > NEW_BURST_TICKS)) {  // a new burst starts now, after the previous one
-    burstBase = tick;
-    burstOutput = start > lastOutput + 0.002 ? start : lastOutput + 0.002;
-  }
-  double t = burstOutput + (tick - burstBase) * SOUND_STRETCH / 1000.0;
-  if (t < now - SOUND_LATE_SECONDS) {  // the game was held up (a menu, a long SD write): carry on from now
-    burstBase = tick;
-    burstOutput = start;
-    t = start;
-  }
-  if (t < lastOutput)
-    t = lastOutput;
-  pushToneEvent(t, (float)hz, on ? 1 : 0);
-  lastTick = tick;
-  lastOutput = t;
+  const double lead = SOUND_AHEAD_SECONDS + (powerSoundChipDown() ? SOUND_CHIP_WAKE_SECONDS : 0.0);
+  pushToneEvent(meets_sound_place(&soundPlace, (uint32_t)c->tick_n, on, wallSeconds(), lead), (float)hz, on ? 1 : 0);
 }
 
 // ---- the clock chip, kept while this app is not running (meets/meets_clockkeep.h has the why and the rules) ----------------------------
@@ -303,8 +286,24 @@ void meetsStart() {
   audioSetClock(wallSeconds);  // not E->emu_secs: the main loop sets that, and a screen redraw holding it up froze the sound mid-note
   core->rom_ff = rom_ff_page;
   soundStartUs = esp_timer_get_time() - 1000000;
-  for (int g = 0; g < MEETS_NGRAN; g++)
+  soundPlace = MeetsSound{};  // the audio clock starts again: nothing placed on the old one counts
+  int pagedGranules = 0;
+  for (int g = 0; g < MEETS_NGRAN; g++) {
     core->rom[g] = E->ovl[g];  // the loaded granules (erased ones share the 0xFF page)
+    if (uint8_t **pages = romPagedGranule(g)) {  // of the save area, held page by page (romcard.cpp, meets_core.h)
+      core->rom_sub[g] = pages;
+      core->rom[g] = nullptr;
+      pagedGranules++;
+      for (int p = 0; p < 16; p++)
+        core->rom_pages_held += pages[p] != nullptr;
+    }
+  }
+  core->rom_paged_from = ROM_PAGED_FROM_GRANULE;  // and what the game writes there from now on takes a page at a time
+  romSpareBounds(&core->rom_ro_lo, &core->rom_ro_hi);  // granules read in place from the chip's own flash: copied before a write
+  Serial.print("[meets] save area: ");
+  Serial.print(pagedGranules);
+  Serial.print(" granules held page by page, pages of 4 KB: ");
+  Serial.println((unsigned)core->rom_pages_held);
   core->ch2_div = 8;
   core->ipt = INSTRUCTIONS_PER_MS;
   // The firmware runs its CPU four times faster (96 MHz) for the hatching's egg shake, an evolution and while its Bluetooth module is up,
@@ -349,14 +348,16 @@ static bool persistStep(bool background) {
     return false;
   const uint32_t ms = millis();
   for (int g = 0; g < MEETS_NGRAN; g++) {
-    if (!core->rom[g] || !core->rom_dirty[g])
+    if (!core->rom_dirty[g])
       continue;
     for (uint16_t bits = core->rom_dirty[g]; bits; bits &= (uint16_t)(bits - 1)) {
       const int page = __builtin_ctz(bits), index = g * 16 + page;
       if (background && pageSavedMs[index] && ms - pageSavedMs[index] < PAGE_REWRITE_MS)
         continue;  // written recently: later
       const size_t offset = ((size_t)g << MEETS_GRAN_SHIFT) + (size_t)page * 4096;
-      const uint8_t *data = core->rom[g] + (size_t)page * 4096;
+      // (a granule held page by page: its page, or the blank page for one the game has erased)
+      const uint8_t *paged = meets_rom_page(core, (uint32_t)offset);
+      const uint8_t *data = core->rom[g] ? core->rom[g] + (size_t)page * 4096 : paged ? paged : rom_ff_page;
       if (!romPageMatches(offset, data)) {
         romWritePage(offset, data);
         pageSavedMs[index] = ms | 1;
@@ -506,8 +507,9 @@ static void printStats(uint32_t ms) {
       (unsigned)meets_rd32(core, TICK_COUNTER_ADDRESS), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
       (unsigned)core->oom_n, (unsigned)getCpuFrequencyMhz());
   static uint32_t lostSeen = 0;
-  Serial.printf("[meets] ticks out of instructions %u, lost ticks +%u, owed %u", (unsigned)stats.fullTicks,
-                (unsigned)(core->lost_ticks[0] + core->lost_ticks[1] - lostSeen), (unsigned)core->debt);
+  Serial.printf("[meets] ticks out of instructions %u, lost ticks +%u, owed %u, sound behind %d ms at most", (unsigned)stats.fullTicks,
+                (unsigned)(core->lost_ticks[0] + core->lost_ticks[1] - lostSeen), (unsigned)core->debt, (int)(soundPlace.worst_lag * 1000.0));
+  soundPlace.worst_lag = 0;
   lostSeen = core->lost_ticks[0] + core->lost_ticks[1];
   Serial.printf(", native %d calls %u %u %u waits %u", core->native, (unsigned)core->native_calls[0], (unsigned)core->native_calls[1], (unsigned)core->native_calls[2], (unsigned)core->wait_stops);
   core->wait_stops = 0;
@@ -867,11 +869,12 @@ bool meetsConsole(int command) {
     case 'G':  // dump the last 256 KB of the flash image (the save area): "[dump]#" then 4 x 64 KB raw
       Serial.print("[dump]#");
       for (int g = 124; g < 128; g++) {
-        const uint8_t *q = core->rom[g];
         for (int o = 0; o < 65536; o += 64) {
+          const uint8_t *paged = meets_rom_page(core, ((uint32_t)g << MEETS_GRAN_SHIFT) + (uint32_t)o);
+          const uint8_t *q = core->rom[g] ? core->rom[g] + o : paged ? paged + (o & 4095) : rom_ff_page;
           while (Serial.availableForWrite() < 64)
             delay(1);
-          Serial.write(q + o, 64);
+          Serial.write(q, 64);
         }
       }
       return true;

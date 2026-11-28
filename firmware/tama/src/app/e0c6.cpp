@@ -22,7 +22,7 @@
 #include "ui.h"
 
 // A tap is held at least e0c6g_min_tap_ms(): the game reads its keys on a timer, the P1 every 27 ms (80 ms), Tamaotch needs 180 ms.
-constexpr uint64_t RUN_MAX_US = 100000;   // never catch up more than this after a menu or a card write
+constexpr uint64_t CATCH_UP_MAX_US = 2000000;  // time the toy fell behind (the screen coming on, a card save) is run in the next passes, up to this
 constexpr uint64_t RUN_SLICE_US = 8000;   // wall time spent in the core per pass
 constexpr uint32_t CHUNK_TICKS = 164;     // ~5 ms of toy time between two looks at the clock
 constexpr uint32_t SAVE_EVERY_MS = 60000;
@@ -80,10 +80,21 @@ bool e0c6RomLoad(File &f, size_t size) {
   return true;
 }
 
-// ---- sound: the buzzer's frequency and on / off arrive as they are written, the tone path wants events on the wall clock ---------------
+// ---- sound: the buzzer's frequency and on / off arrive as they are written, the tone path wants timed events -------------------------
 
 static inline double wallSeconds() {
   return (esp_timer_get_time() - soundStartUs) / 1e6;
+}
+
+// The toy's own clock for its sounds, as for the Tama-Go (tamago.cpp): the ticks it has run, set against the board's clock when the game
+// (re)starts and moved on by the time it lost. A note used to be stamped with the board's clock at the moment the core happened to run
+// it, and the core runs what it owes in one go: after a pause (the screen coming on for a call, a card save) the notes of the missed
+// stretch all got nearly the same time, and what went past 100 ms was dropped under the note sounding then. PC model of this loop, the
+// P1's call with the screen dark: its first beep (53 ms) played for 196 ms and the 56 ms silence after it for 3 (27 November). Stamped
+// in the toy's time the notes keep their lengths; the sound plays 400 ms behind while the screen is dark, which covers such a pause.
+static double toyOffset = 0;
+static inline double toySeconds() {
+  return toyOffset + (double)e0c6g_ticks() / E0C6_TICK_HZ;
 }
 
 static void pushTone(double t, float hz, uint8_t on) {
@@ -104,12 +115,12 @@ static void onSound(uint32_t freqDhz, int enable) {
     if (hz < 60.0f || hz > 12000.0f)
       return;
     if (!toneOn || fabsf(hz - toneHz) > 1.0f) {
-      pushTone(wallSeconds(), hz, 1);
+      pushTone(toySeconds(), hz, 1);
       toneOn = true;
       toneHz = hz;
     }
   } else if (toneOn) {
-    pushTone(wallSeconds(), toneHz, 0);
+    pushTone(toySeconds(), toneHz, 0);
     toneOn = false;
   }
 }
@@ -178,6 +189,8 @@ void e0c6DrawDimmed(uint16_t *canvas) {
   for (int s = 0; s < 4; s++)
     dim[s] = uiBlend(tamagoColour(s), 0, 10);
   for (int y = 0; y < LCD_PX; y++) {
+    if (LCD_Y0 + y < uiClipTop() || LCD_Y0 + y >= uiClipBottom())
+      continue;  // (only the rows being drawn: ui.h)
     uint16_t *row = canvas + (size_t)(LCD_Y0 + y) * UI_W + LCD_X0;
     const int py = y - E0C6_PICTURE_TOP;
     for (int x = 0; x < LCD_PX; x++)
@@ -224,6 +237,7 @@ void e0c6Start() {
   const bool resumed = loadSave();
   e0c6g_sound_on();  // on by default (the owner, 20 November): the game's own mute can still be set while it runs
   soundStartUs = esp_timer_get_time() - 1000000;
+  resyncWanted = true;  // the first pass sets the toy's clock (toyOffset) against this one
   startedUs = esp_timer_get_time();
   prefillActive = true;
   prefillWritten = false;
@@ -385,19 +399,22 @@ void e0c6Loop() {
     ticksOwed = 0;
     remainder = 0;
     resyncWanted = false;
+    toyOffset = wallSeconds() - (double)e0c6g_ticks() / E0C6_TICK_HZ;  // the toy's clock starts again from now
   }
-  uint64_t due = now - lastUs;
-  if (due > RUN_MAX_US) {
-    statLostUs += due - RUN_MAX_US;
-    due = RUN_MAX_US;  // far behind (a menu, a long card write): the Tamagotchi simply lost that time
-  }
+  const uint64_t due = min<uint64_t>(now - lastUs, 3600000000ull);  // (the cap only keeps the sum below in 64 bits)
   lastUs = now;
   const uint64_t scaled = due * E0C6_TICK_HZ + remainder;
   ticksOwed += (int64_t)(scaled / 1000000);
   remainder = scaled % 1000000;
-  const int64_t maxOwed = (int64_t)(RUN_MAX_US * E0C6_TICK_HZ / 1000000);
-  if (ticksOwed > maxOwed)
+  // A short fall behind is run in the next passes instead of dropped (it used to be dropped past 100 ms): dropped, it stretched the note
+  // sounding then. Far behind (a long card write), the toy simply loses that time and its clock stays with the board's.
+  const int64_t maxOwed = (int64_t)(CATCH_UP_MAX_US * E0C6_TICK_HZ / 1000000);
+  if (ticksOwed > maxOwed) {
+    const int64_t lost = ticksOwed - maxOwed;
+    statLostUs += (uint64_t)lost * 1000000 / E0C6_TICK_HZ;
+    toyOffset += (double)lost / E0C6_TICK_HZ;
     ticksOwed = maxOwed;
+  }
 
   const uint32_t ms = millis();
   const bool dark = displayMonoScreenTick();  // before the keys: a key that wakes the screen is not the game's
@@ -429,7 +446,7 @@ void e0c6Loop() {
     if ((uint64_t)esp_timer_get_time() - runStartUs > RUN_SLICE_US)
       break;
   }
-  E->emu_secs = wallSeconds();  // the audio task follows this clock
+  E->emu_secs = toySeconds();  // the audio task follows this clock: the toy's, as its notes are stamped
   speedStats(esp_timer_get_time() - runStartUs, ticksRun);
 
   if (now - lastKeyPollUs > 12000) {

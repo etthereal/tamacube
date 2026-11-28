@@ -9,7 +9,7 @@ static inline uint8_t r8(MeetsCore *c, uint32_t a)
 {
     uint32_t o;
     if ((o = a - MEETS_SRAM_BASE) < MEETS_SRAM_SIZE) return c->sram[o];
-    if ((a >> 24) == 0x20 && (o = a & 0x7FFFFFu) < MEETS_ROM_SIZE) { const uint8_t *g = c->rom[o >> MEETS_GRAN_SHIFT]; return g ? g[o & (MEETS_GRAN_SIZE - 1)] : 0xFF; }
+    if ((a >> 24) == 0x20 && (o = a & 0x7FFFFFu) < MEETS_ROM_SIZE) { const uint8_t *g = c->rom[o >> MEETS_GRAN_SHIFT]; return g ? g[o & (MEETS_GRAN_SIZE - 1)] : (uint8_t)meets_rom_rd_pages(c, o, 1); }
     return 0;
 }
 static inline uint16_t r16(MeetsCore *c, uint32_t a) { return (uint16_t)(r8(c, a) | (r8(c, a + 1) << 8)); }
