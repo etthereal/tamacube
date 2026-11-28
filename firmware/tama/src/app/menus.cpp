@@ -696,6 +696,7 @@ static bool runFigureList() {
 enum UsbScreen { USB_INTRO, USB_STARTING, USB_NO_CARD, USB_CABLE, USB_WAITING, USB_CONNECTED, USB_EJECTED };
 
 static void drawUsbScreen(uint16_t *canvas, UsbScreen screen) {
+  UiDrawScope again([=](uint16_t *c) { drawUsbScreen(c, screen); });
   uiSetTarget(canvas);
   drawPanel(canvas, true);
   menuLookTitle("Load files via USB");
