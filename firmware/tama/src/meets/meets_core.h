@@ -53,6 +53,8 @@ typedef struct MeetsFw {
     uint8_t idle_limit;                              /* 30 in every build seen: asleep about 31 s after the last key */
     uint8_t nat_scanned;                             /* the timer waits and the slow timer have been searched for (meets_core.c native_find) */
     uint8_t flash_scanned, sram_scanned;             /* the two searches have run (the flash one at load, the SRAM one once the firmware has copied its routines there) */
+    uint32_t fill_b, fill_b_dst;                     /* SRAM: the compositor's third entry point (a rectangle captured as bytes, meets_hle_fill_b) and where
+                                                      * its pixels go (its buffer plus the offset the routine adds); 0 = not found */
 } MeetsFw;
 void meets_fw_scan_flash(MeetsCore *c);
 void meets_fw_scan_sram(MeetsCore *c);
@@ -220,6 +222,7 @@ uint32_t meets_picture_addr(MeetsCore *c);                 /* in on_flush: where
 /* native renderer entry points (meets_hle.c) */
 void meets_hle_fill_g(MeetsCore *c, uint32_t y0, uint32_t y1, uint32_t x0, uint32_t x1);
 void meets_hle_fill_pal(MeetsCore *c, uint32_t y0, uint32_t y1, uint32_t x0, uint32_t x1);
+void meets_hle_fill_b(MeetsCore *c, uint32_t y0, uint32_t y1, uint32_t x0, uint32_t x1, uint32_t base);
 #ifdef __cplusplus
 }
 #endif

@@ -1184,7 +1184,7 @@ static void native_find(MeetsCore *c)
 /* ---------------------------------------------------------------------------------------------------- driver */
 static void set_hooks(MeetsCore *c)
 {
-    const MeetsFw *f = c->fw; const uint32_t sites[] = {f->fill_g, f->fill_pal, f->gate_main, f->gate_wait, f->gate_tick, f->flash_write, f->countdown,
+    const MeetsFw *f = c->fw; const uint32_t sites[] = {f->fill_g, f->fill_pal, f->fill_b, f->gate_main, f->gate_wait, f->gate_tick, f->flash_write, f->countdown,
                                                         f->lp_lcd, f->lp_fill, f->lp_wait, f->lp_delay ? f->lp_delay + 0x1Cu : 0, f->lp_delay ? f->lp_delay + 0x40u : 0,
                                                         f->lp_save_ff, f->lp_save_copy, f->lp_save_hw, f->lp_cmp[0], f->lp_cmp[1], f->lp_blank,
                                                         f->lp_settle[0], f->lp_settle[1], f->lp_settle[2], f->lp_settle[3]};
@@ -1506,6 +1506,14 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
                 uint64_t px0 = c->hle_px[0] + c->hle_px[1], it0 = c->hle_iter;
                 if (pc == c->fw->fill_g) meets_hle_fill_g(c, c->r[0] & 0xFF, c->r[1] & 0xFF, c->r[2] & 0xFF, c->r[3] & 0xFF); else meets_hle_fill_pal(c, c->r[0] & 0xFF, c->r[1] & 0xFF, c->r[2] & 0xFF, c->r[3] & 0xFF);
                 if (c->ipt) c->debt += 350u * (c->hle_px[0] + c->hle_px[1] - px0) + 18u * (c->hle_iter - it0);      /* the real chip needed time for this: paid at the next idle gate */
+                if (lr & 1) { c->cpsr |= F_T; c->r[15] = lr & ~1u; } else { c->cpsr &= ~F_T; c->r[15] = lr & ~3u; }
+                n++; continue;
+            }
+            if (c->hle && c->fw->fill_b && pc == c->fw->fill_b) {      /* the compositor's third caller: a rectangle captured as bytes; its fifth argument is on the stack */
+                const uint32_t lr = c->r[14], base = (uint32_t)meets_rd8(c, c->r[13]) | (uint32_t)meets_rd8(c, c->r[13] + 1) << 8;
+                const uint64_t px0 = c->hle_px[0], it0 = c->hle_iter;
+                meets_hle_fill_b(c, c->r[0] & 0xFF, c->r[1] & 0xFF, c->r[2] & 0xFF, c->r[3] & 0xFF, base);
+                if (c->ipt) c->debt += 350u * (c->hle_px[0] - px0) + 18u * (c->hle_iter - it0);
                 if (lr & 1) { c->cpsr |= F_T; c->r[15] = lr & ~1u; } else { c->cpsr &= ~F_T; c->r[15] = lr & ~3u; }
                 n++; continue;
             }

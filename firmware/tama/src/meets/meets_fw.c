@@ -313,6 +313,23 @@ void meets_fw_scan_sram(MeetsCore *c)
         return;                                                                     /* not the code the native renderer was written for: leave it off */
     f->fill_g = g; f->fill_pal = p; f->fbptr = fb; f->objt = objt;
     f->pal_r = pr; f->pal_g = pg; f->pal_b = pb; f->pal_lo = lo; f->layout = count == 4;
+    /* The third caller of the compositor (meets_hle_fill_b) stands 0x200 after fill_pal in all twelve builds, the same code but for the
+     * offset it adds to its buffer (0x4c, and 0x48 in the builds whose object records are 4 bytes shorter): 76 halfwords, checked by their
+     * hash; its call at +0x4c must go to the compositor fill_pal calls. */
+    f->fill_b = 0; f->fill_b_dst = 0;
+    if ((h1 >> 11) == 30 && (h2 >> 11) == 31) {
+        const uint32_t b = p + 0x200u; uint32_t h = 2166136261u;
+        for (uint32_t i = 0; i < 76; i++) { const uint32_t u = (uint32_t)meets_rd8(c, b + 2 * i) | (uint32_t)meets_rd8(c, b + 2 * i + 1) << 8; h = (h ^ (u & mask_t(u))) * 16777619u; }
+        const uint32_t add = meets_rd8(c, b + 0x36u), buf = literal(c, b + 0x32u);
+        const uint32_t c1 = (uint32_t)meets_rd8(c, b + 0x4Cu) | (uint32_t)meets_rd8(c, b + 0x4Du) << 8, c2 = (uint32_t)meets_rd8(c, b + 0x4Eu) | (uint32_t)meets_rd8(c, b + 0x4Fu) << 8;
+        int32_t boff = (int32_t)(((c1 & 0x7FFu) << 12) | ((c2 & 0x7FFu) << 1)), goff = (int32_t)(((h1 & 0x7FFu) << 12) | ((h2 & 0x7FFu) << 1));
+        if (boff & 0x400000) boff -= 0x800000;
+        if (goff & 0x400000) goff -= 0x800000;
+        const int known = (h == 0x844c1f2fu && add == 0x4Cu && !f->layout) || (h == 0xcd5c3133u && add == 0x48u && f->layout);
+        if (known && (c1 >> 11) == 30 && (c2 >> 11) == 31 && b + 0x4Cu + 4u + (uint32_t)boff == p + FP_G_CALL + 4u + (uint32_t)goff && in_sram(buf) && in_sram(buf + add + 0xFFFFu)) {
+            f->fill_b = b; f->fill_b_dst = buf + add;
+        }
+    }
 }
 
 /* The time-setting screen of a fresh save (see meets_time_prefill in meets_core.h). Its month, day, hour and minute are four words in the stack frame of the
