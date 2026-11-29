@@ -7,6 +7,7 @@ import { Partner, CHARACTERS, GAME_PLUS_COLOR, GAME_ID_L, GAME_PS } from "./part
 import { PS_ROM_NAMES } from "./ps-characters.js";
 import { IDL_BY_ID, IDL_GROUPS } from "./idl-characters.js";
 import { waitForWaitingScreen, enterBridgeMode, leaveBridgeMode, relay } from "./partner-link.js";
+import { characterSheet } from "./character-art.js";
 import { TamagoPartner, runTamagoLink, CHARACTERS as TAMAGO_CHARACTERS, CHARACTER_GROUPS as TAMAGO_GROUPS } from "./tamago-link.js";
 import { compareVersions } from "./board.js";
 import { disconnectBoard, setAfterConnect, setProgress, runJob } from "./files.js";
@@ -198,13 +199,15 @@ const gameCopy = {
 };
 
 // ---- choosing the character of the pretend Tamagotchi: one panel with the same look for every game -----------------------------------
-// The pictures are the games' own (img/*-characters.png, made by tools/make_art.mjs from the game files): cells of 48 x 56 pixels, 8 across, in the order of the names.
+// The pictures are the games' own, made in this browser from the game file the page copies from the board (character-art.js; 29 November:
+// they are Bandai's, so the page does not host them). Cells of 48 x 56 pixels, 8 across, in the order of the names. `url` stays null (names
+// only) until the copy is made.
 const SHEETS = {
-  [GAME_PLUS_COLOR]: { url: "img/pc-characters.png", names: CHARACTERS, devices: "plusDevices", note: "plusNote" },
-  [GAME_ID_L]: { url: "img/idl-characters.png", names: IDL_BY_ID, groups: IDL_GROUPS, devices: "idlDevices", note: "idlNote" },
-  [GAME_PS]: { url: "img/ps-characters.png", names: PS_ROM_NAMES, devices: "psDevices", note: "psNote" },
-  // img/tg-characters.png is cut out of the emulator's own screen (tools/make_tamago_art.py); cell 0 is "the same as the board's", then TAMAGO_CHARACTERS in order (1 Kinotchi ... 36 Otokitchi)
-  [GAME_TAMA_GO]: { url: "img/tg-characters.png", names: ["Same as my board's", ...TAMAGO_CHARACTERS.map((c) => c[1])], groups: TAMAGO_GROUPS, devices: "tamagoDevices", note: "tamagoNote" },
+  [GAME_PLUS_COLOR]: { url: null, names: CHARACTERS, devices: "plusDevices", note: "plusNote" },
+  [GAME_ID_L]: { url: null, names: IDL_BY_ID, groups: IDL_GROUPS, devices: "idlDevices", note: "idlNote" },
+  [GAME_PS]: { url: null, names: PS_ROM_NAMES, devices: "psDevices", note: "psNote" },
+  // drawn by the game itself (character-art.js); cell 0 is "the same as the board's", then TAMAGO_CHARACTERS in order (1 Kinotchi ... 36 Otokitchi)
+  [GAME_TAMA_GO]: { url: null, names: ["Same as my board's", ...TAMAGO_CHARACTERS.map((c) => c[1])], groups: TAMAGO_GROUPS, devices: "tamagoDevices", note: "tamagoNote" },
 };
 
 // Pixel art stays crisp only when each of its pixels covers a whole number of the screen's pixels: with the display scaled to 125 % a picture twice the size would
@@ -218,7 +221,7 @@ function charArt(game, index, large) {
   const sheet = SHEETS[game], scale = artScale(large), rows = Math.ceil(sheet.names.length / 8);
   const art = document.createElement("span");
   art.className = "charart";
-  art.style.cssText = `width:${48 * scale}px;height:${56 * scale}px;background:url(${sheet.url}) ${-(index % 8) * 48 * scale}px ${-Math.floor(index / 8) * 56 * scale}px / ${8 * 48 * scale}px ${rows * 56 * scale}px no-repeat`;
+  art.style.cssText = !sheet.url ? `width:${48 * scale}px;height:${56 * scale}px` : `width:${48 * scale}px;height:${56 * scale}px;background:url(${sheet.url}) ${-(index % 8) * 48 * scale}px ${-Math.floor(index / 8) * 56 * scale}px / ${8 * 48 * scale}px ${rows * 56 * scale}px no-repeat`;
   art.setAttribute("role", "img");
   art.setAttribute("aria-label", sheet.names[index]);
   return art;
@@ -631,12 +634,13 @@ async function copyGame(listing, board, from) {
   state.listing = listing;   // (isPlaying reads it)
   const romFile = listing.files.find((f) => isPlaying(f));
   if (!romFile || !(partnerGameOf(romFile) !== undefined || isTamagoKind(romFile))) return;   // not a game to link: refused once the list is told
-  if (gameReady(romFile)) return;
+  if (gameReady(romFile)) return makeCharacterArt(romFile, isTamagoKind(romFile) ? state.tamagoRom : state.partnerRom);
   let rom = await gameCopy.get(romFile);
   if (!rom) {
     rom = await board.download(romFile.path, (done, total) => setProgress("", from + (0.98 - from) * done / total, 0.98));
     await gameCopy.put(romFile, rom);
   }
+  await makeCharacterArt(romFile, rom);
   if (isTamagoKind(romFile)) {
     state.tamagoRom = rom;
     state.tamagoRomPath = romFile.path;
@@ -645,6 +649,25 @@ async function copyGame(listing, board, from) {
     state.partnerRomPath = romFile.path;
   }
 }
+// The pickers' pictures, from the copy just made (or kept): once per game file in this browser, later connections take them from there.
+const GAME_OF_KIND = { "plus-color": GAME_PLUS_COLOR, "idl": GAME_ID_L, "ps": GAME_PS, "tamago": GAME_TAMA_GO };
+async function makeCharacterArt(romFile, rom) {
+  const kind = gameKind(romFile), game = GAME_OF_KIND[kind];
+  if (game === undefined || !rom) return;
+  const key = gameCopy.key(romFile);
+  if (SHEETS[game].url && SHEETS[game].made === key) return;
+  try {
+    if (kind === "tamago") setProgress("Drawing the characters from your game", 0.98, 0.98);
+    const url = await characterSheet(kind, key, rom, SHEETS[game].names.length, (done) => kind === "tamago" && setProgress(`Drawing the characters from your game (${Math.round(done * 100)} %)`, 0.98, 0.98));
+    if (SHEETS[game].url) URL.revokeObjectURL(SHEETS[game].url);
+    SHEETS[game].url = url;
+    SHEETS[game].made = key;
+    renderPanel(game);
+  } catch (error) {
+    log(`The character pictures could not be made from this game file (${error.message}): the names are shown without them.`, "dev");
+  }
+}
+
 // Is the copy of this game in the page? Start link only runs on it then.
 function gameReady(romFile) {
   return isTamagoKind(romFile) ? !!state.tamagoRom && state.tamagoRomPath === romFile.path : !!state.partnerRom && state.partnerRomPath === romFile.path;

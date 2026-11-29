@@ -33,7 +33,8 @@ __pycache__/
 /tools/.dlc_card*_done.json
 *.npz
 
-# The web app's character pictures are cut out of the game files (tools/make_art.mjs, tools/make_tamago_art.py): Bandai's art, made from your own dumps.
+# The web app's character pictures are Bandai's art: the page makes them in the browser from the game file it copies from your board
+# (webapp/js/character-art.js), so they are not hosted here. Older copies made on the PC (tools/make_art.mjs) stay out too.
 /webapp/img/
 # ... and so is the web app's copy of it (tools/webapp_release.py puts it there for your own copy of the page only).
 /webapp/firmware/smart.bin
