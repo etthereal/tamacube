@@ -154,7 +154,7 @@ static void onTone(MeetsCore *c, void *, int on, double hz, uint32_t ticks) {
 
 // ---- the clock chip, kept while this app is not running (meets/meets_clockkeep.h has the why and the rules) ----------------------------
 // One record per game in NVS ("meetsclk", key c<hash of the game's path>): the chip's registers, its count and the board time it was read
-// at. Stored when it changes (not more often than CHIP_STORE_GAP_MS), with the chip's registers as they are every CHIP_REGS_MS and
+// at. Stored when it changes (not more often than CHIP_STORE_GAP_MS), with the chip as it is (count and registers) every CHIP_REGS_MS and
 // when the game is left (meetsSaveClock): whether the toy was asleep or awake then decides how its firmware starts next time.
 constexpr uint32_t CHIP_STORE_GAP_MS = 5000, CHIP_REGS_MS = 5 * 60 * 1000;
 static MeetsChipKeep chipKeep;
@@ -189,7 +189,7 @@ static void chipGiveBack() {
     epochAtStart = rec.epoch - (uint32_t)(esp_timer_get_time() / 1000000);
   const uint32_t epoch = got && rec.magic == MEETS_CHIP_MAGIC ? rec.epoch : realEpoch(true);
   if (meets_chip_restore(&chipKeep, core, got ? &rec : nullptr, epoch, (uint32_t)core->tick_n))
-    Serial.println("[meets] clock chip kept: given back as it was left (the time away is not counted)");
+    Serial.printf("[meets] clock chip kept: given back as it was left (the time away is not counted), chip count %lu\n", (unsigned long)core->ext_time);
   else
     Serial.printf("[meets] clock chip: nothing kept (%s)\n", got ? "its record could not be used" : "first start of this game");
 }
@@ -216,20 +216,26 @@ static void chipKeepStep(uint32_t ms) {
     Serial.printf("[meets] clock: the game set its time (%02u:%02u:%02u): kept from now on\n", h, m, s);
   else if (chipKeep.cold && !coldBefore)
     Serial.println("[meets] clock: the game started from cold: its own default until CONTINUE");
-  if (ms - regsMs > CHIP_REGS_MS) {
+  if (ms - regsMs > CHIP_REGS_MS) {  // the record moves up to the chip as it is now: a restart without meetsSaveClock (power cut, crash) loses no more
     regsMs = ms;
-    meets_chip_note_regs(&chipKeep, core);
+    meets_chip_rebase(&chipKeep, core, realEpoch());
   }
   if (chipKeep.dirty && ms - storedMs > CHIP_STORE_GAP_MS) {
     storedMs = ms;
     chipStoreRecord();
   }
 }
+// The game is left (another game, a flash, power off): the record takes the chip as it is now, its count included. It took only the
+// registers (29 November: the count and the time it was read at stayed those of the last time the clock was set, so each restart put the
+// game's clock back there: a board flashed on the 29th started at 3 pm on the 28th). Time the core did not count is made up first.
 void meetsSaveClock() {
   if (!core)
     return;
-  meets_chip_note_regs(&chipKeep, core);
+  meets_chip_keep(&chipKeep, core, realEpoch(), meets_time_screen_open(core), (uint32_t)core->tick_n);
+  meets_chip_rebase(&chipKeep, core, realEpoch());
   chipStoreRecord();
+  Serial.printf("[meets] clock saved: chip count %lu, game time %02u:%02u:%02u\n", (unsigned long)core->ext_time, (unsigned)(core->rtc_sec / 3600),
+                (unsigned)(core->rtc_sec / 60 % 60), (unsigned)(core->rtc_sec % 60));
 }
 
 // Sets the SoC's clock to `secs` (time of day) and moves the clock chip's count by as much: about every 33 s the game copies the chip's
