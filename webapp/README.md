@@ -1,6 +1,6 @@
 # Tamacube web app
 
-A plain web page for the board, from Chrome or Edge on a computer (Web Serial). Two tabs: **Home** and **Simulate multiplayer**.
+A plain web page for the board, from Chrome or Edge on a computer (Web Serial). Two tabs: **Home** and **Simulate multiplayer** (beta).
 
 ## Running it
 
@@ -32,7 +32,9 @@ To try the page without a board: http://127.0.0.1:8210/?fake (a pretend board in
    panel's corners drawn over it) and puts it on the card as `/borders/<name>.bdr`; **Manage borders** lists the borders on the card with Rename
    and Delete.
 
-## Simulate multiplayer
+## Simulate multiplayer (beta)
+
+In beta: not finished.
 
 Links the board with a Tamagotchi emulated in the browser (`js/multiplayer.js`, taken from `web/js/app.js`): Plus Color, iD L, iD L E, P's,
 Tama-Go and Friends. Connect from this tab: if the board plays another game the page says so and lets go; if it plays one of these, the game file
