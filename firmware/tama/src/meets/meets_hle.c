@@ -102,4 +102,30 @@ void meets_hle_fill_pal(MeetsCore *c, uint32_t y0, uint32_t y1, uint32_t x0, uin
         y = (y + 1) & 0xFF; if (y1 < y) break;
     }
 }
+/* The compositor's third caller: a rectangle of the composed picture captured as bytes. A pixel below `base` is passed over (and takes no
+ * place); any other goes, less `base`, to the next byte of the buffer, which is laid out like the frame buffer (128 to a row). The game
+ * uses it with its interrupts off while it saves (a marriage on the board, 27 November 2026: the firmware's own loop took about five
+ * seconds interpreted, about half a second on the toy). The same walk as meets_hle_fill_g. */
+void meets_hle_fill_b(MeetsCore *c, uint32_t y0, uint32_t y1, uint32_t x0, uint32_t x1, uint32_t base)
+{
+    if (y0 > y1) return;
+    Scene s; scene_load(c, &s, x0, x1, y0, y1);
+    uint16_t idx = (uint16_t)((y0 << 7) + x0), stride = (uint16_t)(x0 - x1 + 0x7f);
+    if (x0 <= x1) c->hle_px[0] += (uint64_t)(y1 - y0 + 1) * (x1 - x0 + 1);
+    for (uint32_t y = y0;;) {
+        if (x0 <= x1) {
+            for (uint32_t x = x0;;) {
+                const uint32_t p = G(c, &s, (int16_t)x, (int16_t)y);
+                if (p >= base) {
+                    const uint32_t o = c->fw->fill_b_dst + idx - MEETS_SRAM_BASE;
+                    if (o < MEETS_SRAM_SIZE) c->sram[o] = (uint8_t)(p - base);
+                    idx++;
+                }
+                x = (x + 1) & 0xFF; if (x1 < x) break;
+            }
+        }
+        idx = (uint16_t)(idx + stride);
+        y = (y + 1) & 0xFF; if (y1 < y) break;
+    }
+}
 #endif  /* TAMA_HAS_MEETS */

@@ -150,6 +150,7 @@ void gameApplyConfig() {
   gameSettings.brightness = prefs.getUChar(settingKey("brt"), 3);
   if (gameSettings.brightness < BRIGHTNESS_MIN || gameSettings.brightness > BRIGHTNESS_MAX)
     gameSettings.brightness = 3;
+  gameSettings.touchOff = prefs.getUChar(settingKey("tch"), 0);  // the 4U and 4U+: "Disable touch screen"
   displaySetGameBacklight(255);  // a game with a backlight of its own says so once it runs (meets.cpp)
   boardLoadingPanelTake();  // at the start the loading screen's task is still drawing its bar: one at a time on the panel
   gfx->setBrightness(displayBrightnessFull());

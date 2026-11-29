@@ -38,6 +38,7 @@
 #include <sys/time.h>
 
 #include <esp_rom_crc.h>
+#include "hal/usb_serial_jtag_ll.h"
 #include "src/app/batlog.h"
 #include "src/app/survey.h"
 #include "src/app/camera.h"
@@ -282,6 +283,10 @@ static const char *startCore() {
 }
 
 void setup() {
+  // The chip's one USB PHY belongs to the serial / JTAG port: "Load files via USB" lends it to the Tamagotchi app's USB drive, and whose
+  // it is survives a restart of the program. That app gives it back before it restarts into this one; this is for a restart that did
+  // not come that way (a crash while the drive ran). Harmless when it is already there.
+  usb_serial_jtag_ll_phy_enable_external(false);
   Serial.setRxBufferSize(4096);  // the F command takes a file in 4 KB pieces (the default, 256 bytes, loses most of a piece)
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);  // never block the emulation when no serial monitor is attached

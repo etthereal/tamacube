@@ -687,13 +687,16 @@ static bool runFigureList() {
   return changed;
 }
 
-#ifndef TAMA_APP_MEETS
 // ---- Load files via USB: the card as a USB drive ---------------------------------------------------------------------------------
 // The owner, 23 and 27 November: a row above Settings that opens the card on a PC as a folder, to copy games and downloads onto it.
 // B saves the game and starts the drive (usbdrive.cpp); the screen follows what the cable and the PC do. It ends with C (or hold C), or
 // 3 s after the PC ejects the drive: the USB port goes back to serial and the board restarts into the same game. The game is paused the
 // whole time.
-enum UsbScreen { USB_INTRO, USB_STARTING, USB_NO_CARD, USB_CABLE, USB_WAITING, USB_CONNECTED, USB_EJECTED };
+// The owner, 28 November: the same row in the Meets / On, Smart and Pix apps. Only this app has the drive, so those save their game and
+// restart into this one (board_games.h): menuRunUsbFor shows these screens before any game is loaded, the drive already starting, and
+// every way out restarts into the app that asked. In the Meets / On build of this file B on the first screen is that hand-over.
+enum UsbScreen { USB_INTRO, USB_STARTING, USB_NO_CARD, USB_NO_APP, USB_CABLE, USB_WAITING, USB_CONNECTED, USB_EJECTED };
+static bool usbForOtherApp = false;  // run for another app: its game is saved already
 
 static void drawUsbScreen(uint16_t *canvas, UsbScreen screen) {
   UiDrawScope again([=](uint16_t *c) { drawUsbScreen(c, screen); });
@@ -707,11 +710,14 @@ static void drawUsbScreen(uint16_t *canvas, UsbScreen screen) {
       menuLookHints("start", false);
       break;
     case USB_STARTING:
-      menuLookEmpty("Saving your game...", "");
+      menuLookEmpty(usbForOtherApp ? "Starting..." : "Saving your game...", "");
       break;
     case USB_NO_CARD:
       menuLookEmpty("No card found", "Put the microSD card in the board.");
       menuLookHints("try again", false);
+      break;
+    case USB_NO_APP:
+      menuLookEmpty("Not available", "The Tamagotchi app is not on this board.");
       break;
     case USB_CABLE:
       menuLookEmpty("Plug in the USB cable", "Connect the board to your computer.");
@@ -732,8 +738,8 @@ static void drawUsbScreen(uint16_t *canvas, UsbScreen screen) {
 }
 
 static void runUsbDrive(uint16_t *canvas) {
-  UsbScreen screen = USB_INTRO, shown = USB_INTRO;
-  bool driving = false;
+  UsbScreen screen = usbForOtherApp ? USB_STARTING : USB_INTRO, shown = screen;
+  bool driving = false, startNow = usbForOtherApp;  // for another app: no first screen, it was chosen in that app's menu
   uint32_t checkedAt = 0, ejectedAt = 0;
   MenuKeys keys;
   menuKeysBegin(&keys);
@@ -747,19 +753,31 @@ static void runUsbDrive(uint16_t *canvas) {
     const bool tapped = pollTap(&tx, &ty);
     const bool quit = (events & (MENU_UP | MENU_BACK)) || (tapped && tapOutsidePanel(ty));
     if (!driving) {
-      if (quit)
+      if (quit) {
+#ifndef TAMA_APP_MEETS
+        if (usbForOtherApp)
+          lifecycleDriveEnd("C before the drive started");  // back into the app that asked; does not return
+#endif
         return;
-      if (events & MENU_CHOOSE) {
+      }
+      if (startNow || (events & MENU_CHOOSE)) {
+        startNow = false;
         screen = USB_STARTING;
         drawUsbScreen(canvas, screen);
         pushPanel(canvas, true);
         shown = screen;
+#ifdef TAMA_APP_MEETS
+        lifecycleDriveHandOver();  // saves and restarts into the Tamagotchi app; back here only when that app is missing
+        screen = USB_NO_APP;
+#else
         if (lifecycleDriveBegin())
           driving = true;
         else
           screen = USB_NO_CARD;
+#endif
       }
     } else {
+#ifndef TAMA_APP_MEETS
       if (quit)
         lifecycleDriveEnd("C");  // does not return
       if (millis() - checkedAt > 300) {  // the power chip is asked a few times a second, not on every pass
@@ -773,6 +791,7 @@ static void runUsbDrive(uint16_t *canvas) {
         if (ejectedAt && millis() - ejectedAt > 3000)
           lifecycleDriveEnd("ejected");  // does not return
       }
+#endif
     }
     if (screen != shown) {
       shown = screen;
@@ -783,7 +802,22 @@ static void runUsbDrive(uint16_t *canvas) {
   }
 }
 
-#endif  // TAMA_APP_MEETS
+#ifndef TAMA_APP_MEETS
+void menuRunUsbFor(uint8_t from) {
+  if (!lifecycleDriveFor(from)) {  // the app that asked is gone from the chip: this app starts as usual
+    Serial.printf("[usb] the drive was asked for by app %u, which is not on the chip\n", (unsigned)from);
+    return;
+  }
+  uint16_t *canvas = uiCanvasAlloc();
+  if (!canvas)
+    lifecycleDriveEnd("no memory for the screen");  // back into the app that asked
+  Serial.printf("[usb] Load files via USB for the %s app\n",
+                from == BOARD_USB_FROM_MEETS ? "Meets / On" : from == BOARD_USB_FROM_SMART ? "Smart" : "Pix");
+  usbForOtherApp = true;
+  runUsbDrive(canvas);  // every way out restarts the board
+  lifecycleDriveEnd("left");
+}
+#endif
 
 // The menu is short (the owner's layout, 19 November): Game selection, then the running game's own things (its pierces and
 // downloads, figures, test mode: none for a game without any), then Settings, Power off and Back. Settings is a page of its own
@@ -801,6 +835,7 @@ enum SettingsRow {
   ROW_SCREEN,  // the toy's own screen sleep; the Tama-Go and first-generation games get the board's one-minute timer
   ROW_BRIGHTNESS,
   ROW_VOLUME,  // for every game (one setting for the board, as in the Smart and Pix apps)
+  ROW_TOUCH_OFF,  // the 4U and 4U+ only: "Disable touch screen", no store point from a finger on the screen (the owner, 28 November)
   ROW_BEZEL,
   ROW_BEZEL_LEVEL,
   ROW_BEZEL_SHARED,  // the border and its brightness for this game only, or one for every game
@@ -825,10 +860,8 @@ static void buildVisibleRows() {
       continue;
     if (r == ROW_DOWNLOADS && !downloadsAvailable)
       continue;
-#ifdef TAMA_APP_MEETS
-    if (r == ROW_USB)  // not in the Meets / On app: the USB library takes about 30 KB of internal RAM, which that app needs
+    if (r == ROW_TOUCH_OFF && !gameIs4U())
       continue;
-#endif
     visibleRows[visibleCount++] = r;
   }
 }
@@ -911,7 +944,7 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
 
   static const char *const LABELS[ROW_COUNT] = {
       "Game selection", "Downloads", "Load figure", "Load files via USB", "Settings", "Power off", "Back",
-      "Screen", "Brightness", "Volume", "Border", "Border brightness", "Border for",
+      "Screen", "Brightness", "Volume", "Disable touch screen", "Border", "Border brightness", "Border for",
       TOUCH_FEATURE ? "Screen & touch setup" : "Screen direction", "Back"};
   keepSelectionShown(selected);
   const int rowH = settingsRowH();
@@ -940,6 +973,9 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
         break;
       case ROW_VOLUME:
         snprintf(value, sizeof value, "%s", audioVolumeName());
+        break;
+      case ROW_TOUCH_OFF:
+        snprintf(value, sizeof value, "%s", gameSettings.touchOff ? "Yes" : "No");
         break;
       case ROW_BEZEL:
         snprintf(value, sizeof value, "%s", bezelName());
@@ -1101,6 +1137,11 @@ static bool changeSetting(int row) {
     case ROW_VOLUME:
       audioNextVolume();
       return false;
+    case ROW_TOUCH_OFF:
+      gameSettings.touchOff = gameSettings.touchOff ? 0 : 1;
+      gameSaveSetting("tch", gameSettings.touchOff);
+      Serial.printf("[settings] touch screen: %s\n", gameSettings.touchOff ? "disabled" : "on (default)");
+      return false;
     case ROW_BEZEL_LEVEL:
       bezelLevel = (uint8_t)((bezelLevel + 1) % BEZEL_LEVEL_COUNT);
       bezelDirty = true;
@@ -1201,12 +1242,10 @@ bool menuRun(SwitchRequest *request) {
           done = true;  // the game goes on with the figure on the stage
         menuKeysBegin(&keys);
         redrawAll = true;
-#ifndef TAMA_APP_MEETS
       } else if (row == ROW_USB) {
         runUsbDrive(canvas);  // backing out returns here (finishing restarts the board)
         menuKeysBegin(&keys);
         redrawAll = true;
-#endif
       } else if (row == ROW_CLOSE) {
         back = true;  // the menu's own Back: closes it
       } else if (row == ROW_SETTINGS || row == ROW_BACK) {

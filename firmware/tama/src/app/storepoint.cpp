@@ -20,6 +20,8 @@
 //
 // The touch chip is otherwise asleep in this app (app.h TOUCH_FEATURE, petting.cpp): for the 4U games it is awake while the game's
 // screen is lit and asleep with it, so a dark toy in a pocket is not touched and the chip does not scan all night.
+// Settings > "Disable touch screen" (the owner, 28 November; the game's own setting, gameSettings.touchOff): the chip stays asleep and a
+// finger does nothing, so no store point can be touched until it is switched back.
 constexpr uint32_t POLL_MS = 30, FINGER_DOWN_MS = 300, CHIP_WAKE_MS = 150;
 constexpr double VISIT_SECONDS = 14.0;
 
@@ -29,7 +31,7 @@ void storePointPoll() {
   static bool chipAwake = false, fingerDown = false, visited = false;
   static uint32_t chipReadyAt = 0, lastPoll = 0, downSince = 0;
   const uint32_t ms = millis();
-  if (!panelOn()) {
+  if (!panelOn() || gameSettings.touchOff) {
     if (chipAwake) {
       touchSleep();
       chipAwake = false;

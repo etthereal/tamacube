@@ -20,7 +20,10 @@ constexpr const char *ON_CARD_KEY = "smoncard";  // the game has run from the ca
 constexpr int PAGE_BYTES = 4096;
 constexpr int PAGE_COUNT = 4096;      // 16 MB
 constexpr int POOL_MAX_PAGES = 1700;  // cached pages: about 6.6 MB of PSRAM
-constexpr size_t PSRAM_KEPT_FREE = 900000;
+// What the cache leaves free, however long the game has run: the menu's canvas and kept panel (829 KB), the game list with its picture
+// (38 KB) and, when another game is picked there, the state for coming back (92 KB): about 960 KB, held all at once. It was 900,000
+// until 28 November: enough for the menu, not for the state, so after a long session the Smart would not have come back where it was.
+constexpr size_t PSRAM_KEPT_FREE = 1200000;
 constexpr uint32_t CARD_CLOCK_HZ = 20000000;
 constexpr int SAVE_BATCH = 40;
 

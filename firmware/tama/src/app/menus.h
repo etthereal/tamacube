@@ -16,6 +16,10 @@ bool menuRunGameList(SwitchRequest *request, bool openedFromSmart = false, bool 
 // opens the menu. Returns after a few seconds so that the card is looked at again; true when another app's game was picked in the menu.
 bool menuRunNoGame(SwitchRequest *request, bool cardReadable);
 
+// "Load files via USB" chosen in the Meets / On, Smart or Pix app's menu (BOARD_USB_FROM_*, TamaBoard's board_games.h): this app runs
+// the drive for it, before any game is loaded, and restarts into that app when it ends. Returns only when that app is not on the chip.
+void menuRunUsbFor(uint8_t from);
+
 // The dimmed game and the sheet over it, for other menus (the download menu). `full` draws it anew, else the part below the title is restored
 // from a copy kept in PSRAM. menuCacheAcquire makes that copy if there is none: true if it did, which then goes to menuCacheRelease.
 bool menuCacheAcquire();

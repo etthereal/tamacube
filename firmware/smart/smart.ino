@@ -12,6 +12,8 @@
 #include <soc/assist_debug_reg.h>
 #include <soc/system_reg.h>
 
+#include "hal/usb_serial_jtag_ll.h"
+
 #include "src/app/console.h"
 #include "src/app/input.h"
 #include "src/app/menu.h"
@@ -206,6 +208,10 @@ static void stoppedCheckLeave() {
 
 void setup() {
   const uint32_t memAtStart = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  // The chip's one USB PHY belongs to the serial / JTAG port: "Load files via USB" lends it to the Tamagotchi app's USB drive, and whose
+  // it is survives a restart of the program. That app gives it back before it restarts into this one; this is for a restart that did
+  // not come that way (a crash while the drive ran). Harmless when it is already there.
+  usb_serial_jtag_ll_phy_enable_external(false);
   Serial.setRxBufferSize(4096);
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);
