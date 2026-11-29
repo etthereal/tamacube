@@ -53,8 +53,29 @@ export function blankOtadata() {
   return { name: "boot selector", address: OTADATA.address, data: new Uint8Array(OTADATA.size).fill(0xff) };
 }
 
+// The ESP32-S3's restart from its loader, as Python esptool does it (esp32s3.py hard_reset / watchdog_reset): esptool-js's "hard_reset" only
+// lowers RTS, which is low already on the board's own USB port, so the chip stayed in its loader with the screen black (found on the real
+// board 29 November: after a check that stopped, or "Nothing was written", the Tama did not come back until it was reset from a PC).
+const S3 = {
+  OPTION1: 0x6000812c, FORCE_DOWNLOAD_BOOT: 0x1,   // download mode forced over USB: cleared, or the restart lands in the loader again
+  WDT_CONFIG0: 0x60008098, WDT_CONFIG1: 0x6000809c, WDT_PROTECT: 0x600080b0, WDT_KEY: 0x50d83aa1,
+};
+async function restartS3(loader) {
+  try { await loader.writeReg(S3.OPTION1, 0, S3.FORCE_DOWNLOAD_BOOT); } catch (e) { /* carried on: the watchdog still restarts it */ }
+  await loader.writeReg(S3.WDT_PROTECT, S3.WDT_KEY);   // unlock
+  await loader.writeReg(S3.WDT_CONFIG1, 2000);         // a short timeout
+  try {
+    await loader.writeReg(S3.WDT_CONFIG0, ((1 << 31) | (5 << 28) | (1 << 8) | 2) >>> 0);   // on: a whole-system reset when it runs out
+    await loader.writeReg(S3.WDT_PROTECT, 0);          // lock (the chip may already be restarting: no answer then)
+  } catch (e) { /* restarting */ }
+  await new Promise((resolve) => setTimeout(resolve, 500));
+}
+
 // Restarts the chip into the firmware and lets go of the port.
 export async function finish(loader, transport) {
-  try { await loader.after("hard_reset"); } catch (e) { /* the port may vanish as the chip restarts */ }
+  try {
+    if (/ESP32-S3/.test(String(loader.chip && loader.chip.CHIP_NAME))) await restartS3(loader);
+    else await loader.after("hard_reset");
+  } catch (e) { /* the port may vanish as the chip restarts */ }
   try { await transport.disconnect(); } catch (e) { /* ditto */ }
 }
