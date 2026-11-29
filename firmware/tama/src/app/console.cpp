@@ -514,7 +514,13 @@ static const struct Command {
     {'U', EPSON, cmdBatteryPretend, "U<n>: pretend battery for 10 min (0-100 discharging, 101-201 charging)"},
     {'u', EPSON, [](int) { powerPrintLog(); }, "totals kept while on battery"},
     {'j', EPSON, [](int) { powerAllowSleepOnUsb(); }, "allow light sleep for 40 s even on USB"},
-    {'=', ANY, [](int) { powerTestArm(Serial.readStringUntil('\n').startsWith("1")); }, "=1 / =0: arm / cancel the automatic power test (unplug to start)"},
+    {'=', ANY, [](int) {
+       const String arg = Serial.readStringUntil('\n');
+       if (arg.startsWith("L"))
+         powerTestLogSet(arg.startsWith("L1"));
+       else
+         powerTestArm(arg.startsWith("1"));
+     }, "=1 / =0: arm / cancel the automatic power test (unplug to start); =L1 / =L0: the /power.csv log on battery on / off"},
     {'t', ANY, cmdBoardTime, "t: the board clock (RTC); t<Y> <M> <D> <h> <m> <s> sets it"},
     {'S', MONO, [](int) { game.isTamago ? tamagoSave() : e0c6Save(); }, "Tama-Go / classic: save the game to its .sav now"},
     {'q', MONO, [](int) {

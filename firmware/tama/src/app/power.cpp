@@ -29,7 +29,7 @@ constexpr uint32_t LIGHT_SLEEP_US = 50000;
 constexpr uint32_t FORCED_SLEEP_MS = 40000;
 constexpr uint64_t WINDOW_US = 1000000;
 constexpr uint64_t REPORT_US = 5000000;
-constexpr uint32_t LOG_SAVE_INTERVAL_MS = 55000;
+constexpr uint32_t LOG_SAVE_INTERVAL_MS = 600000;  // the on-battery totals (serial u) to NVS: every 10 minutes (was 55 s: a flash write a minute for a report)
 constexpr uint32_t DIM_AFTER_MS = 60000;  // on battery, a lit screen nobody has pressed a key for goes dim
 constexpr int DIM_PERCENT = 35, DIM_FLOOR = 20;  // of the chosen brightness (never below this panel level, 0-255)
 constexpr uint32_t BATTERY_LOG_MS = 600000;      // one battery reading every 10 minutes while on battery
@@ -353,7 +353,23 @@ void powerSaveTick() {
 // was doing (game, CPU clock, share of the time the screen was lit, keys pressed, share of the time in light sleep). A heavier load pulls
 // the voltage down at once (the cell's internal resistance) and makes it fall faster. Lines are kept in RAM and written once a minute,
 // and straight away when USB power comes back.
+// Off unless asked for (28 November: it had been left running since the battery tests, reading the cell every second and writing the card
+// every minute on battery): on while the automatic test is armed (serial =1), or always with serial =L1 (=L0 off again; kept in NVS).
 static String powerTestPending;
+static int csvLog = -1;  // -1 = not looked up yet
+static bool powerTestLogWanted() {
+  if (csvLog < 0) {
+    uint8_t t[3] = {0, 0, 0};
+    prefs.getBytes("ptest", t, sizeof t);
+    csvLog = (t[0] || prefs.getBool("pwrcsv", false)) ? 1 : 0;
+  }
+  return csvLog == 1;
+}
+void powerTestLogSet(bool on) {
+  prefs.putBool("pwrcsv", on);
+  csvLog = -1;
+  Serial.printf("[ptest] power log to /power.csv: %s\n", on ? "on (every 15 s on battery)" : "off (unless the automatic test is armed)");
+}
 static const char *powerTestPhase = "-";  // what the automatic test is doing (serial =1)
 static bool logOnBattery = false;
 
@@ -375,6 +391,8 @@ void powerTestLogTick() {
   static uint16_t lo = 0xFFFF, hi = 0;
   static uint64_t sleepAtLineStart = 0;
   static bool wasOnBattery = false, booted = false;
+  if (!powerTestLogWanted())
+    return;
   const uint32_t ms = millis();
   if (!booted) {  // a crash or watchdog restart on battery shows up as this line with its reason (esp_reset_reason_t)
     booted = true;
@@ -612,6 +630,7 @@ void powerTestArm(bool on) {
   if (on)
     SD.remove("/power.csv");  // the file holds this test only
   prefs.putBytes("ptest", &t, sizeof t);
+  csvLog = -1;  // the log goes with it
   Serial.println(on ? "[ptest] armed: unplug the board; it runs P's, iD L and Meets idle + play (about 45 min), logging to /power.csv"
                     : "[ptest] off");
 }

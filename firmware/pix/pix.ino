@@ -1309,7 +1309,12 @@ static void console() {
     } else if (c == 'F' && running) {
       receivePicture(Serial.readStringUntil('\n'));
     } else if (c == 'L' && running) {
-      batlogPrint();
+      delay(20);  // L1 / L0 switch the battery log; L alone prints it
+      const int next = Serial.peek();
+      if (next == '1' || next == '0')
+        batlogSet(Serial.read() == '1');
+      else
+        batlogPrint();
     } else if (c == 'G' && running) {
       menuPrintGames();
     } else if (c == 'i' && running) {

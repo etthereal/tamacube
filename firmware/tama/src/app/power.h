@@ -41,4 +41,6 @@ void powerTestNote(const char *note);
 
 // Serial =1 / =0: arm or cancel the automatic power test (runs once unplugged; see power.cpp). Call powerTestAutoTick every loop pass.
 void powerTestArm(bool on);
+// Serial =L1 / =L0: the power log to /power.csv on battery, always / only while the automatic test is armed (off by default).
+void powerTestLogSet(bool on);
 void powerTestAutoTick();

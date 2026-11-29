@@ -1,5 +1,6 @@
 #include "batlog.h"
 
+#include <Preferences.h>
 #include <SD.h>
 #include <TamaBoard.h>
 #include <sys/time.h>
@@ -30,6 +31,8 @@ static int waitingCount = 0;
 static int64_t lastSampleUs = 0, lastPollUs = 0, onUs = 0;
 static uint64_t lastAsleepUs = 0, lastSlowUs = 0;
 static bool started = false;
+extern Preferences prefs;  // pix.ino
+constexpr const char *LOG_KEY = "pxbatlog";
 
 static Line lineNow(int64_t now, uint64_t asleepUs, uint64_t slowUs) {
   const BatteryStatus b = screenBattery();
@@ -90,8 +93,18 @@ static void writeOut() {
   pixFlashUnlock();
 }
 
+// Off unless asked for (28 November: it had been running since the battery tests, a card write every few minutes): serial L1 turns it
+// on and L0 off again (kept in NVS); L alone prints the file.
 void batlogBegin() {
-  started = true;
+  started = prefs.getBool(LOG_KEY, false);
+}
+
+void batlogSet(bool on) {
+  prefs.putBool(LOG_KEY, on);
+  started = on;
+  if (on)
+    lastSampleUs = 0;  // a start line first
+  Serial.printf("[batlog] %s\n", on ? "on: a line every 5 minutes to /pix_battery.csv" : "off");
 }
 
 void batlogPoll(bool toyOn, uint64_t asleepUs, uint64_t slowUs) {
