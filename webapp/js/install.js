@@ -42,23 +42,25 @@ async function saveGame() {
   return saved ? null : "The board did not confirm that the game was saved.";
 }
 
-// The board this firmware is for: an ESP32-S3 with 16 MB of flash (the partition table reaches the end of it) and 8 MB of PSRAM (the games'
-// files and the emulators' state live there). Checked in the chip's loader, before the firmware is downloaded (29 November: it was downloaded
-// first and only the chip's name was checked). Returns what it found, as text; throws when the board cannot take it.
+// The board this firmware is for: the Waveshare ESP32-S3-Touch-AMOLED-2.16, an ESP32-S3R8 (8 MB of PSRAM in the chip: the games' files and the
+// emulators' state live there) with 16 MB of flash (the partition table reaches the end of it). Checked in the chip's loader, before the firmware
+// is downloaded (29 November: it was downloaded first and only the chip's name was checked). The loader cannot see the screen, so this is the
+// board's chip, PSRAM and flash: anything else stops here. Returns what it found, as text; throws when it is not that board.
+const SUPPORTED_BOARD = "Tamacube runs on the Waveshare ESP32-S3-Touch-AMOLED-2.16.";
 async function checkDevice(session) {
+  const stop = (found) => new Error(`${SUPPORTED_BOARD} This board ${found}. Nothing was downloaded or written.`);
   const chip = String(session.chip || "unknown");
-  if (!/ESP32-S3/.test(chip)) throw new Error(`This board is not an ESP32-S3 (it is ${chip}). Tamacube needs an ESP32-S3. Nothing was downloaded or written.`);
-  let flash = "";
-  try { flash = (await session.loader.detectFlashSize()) || ""; } catch (error) { /* not read: checked no further */ }
-  const flashMb = parseInt(flash, 10) * (/KB/.test(flash) ? 1 / 1024 : 1);
-  if (flash && flashMb < 16) throw new Error(`This ESP32-S3 has ${flash} of flash; Tamacube needs 16MB. Nothing was downloaded or written.`);
+  if (!/ESP32-S3/.test(chip)) throw stop(`is an ${chip}, not an ESP32-S3`);
   let features = [];
-  try { features = (await session.loader.chip.getChipFeatures(session.loader)) || []; } catch (error) { /* not read */ }
+  try { features = (await session.loader.chip.getChipFeatures(session.loader)) || []; } catch (error) { /* not read: taken as none */ }
   const psram = features.find((f) => /PSRAM/.test(f)) || "";
-  if (!/8MB/.test(psram) && !confirm(`This ESP32-S3 does not report 8MB of PSRAM in the chip${psram ? ` (it reports ${psram})` : ""}. Tamacube needs 8MB of PSRAM.\n\nInstall anyway? (A board with PSRAM outside the chip can still work.)`)) {
-    throw new Error("Nothing was downloaded or written.");
-  }
-  return `ESP32-S3, ${flash || "flash size not read"}, ${psram || "no PSRAM in the chip"}`;
+  if (!/8MB/.test(psram)) throw stop(psram ? `has ${psram.replace(/^Embedded PSRAM /, "").replace(/ .*/, "")} of PSRAM in its chip, not 8MB` : "has no PSRAM in its chip");
+  let flash = "";
+  try { flash = (await session.loader.detectFlashSize()) || ""; } catch (error) { /* not read */ }
+  const flashMb = parseInt(flash, 10) * (/KB/.test(flash) ? 1 / 1024 : 1);
+  if (!flash) throw stop("did not say how much flash it has");
+  if (flashMb < 16) throw stop(`has ${flash} of flash, not 16MB`);
+  return `ESP32-S3, ${psram}, ${flash} flash`;
 }
 
 async function install() {
