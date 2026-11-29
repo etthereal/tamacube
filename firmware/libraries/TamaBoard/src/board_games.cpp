@@ -745,6 +745,29 @@ bool boardGamesInstalled(const BoardGame &game) {
   return appPartition(game.app) != NULL;
 }
 
+bool boardUsbHandOver(Preferences &prefs, uint8_t from) {
+  const esp_partition_t *p = appPartition(BOARD_APP_TAMA);
+  if (!p || esp_ota_set_boot_partition(p) != ESP_OK)
+    return false;
+  prefs.putUChar(BOARD_USB_FROM_KEY, from);
+  return true;
+}
+
+bool boardUsbHandBack(uint8_t from) {
+  const esp_partition_t *p = NULL;
+  if (from == BOARD_USB_FROM_SMART || from == BOARD_USB_FROM_PIX) {
+    p = appPartition(from == BOARD_USB_FROM_SMART ? BOARD_APP_SMART : BOARD_APP_PIX);
+  } else if (from == BOARD_USB_FROM_MEETS) {  // the Meets / On app (app3): an image must really be there, as for the Pix slot
+    p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_3, NULL);
+    uint8_t first = 0;
+    esp_app_desc_t description;
+    if (p && (esp_partition_read(p, 0, &first, 1) != ESP_OK || first != IMAGE_MAGIC ||
+              esp_ota_get_partition_description(p, &description) != ESP_OK))
+      p = NULL;
+  }
+  return p && esp_ota_set_boot_partition(p) == ESP_OK;
+}
+
 bool boardGamesStart(const BoardGame &game, Preferences &prefs) {
   const esp_partition_t *p = appPartition(game.app);
   if (!p || esp_ota_set_boot_partition(p) != ESP_OK)

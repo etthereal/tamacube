@@ -137,6 +137,19 @@ bool boardPreviewMaybe(const BoardGame &g);
 // Whether the app that plays `game` is on the chip.
 bool boardGamesInstalled(const BoardGame &game);
 
+// ---- "Load files via USB" from the apps that have no USB drive of their own ---------------------------------------------------------
+// Only the Tamagotchi app has the drive (its usbdrive.cpp: the USB library takes internal RAM the Meets / On app needs, and the Smart
+// and Pix apps have no room to spare either). The other apps' menus have the same row (the owner, 28 November): they save their game,
+// leave a note of who asked (the NVS key below, in the "tama" namespace all the apps share) and restart into the Tamagotchi app, which
+// runs the drive before it loads any game and then restarts into the app that asked.
+enum BoardUsbFrom : uint8_t { BOARD_USB_FROM_NONE, BOARD_USB_FROM_SMART, BOARD_USB_FROM_PIX, BOARD_USB_FROM_MEETS };
+constexpr const char *BOARD_USB_FROM_KEY = "usbfrom";
+// The asking app: notes itself and makes the Tamagotchi app what the chip starts next. The caller has saved its game and restarts
+// after. False (nothing changed): the Tamagotchi app is not on the chip.
+bool boardUsbHandOver(Preferences &prefs, uint8_t from);
+// The Tamagotchi app: makes the app that asked what the chip starts next. False (nothing changed): it is not on the chip.
+bool boardUsbHandBack(uint8_t from);
+
 // Makes `game` what the chip starts next: the app to start and, for a ROM, the Tamagotchi app's own note of which game, for a Pix
 // game the Pix app's (`prefs` is the "tama" namespace all three apps share). The caller saves its own game first and restarts after. False: nothing changed.
 bool boardGamesStart(const BoardGame &game, Preferences &prefs);

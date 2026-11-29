@@ -172,6 +172,19 @@ void setup() {
   if (!boardLoadingUp())  // (the loading screen stays up)
     gfx->fillScreen(RGB565_BLACK);
 
+#ifndef TAMA_APP_MEETS
+  // "Load files via USB" in the Meets / On, Smart or Pix app's menu: this app has the USB drive. It runs it now, before any game is
+  // loaded, and restarts into the app that asked (menus.cpp). Once: the note is taken off first.
+  const uint8_t usbFrom = prefs.getUChar(BOARD_USB_FROM_KEY, BOARD_USB_FROM_NONE);
+  if (usbFrom != BOARD_USB_FROM_NONE) {
+    prefs.remove(BOARD_USB_FROM_KEY);
+    gameSelect("");  // no game: the menu's screens work without one
+    game.profile = -1;
+    boardLoadingForget();
+    menuRunUsbFor(usbFrom);  // returns only when that app is gone from the chip
+  }
+#endif
+
   if (prefs.getBool("pickgame", false)) {  // "Game selection" in the Smart or Pix app: the list first, before any game is loaded
     prefs.putBool("pickgame", false);
     const bool fromSmart = prefs.getBool("fromsmart", false);  // the Smart app opened it: the Smart is marked as being played

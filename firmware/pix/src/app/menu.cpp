@@ -39,14 +39,16 @@ constexpr int LIST_MOVE_BOTTOM = SWITCH_ROW_TOP + SWITCH_VISIBLE_ROWS * SWITCH_R
 constexpr uint32_t NOTE_SHOWN_MS = 1800;
 
 // The menu as the Tamagotchi app's (the owner's layout, 19 November): Game selection, the game's own things (its version and camera
-// picture), Settings (a page of its own), Power off. No Emulation settings: the Pix has none yet.
-enum Row { ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_SETTINGS, ROW_POWER_OFF, ROW_BRIGHTNESS, ROW_VOLUME, ROW_BACK, ROW_COUNT };
-static const char *const LABELS[ROW_COUNT] = {"Game selection", "Pix version", "Camera picture", "Settings", "Power off",
-                                              "Brightness", "Volume", "Back"};
+// picture), Settings (a page of its own), Power off. No Emulation settings: the Pix has none yet. "Load files via USB" above Settings,
+// as in the Tamagotchi app (the owner, 28 November): seven rows now, six shown, the rest by scrolling as in that app.
+enum Row { ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_USB, ROW_SETTINGS, ROW_POWER_OFF, ROW_BRIGHTNESS, ROW_VOLUME, ROW_BACK, ROW_COUNT };
+static const char *const LABELS[ROW_COUNT] = {"Game selection", "Pix version", "Camera picture", "Load files via USB", "Settings",
+                                              "Power off", "Brightness", "Volume", "Back"};
 enum Page { PAGE_MENU, PAGE_SETTINGS, PAGE_COUNT };
-constexpr int PAGE_ROWS_MAX = 7;
+constexpr int PAGE_ROWS_MAX = 8;
+constexpr int MENU_ROWS_SHOWN = 6;  // of the menu's own page, as in the Tamagotchi app
 static const int8_t PAGE_ROWS[PAGE_COUNT][PAGE_ROWS_MAX] = {
-    {ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_SETTINGS, ROW_POWER_OFF, ROW_BACK, -1},  // Back on the menu itself, last: on with the game (the owner, 24 November)
+    {ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_USB, ROW_SETTINGS, ROW_POWER_OFF, ROW_BACK, -1},  // Back on the menu itself, last: on with the game (the owner, 24 November)
     {ROW_BRIGHTNESS, ROW_VOLUME, ROW_BACK, -1},
 };
 static const char *const PAGE_TITLES[PAGE_COUNT] = {"Tamagotchi Pix", "Settings"};  // the menu is the game's: its name is the title
@@ -94,6 +96,7 @@ int menuBrightness() {
   return brightness;
 }
 static bool powerOffArmed = false;      // "Power off" was pressed once: B again does it
+static bool usbArmed = false;           // the same for "Load files via USB": it saves the game and restarts the board
 static uint16_t *panelCache = nullptr;  // the dimmed picture and the panel are slow to draw: kept, so a key press only redraws the rows
 
 void menuBegin() {
@@ -147,9 +150,17 @@ static int rowH() {
   return page == PAGE_MENU ? MENU_PAGE_ROW_H : MENU_LIST_ROW_H;
 }
 
+// A page with more rows than fit scrolls, the selection in the middle (TamaBoard's menuLookScroll, as the Tamagotchi app's menu).
+static int scrollTop = 0;  // the first row shown, as last drawn
+static int shownRows() {
+  return min(pageRowCount(), page == PAGE_MENU ? MENU_ROWS_SHOWN : MENU_LIST_ROWS);
+}
+
 static void drawRows(uint16_t *canvas, int selected) {
   restorePanel(canvas, PAGE_TITLES[page]);
-  for (int i = 0; i < pageRowCount(); i++) {
+  scrollTop = menuLookScroll(selected, shownRows(), pageRowCount());
+  menuLookScrollBar(ROW_TOP, shownRows() * rowH(), shownRows(), pageRowCount(), scrollTop);
+  for (int i = scrollTop; i < scrollTop + shownRows(); i++) {
     const int row = PAGE_ROWS[page][i];
     char value[32] = "";
     if (row == ROW_VERSION)
@@ -160,9 +171,9 @@ static void drawRows(uint16_t *canvas, int selected) {
       snprintf(value, sizeof value, "%d%%", brightness * 20);  // 20..100%, as in the Tamagotchi app
     else if (row == ROW_VOLUME)
       snprintf(value, sizeof value, "%s", soundVolumeName());
-    else if (row == ROW_POWER_OFF && powerOffArmed)
+    else if ((row == ROW_POWER_OFF && powerOffArmed) || (row == ROW_USB && usbArmed))
       snprintf(value, sizeof value, "Press B again");
-    menuLookRow(ROW_TOP + i * rowH(), rowH(), i == selected, LABELS[row], value, row == ROW_POWER_OFF && powerOffArmed);
+    menuLookRow(ROW_TOP + (i - scrollTop) * rowH(), rowH(), i == selected, LABELS[row], value, row == ROW_POWER_OFF && powerOffArmed);
   }
   // Under the rows: only a warning, or what to do when something is missing (the owner, 24 November: no lines that describe a
   // row); over the B key: what B does there.
@@ -188,6 +199,9 @@ static void drawRows(uint16_t *canvas, int selected) {
       break;
     case ROW_SETTINGS:
       word = "open";
+      break;
+    case ROW_USB:
+      word = "start";
       break;
     case ROW_BACK:
       word = "back";
@@ -222,6 +236,28 @@ static void saveEverything() {
   Serial.println("[pix] still powered (USB): deep sleep, A or C wakes it");
   esp_sleep_enable_ext1_wakeup((1ULL << PIN_BTN_A) | (1ULL << PIN_BTN_C), ESP_EXT1_WAKEUP_ANY_LOW);
   esp_deep_sleep_start();
+}
+
+// "Load files via USB" (the owner, 28 November: the row every app's menu has). Only the Tamagotchi app has the USB drive (TamaBoard's
+// board_games.h says why): this game is saved as before any leaving, and the board restarts into that app, which runs the drive and
+// restarts into this one when it ends; the Pix then goes on where it was. Returns only when the Tamagotchi app is not on the chip.
+static void loadFilesViaUsb() {
+  if (!boardUsbHandOver(prefs, BOARD_USB_FROM_PIX)) {
+    Serial.println("[pix] Load files via USB: the Tamagotchi app is not installed");
+    gfx->setTextSize(3);
+    gfx->setTextColor(0xFFFF);
+    gfx->fillScreen(RGB565_BLACK);
+    gfx->setCursor(30, 220);
+    gfx->print("Tamagotchi app missing");
+    delay(2500);
+    return;
+  }
+  Serial.println("[pix] Load files via USB: saving, then the Tamagotchi app runs the drive");
+  gfx->fillScreen(RGB565_BLACK);  // black while it saves, as for a game switch
+  saveEverything();
+  boardAudioOff();  // the speaker amplifier off before the restart: no pop
+  delay(100);
+  ESP.restart();
 }
 
 // The other Pix (game.h): this game saved as before any leaving, the choice kept, and a restart into this app, which opens the other
@@ -558,10 +594,16 @@ static bool runGameList(uint16_t *canvas) {
 }
 
 // A key that moves the selection or changes a value: only the row left, the row selected and the help text are drawn and pushed.
+// When the page scrolls with it, every row moves: all of them.
 static void redrawChangedRows(uint16_t *canvas, int before, int selected) {
+  if (menuLookScroll(selected, shownRows(), pageRowCount()) != scrollTop) {
+    drawRows(canvas, selected);
+    uiPush(canvas, CACHE_Y0, CACHE_Y1 - CACHE_Y0);
+    return;
+  }
   const int bands[3][2] = {
-      {ROW_TOP + before * rowH(), ROW_TOP + (before + 1) * rowH()},
-      {ROW_TOP + selected * rowH(), ROW_TOP + (selected + 1) * rowH()},
+      {ROW_TOP + (before - scrollTop) * rowH(), ROW_TOP + (before - scrollTop + 1) * rowH()},
+      {ROW_TOP + (selected - scrollTop) * rowH(), ROW_TOP + (selected - scrollTop + 1) * rowH()},
       {MENU_FOOT_TOP, MENU_KEPT_BOTTOM},  // the help lines and the key hints: B's word goes with the row
   };
   for (int k = 0; k < 3; k++) {
@@ -590,7 +632,7 @@ void menuRun() {
   Serial.println("[pix] menu open");
   uiSetTarget(canvas);
   int selected = 0;
-  powerOffArmed = false;
+  powerOffArmed = usbArmed = false;
   page = PAGE_MENU;
   // Shows another page; back on the menu, "Settings" is selected.
   auto showPage = [&](int newPage) {
@@ -600,7 +642,7 @@ void menuRun() {
       if (PAGE_ROWS[page][i] == ROW_SETTINGS)
         selected = i;
     }
-    powerOffArmed = false;
+    powerOffArmed = usbArmed = false;
     drawRows(canvas, selected);  // the kept panel has room for the page's title
     pushWithTitle(canvas);
   };
@@ -616,7 +658,7 @@ void menuRun() {
     bool redraw = false, whole = false;  // whole: something drew over the rows (the card list)
     if (events & (MENU_DOWN | MENU_UP)) {
       selected = menuStep(selected, events, pageRowCount());
-      powerOffArmed = false;
+      powerOffArmed = usbArmed = false;
       versionMissing = false;
       redraw = true;
     }
@@ -647,6 +689,19 @@ void menuRun() {
         prefs.putUChar(BRIGHTNESS_KEY, (uint8_t)brightness);
       } else if (row == ROW_VOLUME) {
         soundNextVolume();
+      } else if (row == ROW_USB) {
+        if (!usbArmed) {
+          usbArmed = true;  // the first press asks, the second saves and restarts into the Tamagotchi app's USB drive
+        } else {
+          usbArmed = false;
+          loadFilesViaUsb();  // back here only when that app is missing: it wrote so on the panel
+          uiSetTarget(canvas);
+          drawPanel(canvas, PAGE_TITLES[PAGE_MENU]);
+          drawRows(canvas, selected);
+          uiPush(canvas, 0, UI_H);
+          menuKeysBeginWith(&keys, keyBits());
+          redraw = false;
+        }
       } else if (!powerOffArmed) {
         powerOffArmed = true;  // the first press asks, the second switches off
       } else {

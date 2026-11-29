@@ -189,13 +189,27 @@ void lifecycleSwitch(const SwitchRequest &request) {
     delay(1000);
 }
 
-#ifndef TAMA_APP_MEETS  // (the Meets / On app has no USB drive: menus.cpp)
+#ifndef TAMA_APP_MEETS  // (the Meets / On app has no USB drive: it hands over to this one, below)
+// The app the drive runs for: none (this app's own menu, its game is saved here), or the Meets / On, Smart or Pix app, which saved its
+// own game before it restarted into this one (TamaBoard's board_games.h); no game is loaded here then.
+static uint8_t driveFor = BOARD_USB_FROM_NONE;
+
+bool lifecycleDriveFor(uint8_t from) {
+  // From here on the app that asked is what the chip starts, whatever ends the session: C, the PC's eject, a crash, the power cut.
+  if (!boardUsbHandBack(from))
+    return false;
+  driveFor = from;
+  return true;
+}
+
 bool lifecycleDriveBegin() {
   if (!usbDriveCardPresent())
     return false;
-  audioSilence();
-  saveGame(true);  // the snapshot and every changed ROM page, as for a switch
-  romClose();      // the card file is complete: the PC gets the card as it is
+  if (driveFor == BOARD_USB_FROM_NONE) {
+    audioSilence();
+    saveGame(true);  // the snapshot and every changed ROM page, as for a switch
+    romClose();      // the card file is complete: the PC gets the card as it is
+  }
   prefs.putString("usbend", "running");  // still this at the next start: the session never ended on its own (a crash, the power cut)
   return usbDriveStart();
 }
@@ -203,11 +217,29 @@ bool lifecycleDriveBegin() {
 void lifecycleDriveEnd(const char *why) {
   Serial.println("[usb] leaving: the board restarts");
   prefs.putString("usbend", why);  // (the serial port is the drive's: the next start says it)
-  prefs.putString("sdpath", game.path);  // the same game, resumed as it was (no reset-button press)
-  prefs.putBool("rst", false);
+  if (driveFor == BOARD_USB_FROM_NONE) {
+    prefs.putString("sdpath", game.path);  // the same game, resumed as it was (no reset-button press)
+    prefs.putBool("rst", false);
+  }
   boardAudioOff();
   usbDriveStop();  // before the restart: the port's owner survives it (usbdrive.h)
   delay(300);
+  ESP.restart();
+  for (;;)
+    delay(1000);
+}
+#else
+// The Meets / On app: the Tamagotchi app runs the drive (it is told who asked) and restarts into this app afterwards, which loads
+// the same game again (the NVS key "sdpath" still names it).
+void lifecycleDriveHandOver() {
+  if (!boardUsbHandOver(prefs, BOARD_USB_FROM_MEETS))
+    return;  // the Tamagotchi app is not on the chip: nothing changed
+  Serial.println("[usb] Load files via USB: saving, then the Tamagotchi app runs the drive");
+  audioSilence();
+  saveGame(true);
+  romClose();  // the card file is complete before the restart
+  boardAudioOff();
+  delay(100);
   ESP.restart();
   for (;;)
     delay(1000);
