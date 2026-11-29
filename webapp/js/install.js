@@ -42,6 +42,25 @@ async function saveGame() {
   return saved ? null : "The board did not confirm that the game was saved.";
 }
 
+// The board this firmware is for: an ESP32-S3 with 16 MB of flash (the partition table reaches the end of it) and 8 MB of PSRAM (the games'
+// files and the emulators' state live there). Checked in the chip's loader, before the firmware is downloaded (29 November: it was downloaded
+// first and only the chip's name was checked). Returns what it found, as text; throws when the board cannot take it.
+async function checkDevice(session) {
+  const chip = String(session.chip || "unknown");
+  if (!/ESP32-S3/.test(chip)) throw new Error(`This board is not an ESP32-S3 (it is ${chip}). Tamacube needs an ESP32-S3. Nothing was downloaded or written.`);
+  let flash = "";
+  try { flash = (await session.loader.detectFlashSize()) || ""; } catch (error) { /* not read: checked no further */ }
+  const flashMb = parseInt(flash, 10) * (/KB/.test(flash) ? 1 / 1024 : 1);
+  if (flash && flashMb < 16) throw new Error(`This ESP32-S3 has ${flash} of flash; Tamacube needs 16MB. Nothing was downloaded or written.`);
+  let features = [];
+  try { features = (await session.loader.chip.getChipFeatures(session.loader)) || []; } catch (error) { /* not read */ }
+  const psram = features.find((f) => /PSRAM/.test(f)) || "";
+  if (!/8MB/.test(psram) && !confirm(`This ESP32-S3 does not report 8MB of PSRAM in the chip${psram ? ` (it reports ${psram})` : ""}. Tamacube needs 8MB of PSRAM.\n\nInstall anyway? (A board with PSRAM outside the chip can still work.)`)) {
+    throw new Error("Nothing was downloaded or written.");
+  }
+  return `ESP32-S3, ${flash || "flash size not read"}, ${psram || "no PSRAM in the chip"}`;
+}
+
 async function install() {
   if (page.busy || page.linking) return;
   if (!page.link && !("serial" in navigator)) { say("This browser cannot talk to the board. Use Chrome or Edge on a computer.", "error"); return; }
@@ -59,18 +78,8 @@ async function install() {
   page.setBusy(true);
   let flashed = false;
   try {
-    say("Getting the firmware...");
-    const { source, manifest } = await latestRelease();
-    const images = [];
-    for (const [name, fallback] of IMAGES) {
-      images.push({ name, address: offsetOf(manifest, name, fallback), data: await fetchImage(source, manifest, name + ".bin") });
-    }
-    // The Smart app goes in only where the release has it: it is built from code made from a Smart dump, so the copy on GitHub leaves it out.
-    if (manifest.files && manifest.files["smart.bin"]) {
-      try {
-        images.push({ name: "smart", address: offsetOf(manifest, "smart", 0x310000), data: await fetchImage(source, manifest, "smart.bin") });
-      } catch (error) { /* not next to this page: installed without it */ }
-    }
+    say("Looking up the latest release...");
+    const { source, manifest } = await latestRelease();   // (its list only: the firmware itself is downloaded once the board has been checked)
     const { connectLoader, writeImages, blankOtadata, finish } = await import("./flasher.js");
 
     if (!page.link) {   // a board that is running answers here, and its game can be saved; a new one does not
@@ -97,7 +106,19 @@ async function install() {
       throw new Error(`Could not reach the board's loader (${error.message}). Unplug it, hold A (BOOT) while you plug it back in, then press Install again.`);
     }
     try {
-      if (!/ESP32-S3/.test(session.chip)) throw new Error(`This is not an ESP32-S3 (it is ${session.chip}). Nothing was written.`);
+      say("Checking the board...");
+      const found = await checkDevice(session);
+      say(`Board: ${found}. Getting the firmware...`);
+      const images = [];
+      for (const [name, fallback] of IMAGES) {
+        images.push({ name, address: offsetOf(manifest, name, fallback), data: await fetchImage(source, manifest, name + ".bin") });
+      }
+      // The Smart app goes in only where the release has it: it is built from code made from a Smart dump, so the copy on GitHub leaves it out.
+      if (manifest.files && manifest.files["smart.bin"]) {
+        try {
+          images.push({ name: "smart", address: offsetOf(manifest, "smart", 0x310000), data: await fetchImage(source, manifest, "smart.bin") });
+        } catch (error) { /* not next to this page: installed without it */ }
+      }
       say("Checking what is on the Tama...");
       const changed = [];
       for (const image of images) {
