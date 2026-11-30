@@ -1,6 +1,6 @@
 {
   "version": "1.2.0",
-  "built": "2026-11-29 11:40",
+  "built": "2026-11-29 21:08",
   "offsets": {
     "bootloader": "0x0",
     "partitions": "0x8000",
@@ -19,20 +19,20 @@
       "md5": "aab636e3bcb3b37c05f1eaff65236773"
     },
     "tama.bin": {
-      "bytes": 1576944,
-      "md5": "cf6cb77af9d42d33875eb5fcf3ddd53c"
+      "bytes": 1577328,
+      "md5": "f2b61180de63e158bd0f4a607fc2b121"
     },
     "meets.bin": {
-      "bytes": 1886688,
-      "md5": "e46f6a2e289f32924d26fb516e4d74a2"
+      "bytes": 1887152,
+      "md5": "f3cb04ef7a855be52e841c1c48d5d113"
     },
     "pix.bin": {
-      "bytes": 896688,
-      "md5": "67338eb2c5a0568f40508f5b97f602a5"
+      "bytes": 896896,
+      "md5": "3d1429967c1ebcee44e1dc089209e9d6"
     },
     "smart.bin": {
-      "bytes": 950288,
-      "md5": "1a7e1695c7e34f015711b330be1aef65"
+      "bytes": 950576,
+      "md5": "21b89e9f343b5bd03bd4926b5e39fb0d"
     }
   }
 }
