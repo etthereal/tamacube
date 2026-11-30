@@ -718,20 +718,26 @@ static void drawUsbScreen(uint16_t *canvas, UsbScreen screen) {
       menuLookEmpty("No card found", "Put the microSD card in the board.");
       menuLookHints("try again", false);
       break;
+    // Every screen that can be left has "hold: back" and its filling box, as every menu has (the owner, 30 November); a short press
+    // of C does nothing here any more, so a drive in use is not ended by a brush of the key.
     case USB_NO_APP:
       menuLookEmpty("Not available", "The Tamagotchi app is not on this board.");
+      menuLookHints(nullptr, false);
       break;
     case USB_CABLE:
       menuLookEmpty("Plug in the USB cable", "Connect the board to your computer.");
-      menuLookHelp("Press C when you are done.");
+      menuLookHelp("Hold C when you are done.");
+      menuLookHints(nullptr, false);
       break;
     case USB_WAITING:
       menuLookEmpty("Waiting for the computer...", "The card will show up as a drive.");
-      menuLookHelp("Press C when you are done.");
+      menuLookHelp("Hold C when you are done.");
+      menuLookHints(nullptr, false);
       break;
     case USB_CONNECTED:
       menuLookEmpty("Connected", "Copy your games and downloads onto", "the drive, then eject it on the computer.");
-      menuLookHelp("Press C when you are done.");
+      menuLookHelp("Hold C when you are done.");
+      menuLookHints(nullptr, false);
       break;
     case USB_EJECTED:
       menuLookEmpty("Safe to unplug", "Back to your game in a moment.");
@@ -753,7 +759,7 @@ static void runUsbDrive(uint16_t *canvas) {
     const uint8_t events = menuKeysPoll(&keys);
     int tx = 0, ty = 0;
     const bool tapped = pollTap(&tx, &ty);
-    const bool quit = (events & (MENU_UP | MENU_BACK)) || (tapped && tapOutsidePanel(ty));
+    const bool quit = (events & MENU_BACK) || (tapped && tapOutsidePanel(ty));  // C held, as in every menu
     if (!driving) {
       if (quit) {
 #ifndef TAMA_APP_MEETS

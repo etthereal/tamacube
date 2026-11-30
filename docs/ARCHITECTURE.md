@@ -23,8 +23,8 @@ where it is, and app2 is the last 0x2F0000 of what was `smartrom`. app3 is new: 
 have a program of their own, because one program with every core had too little internal RAM left for the On's Bluetooth module
 (`firmware/tama/src/flavor.h`); a ROM picked in the app that does not play it restarts into the one that does (`lifecycleHandOver`). `nvs`, `otadata` and `state` have never moved. The apps are found by subtype (ota_0, ota_1, ota_2), not by address.
 
-Switching is `esp_ota_set_boot_partition()` + restart: the Tamagotchi app's game list has a "smart" row (when app1 holds an image) and a
-"pix" row (when app2 holds one), and the Smart's and the Pix's menus have "Game selection", which restarts into that list (NVS `pickgame`,
+Switching is `esp_ota_set_boot_partition()` + restart: the Tamagotchi app's game list has a "smart" row (when app1 holds an image and the card has `/smart.bin`) and a
+row for each Pix game (when app2 holds one and the card has `/pix_party.bin` or `/pix_v3.bin`: no ROM, no row, as for every other game), and the Smart's and the Pix's menus have "Game selection", which restarts into that list (NVS `pickgame`,
 with `fromsmart` / `frompix` saying which app is marked "playing" and where C goes back to). Every app saves before it switches. All share
 the library `firmware/libraries/TamaBoard`. With `otadata` erased (the installer does that) the bootloader starts app0.
 

@@ -153,9 +153,10 @@ void setup() {
   buttonsReloadRotation();
   displayAllocBand();  // the setup screens use the display's band buffer
   touchBegin();
+  const bool firstSetup = boardNeedsFirstRunSetup();
   setupWizardRunIfNeeded();  // first boot: screen direction, menu colour, then touch calibration
   if (!prefs.getBool("tutdone", false)) {  // the short tour, once: after the first setup, and once on a board updated from before it
-    tutorialRun();
+    tutorialRun(nullptr, !firstSetup);  // its Menu colour page only where the setup has not just asked
     prefs.putBool("tutdone", true);
   }
   // A switch named the game: the loading screen again as soon as the panel is up (the restart blanked it), until the game runs. Once:

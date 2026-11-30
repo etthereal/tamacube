@@ -48,6 +48,7 @@ struct BoardGame {
 constexpr int BOARD_GAMES_MAX = 34;  // the Tamagotchi app's limit: 32 ROMs and the two apps
 constexpr uint32_t BOARD_MEETS_BUILD_OFFSET = 0x368;  // a Meets / On image: a word that differs in every build and survives patching
 constexpr uint8_t BOARD_PIX_PARTY = 1, BOARD_PIX_V3 = 2;  // bits: which of the Pix app's game files the card holds
+constexpr uint8_t BOARD_SMART_ROM = 4;  // and, in the same byte: the card holds the Smart's ROM (/smart.bin)
 constexpr uint8_t BOARD_ORDER_LAST = 0xFF;
 constexpr uint8_t BOARD_PIX_AS_LEFT = 0xFF;  // the Pix app starts the game it played last (neither file was seen on the card)
 
@@ -56,9 +57,10 @@ constexpr uint8_t BOARD_PIX_AS_LEFT = 0xFF;  // the Pix app starts the game it p
 uint8_t boardGameGroup(const char *title, const char *path, const uint8_t head[4], uint32_t build = 0);
 // Fills in everything the list says about a ROM of that group.
 void boardGameFill(BoardGame *g, const char *title, const char *path, uint8_t group, uint32_t build);
-// Which Pix game files are on the card (BOARD_PIX_* bits). The card must be mounted as SD.
+// Which of the Pix app's game files and the Smart's ROM are on the card (BOARD_PIX_* bits, BOARD_SMART_ROM). The card must be mounted as SD.
 uint8_t boardPixFiles();
-// Appends the Smart app and the Pix app's games (one per file in `pixFiles`; one "Pix" if none) where those apps are installed.
+// Appends the Smart and the Pix app's games where those apps are installed and `pixFiles` (boardPixFiles) says the card has the ROM:
+// one row per Pix file, the Smart's row for /smart.bin. An app without its ROM has no row, like any other game (the owner, 30 November).
 void boardGamesAddApps(BoardGame *out, int *count, int max, uint8_t pixFiles);
 // Puts the games of each family in the order of its versions (iD L, iD L E, Spacey, 15th; Fairy, Magic, Pastel ...); games whose
 // version has no name keep the card's order, after the others. Call once the list is complete, before boardGamesView.

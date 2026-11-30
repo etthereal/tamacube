@@ -7,6 +7,7 @@
 #include "buttons.h"
 #include "calibration.h"
 #include "display.h"
+#include "menus.h"
 #include "ui.h"
 #include <board_menu_look.h>
 
@@ -28,13 +29,48 @@ static void drawDirectionScreen(uint16_t *canvas) {
     menuLookHelp("This can be changed later in Settings.");
   uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "flip", MENU_QUIET);
   uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, "confirm", MENU_QUIET);
-  uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y, "flip", MENU_QUIET);
+  if (firstRun)
+    uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y, "flip", MENU_QUIET);
+  else  // the Settings row: C held goes back with its filling box, as in every menu (the owner, 30 November)
+    menuLookCKey("flip", "hold: back", MENU_FAINT);
   uiPush(canvas, 0, UI_H);
+}
+
+static void flipDirection(uint16_t *canvas) {
+  boardSaveRotation(!boardRotationFlipped());
+  displayApplyRotation();
+  buttonsReloadRotation();
+  Serial.printf("[setup] screen direction: %s\n", boardRotationFlipped() ? "turned around" : "default");
+  gfx->fillScreen(RGB565_BLACK);
+  drawDirectionScreen(canvas);
 }
 
 static void chooseDirection(uint16_t *canvas) {
   Serial.printf("[setup] screen direction now: MADCTL %02x\n", boardMadctl());
   drawDirectionScreen(canvas);
+  if (!firstRun) {
+    // From Settings the keys are the menus' (board_menu.h): A flips, a short press of C flips when it is let go, C held goes back
+    // (the direction stays as it is shown). After a flip the outer keys have changed places: the keys start afresh, so the key
+    // still down is neither a new press nor a hold.
+    MenuKeys keys;
+    menuKeysBegin(&keys);
+    for (;;) {
+      menuServiceSerial(canvas);
+      const uint8_t events = menuKeysPoll(&keys);
+      if (events & MENU_BACK)
+        return;
+      if (events & MENU_CHOOSE) {
+        boardSaveRotation(boardRotationFlipped());  // accepted: keep this direction from now on, whatever the default becomes
+        return;
+      }
+      if (events & (MENU_DOWN | MENU_UP)) {
+        menuHoldReset();  // a short C press may have shown its box part full: the new screen is drawn without it
+        flipDirection(canvas);
+        menuKeysBegin(&keys);  // after the flip: the keys have changed places
+      }
+      delay(10);
+    }
+  }
   uint8_t previous = buttonsNow();
   for (;;) {
     while (Serial.available()) {  // serial test input: a / b / c press that key
@@ -47,12 +83,7 @@ static void chooseDirection(uint16_t *canvas) {
     const uint8_t keys = buttonsNow(), pressed = keys & (uint8_t)~previous;
     previous = keys;
     if (pressed & (KEY_A | KEY_C)) {
-      boardSaveRotation(!boardRotationFlipped());
-      displayApplyRotation();
-      buttonsReloadRotation();
-      Serial.printf("[setup] screen direction: %s\n", boardRotationFlipped() ? "turned around" : "default");
-      gfx->fillScreen(RGB565_BLACK);
-      drawDirectionScreen(canvas);
+      flipDirection(canvas);
       previous = buttonsNow();  // the outer keys are the other way round now: the key still held is not a new press
     }
     if (pressed & KEY_B) {
@@ -66,13 +97,7 @@ static void chooseDirection(uint16_t *canvas) {
 // "Menu colour": Mara's seven colours (board_menu_look.h, the list Settings -> Menu colour steps through) as a row of swatches, the one
 // in use ringed, and a selection bar in it with its name. A: the next colour, B keeps it.
 constexpr int SWATCH_D = 36, SWATCH_STEP = (MENU_RIGHT - MENU_LEFT) / MENU_ACCENT_COUNT, SWATCH_Y = 128, SAMPLE_TOP = 196;
-static void drawColourScreen(uint16_t *canvas) {
-  UiDrawScope again([](uint16_t *c) { drawColourScreen(c); });
-  uiSetTarget(canvas);
-  if (firstRun && uiClipBottom() > uiClipTop())
-    memset(canvas + (size_t)uiClipTop() * UI_W, 0, (size_t)(uiClipBottom() - uiClipTop()) * UI_W * 2);
-  menuLookSheet();
-  menuLookTitle("Menu colour");
+void setupColourDraw() {
   for (int i = 0; i < MENU_ACCENT_COUNT; i++) {
     const int cx = MENU_LEFT + SWATCH_STEP * i + SWATCH_STEP / 2;
     uiFillRound(cx - SWATCH_D / 2, SWATCH_Y, SWATCH_D, SWATCH_D, SWATCH_D / 2, MENU_ACCENTS[i].colour);
@@ -80,6 +105,22 @@ static void drawColourScreen(uint16_t *canvas) {
       uiStrokeRound(cx - SWATCH_D / 2 - 5, SWATCH_Y - 5, SWATCH_D + 10, SWATCH_D + 10, SWATCH_D / 2 + 5, 2, MENU_TEXT);
   }
   menuLookRow(SAMPLE_TOP, MENU_LIST_ROW_H, true, menuLookAccentName());
+}
+
+void setupColourStep() {
+  menuLookSetAccent((menuAccentIndex + 1) % MENU_ACCENT_COUNT);
+  prefs.putUChar(MENU_ACCENT_KEY, menuAccentIndex);  // where Settings -> Menu colour keeps it: one choice for every app
+  Serial.printf("[setup] menu colour: %s\n", menuLookAccentName());
+}
+
+static void drawColourScreen(uint16_t *canvas) {
+  UiDrawScope again([](uint16_t *c) { drawColourScreen(c); });
+  uiSetTarget(canvas);
+  if (firstRun && uiClipBottom() > uiClipTop())
+    memset(canvas + (size_t)uiClipTop() * UI_W, 0, (size_t)(uiClipBottom() - uiClipTop()) * UI_W * 2);
+  menuLookSheet();
+  menuLookTitle("Menu colour");
+  setupColourDraw();
   if (firstRun)
     menuLookHelp("This can be changed later in Settings.");
   uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "next", MENU_QUIET);

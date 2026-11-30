@@ -32,6 +32,7 @@
 #include "../e0c6/e0c6_glue.h"
 #include "spinwait.h"
 #include <TamaBoard.h>
+#include <board_games.h>
 #include "version.h"
 
 constexpr uint8_t BRIDGE_FRAME_START = 0xA5;  // a link record from the PC bridge: A5 5A + 16 bytes
@@ -150,6 +151,33 @@ static void cmdCardMove(int) {
   cardMoveFile();
   keepWebSession();
 }
+// A line of a list, sent only once the USB buffer has room for it. The port never waits (tama.ino: TX timeout 0, so a game is not held
+// up with no monitor attached) and drops what does not fit: the game list's lines, printed in one burst, lost three to five in ten on
+// the way to the web page, which then showed only some of the card's games (30 November). Nobody reading: given up after 0.2 s.
+static void listLine(const char *format, ...) {
+  char line[200];
+  va_list args;
+  va_start(args, format);
+  const int n = vsnprintf(line, sizeof line, format, args);
+  va_end(args);
+  const size_t size = n < 0 ? 0 : min<size_t>((size_t)n, sizeof line - 1);
+  for (size_t o = 0; o < size; o += 64) {
+    const size_t chunk = min<size_t>(64, size - o);
+    const uint32_t since = millis();
+    while ((size_t)Serial.availableForWrite() < chunk && millis() - since < 200)
+      delay(1);
+    Serial.write((const uint8_t *)line + o, chunk);
+  }
+}
+
+// The folder of /roms a game belongs in (TamaBoard's ROM_FOLDERS: one for each family, and for the Tama-Go and the Friends), or null.
+static const char *familyFolderOf(const CardRom &r) {
+  if (r.group != BOARD_GROUP_NONE)
+    return boardGroupName(r.group);
+  const char *title = ROM_PROFILES[r.profile].title;
+  return !strcmp(title, "Tama-Go") || !strcmp(title, "Friends") ? title : nullptr;
+}
+
 static void cmdRomList(int) {
   Serial.printf("[roms] now playing %s\n", gameName());
   Serial.printf("[roms] playing file %s\n", game.path);  // the name above is cut at 23 characters: tools match the file by this
@@ -159,9 +187,16 @@ static void cmdRomList(int) {
     // the title is for people; "[device]" says what the ROM is (the emulator profile its content matched), for tools: the web page decides
     // by it which pretend Tamagotchi can link (a title like "iD L E" was turned away as not an iD L, 23 November)
     if (cardRoms[i].profile >= 0)
-      Serial.printf("[roms]   %s -> %s [%s]\n", cardRoms[i].path, ROM_PROFILES[cardRoms[i].profile].title, ROM_PROFILES[cardRoms[i].profile].device);
+      listLine("[roms]   %s -> %s [%s]\n", cardRoms[i].path, ROM_PROFILES[cardRoms[i].profile].title, ROM_PROFILES[cardRoms[i].profile].device);
     else
-      Serial.printf("[roms]   %s -> not a ROM I know\n", cardRoms[i].path);
+      listLine("[roms]   %s -> not a ROM I know\n", cardRoms[i].path);
+  }
+  // Which folder of /roms each belongs in (the web page files a new game there; a Meets and an On are told apart here, not by title).
+  // Lines of their own, after the list: a page from before 30 November reads the list as it always did.
+  for (int i = 0; i < cardRomCount; i++) {
+    const char *folder = cardRoms[i].profile >= 0 ? familyFolderOf(cardRoms[i]) : nullptr;
+    if (folder)
+      listLine("[family] %s = %s\n", cardRoms[i].path, folder);
   }
   cardPrintFiles();
 }

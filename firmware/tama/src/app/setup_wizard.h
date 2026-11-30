@@ -9,5 +9,10 @@ void setupWizardRun(uint16_t *canvas = nullptr);
 // The direction step alone (Settings -> Screen direction).
 void setupDirectionRun(uint16_t *canvas);
 
+// The Menu colour step's middle, for the tutorial's page of the same name: the seven swatches with the one in use ringed, and a
+// selection bar in it with its name. And its A key: the next colour, in use at once and kept (Settings -> Menu colour's own store).
+void setupColourDraw();
+void setupColourStep();
+
 // Runs the wizard if this board has not been set up yet.
 void setupWizardRunIfNeeded();

@@ -51,10 +51,10 @@ The installer keeps everything you have on the board: saved games, per-game sett
 The three keys along the top edge are **A** (left), **B** (middle, the power key), **C** (right).
 
 * **Hold C for 1.5 seconds** in a game: the menu opens over the paused game.
-  * *Game selection* – every ROM on the card (and the Smart and Pix apps if they are installed); picking one saves this game and starts the other.
+  * *Game selection* – every ROM on the card (the Smart and the Pix games too, where their app is installed and their ROM is on the card); picking one saves this game and starts the other.
   * *Screen* – "Timer": the handheld's own screen sleeps and wakes for attention calls; "Always on".
   * *Brightness*, *Bezel* (decoration in the 48 px frame round the picture: shells, hearts, eggs ...) and *Bezel brightness*.
-  * *Screen direction* – the first-run question again: which way up the picture is.
+  * *Screen direction* – the first-run question again: which way up the picture is (A or a short C flips, B confirms, hold C goes back).
   * *Power off* – saves and switches the board off (B wakes it again).
   In the menu: **A** down, **B** select / change, **C** up, hold **C** back. 
   The Smart app's menu has *Game selection*, *TamaSma Card*, *Speed*, *Brightness*, *Volume* and *Power off*. *TamaSma Card* puts one
