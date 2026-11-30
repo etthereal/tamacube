@@ -18,12 +18,13 @@ export class FakeBoard {
     add("/overlays/act-led.dtbo", 589);
     add("/kernel.img", 6291456);
     add("/roms/Meets/ON Magic.bin", 8388608);
+    add("/roms/not_a_game.bin", 4096);
     this.kinds = new Map();   // what each game file is (the real board reads it from the file's content, not its name)
     for (const path of this.files.keys()) {
       const name = path.split("/").pop().replace(/\.bin$/i, "");
       if (/\.bin$/i.test(path)) this.kinds.set(path, TITLES[name] || (path.startsWith("/roms/Meets/") ? ["ON Magic", "meets"] : null));
     }
-    this.folders = new Set(["/backups", "/backups/idl", "/dlc", "/dlc/Games", "/overlays", "/roms", "/roms/Meets", "/roms/Plus Color"]);
+    this.folders = new Set(["/backups", "/backups/idl", "/dlc", "/dlc/Games", "/overlays", "/roms", "/roms/iD L", "/roms/iD", "/roms/4U", "/roms/Plus Color", "/roms/P's", "/roms/Meets", "/roms/ON", "/roms/Classic", "/roms/Tama-Go", "/roms/Friends"]);
   }
 
   async listAll() {
@@ -65,6 +66,7 @@ export class FakeBoard {
     if (from === this.playing) throw new Error("The board said: that ROM is the one running");
     if (this.files.has(to) || this.folders.has(to)) throw new Error("The board said: already there: " + to);
     if (this.files.has(from)) {
+      this.folders.add(to.slice(0, to.lastIndexOf("/")));
       this.files.set(to, this.files.get(from));
       this.files.delete(from);
       if (this.kinds.has(from)) { this.kinds.set(to, this.kinds.get(from)); this.kinds.delete(from); }

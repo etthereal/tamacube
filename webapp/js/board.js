@@ -69,14 +69,20 @@ export class Board {
   // The card as the board sees it: {nowPlaying, files: [{path, size, game}]}
   // The board mounts the card and reads every ROM's header before it prints the list (about a second), and prints the file lines after
   // another quiet moment, so this waits for the "[roms] microSD" line first and then for the board to stay quiet.
+  // The board says how many games it found and then names them in one burst, faster than its USB buffer empties: firmware up to
+  // 30 November lost the lines that did not fit (5 of 10 games arrived, another 7 the next time), and the page showed only those. So the
+  // list is asked again until as many games as the board counted have been named; what each answer brought is kept.
   async list() {
     const link = this.link;
     return link.exclusive(async () => {
-      let lines = [];
-      for (let attempt = 0; attempt < 2; attempt++) {
+      const games = new Map();
+      const families = new Map();   // the folder of /roms each game belongs in, where the firmware says (30 November on)
+      const files = [];
+      let nowPlaying = null, nowPlayingPath = null, answered = false, counted = null;
+      for (let attempt = 0; attempt < 6; attempt++) {
         link.discardInput();
         await link.write("J\n");
-        lines = [];
+        const lines = [];
         const end = Date.now() + 10000;
         while (Date.now() < end) {
           const line = await link.readLine(end - Date.now());
@@ -84,22 +90,22 @@ export class Board {
           if (line) lines.push(line);
           if (/^\[roms\] microSD/.test(line)) break;
         }
-        if (lines.some((l) => l.startsWith("[roms] microSD"))) {
-          lines.push(...(await link.collectLines(1500, 12000)));
-          break;
+        const complete = lines.some((l) => l.startsWith("[roms] microSD"));
+        if (complete) lines.push(...(await link.collectLines(attempt ? 600 : 1500, 12000)));
+        for (const line of lines) {
+          let m;
+          if (line.startsWith("[roms]")) answered = true;
+          if ((m = line.match(/^\[roms\] now playing (.*)$/))) nowPlaying = m[1];
+          else if ((m = line.match(/^\[roms\] playing file (.*)$/))) nowPlayingPath = m[1];
+          else if ((m = line.match(/^\[roms\] microSD: (\d+) /))) counted = Number(m[1]);
+          else if ((m = line.match(/^\[roms\]\s+(\S.*?) -> (.*?)(?: \[([a-z0-9-]+)\])?$/))) games.set(m[1], { title: m[2], device: m[3] || null });
+          else if ((m = line.match(/^\[family\]\s+(.+) = (.+)$/))) families.set(m[1].toLowerCase(), m[2]);
+          else if ((m = line.match(/^\[card\]\s+(\S.*) (\d+)$/))) {
+            if (!files.some((f) => f.path.toLowerCase() === m[1].toLowerCase())) files.push({ path: m[1], size: Number(m[2]) });
+          }
         }
-      }
-      const games = new Map();
-      const files = [];
-      let nowPlaying = null, nowPlayingPath = null;
-      for (const line of lines) {
-        let m;
-        if ((m = line.match(/^\[roms\] now playing (.*)$/))) nowPlaying = m[1];
-        else if ((m = line.match(/^\[roms\] playing file (.*)$/))) nowPlayingPath = m[1];
-        else if ((m = line.match(/^\[roms\]\s+(\S.*?) -> (.*?)(?: \[([a-z0-9-]+)\])?$/))) games.set(m[1], { title: m[2], device: m[3] || null });
-        else if ((m = line.match(/^\[card\]\s+(\S.*) (\d+)$/))) {
-          if (!files.some((f) => f.path.toLowerCase() === m[1].toLowerCase())) files.push({ path: m[1], size: Number(m[2]) });
-        }
+        if (complete && (counted === null || games.size >= counted)) break;
+        if (!complete && attempt >= 1) break;   // a board that does not answer: two tries, as before
       }
       for (const [path, rom] of games) {  // a game the board recognised always shows, even if its file line never arrived
         if (!/not a ROM/i.test(rom.title) && !files.some((f) => f.path.toLowerCase() === path.toLowerCase())) files.push({ path, size: null });
@@ -109,9 +115,10 @@ export class Board {
         const known = entry && !/not a ROM/i.test(entry[1].title);
         f.game = known ? entry[1].title : null;      // the name the board gives it ("iD L E"), for showing
         f.device = known ? entry[1].device : null;   // what it is (the board's emulator profile, from the file's content): "idl"
+        f.family = (known && families.get(f.path.toLowerCase())) || null;   // "iD L", "ON": its folder of /roms, or null (not told)
       });
       files.sort((a, b) => a.path.localeCompare(b.path));
-      return { nowPlaying, nowPlayingPath, files, answered: lines.some((l) => l.startsWith("[roms]")) };
+      return { nowPlaying, nowPlayingPath, files, answered };
     });
   }
 

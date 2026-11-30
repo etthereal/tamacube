@@ -1,12 +1,13 @@
-// "Your ROMs": connects to the board over USB (Web Serial) and shows the games on its card. "Show all files on the card" switches to the whole
-// card as a file browser. The board's side is serial J, l, m, E, F and f (docs/SERIAL.md).
+// "Add your games": connects to the board over USB (Web Serial) and shows every game file on its card: each .bin in the card's top folder,
+// in /roms and in the folders of /roms, with what the board says it is. A new game goes into its family's folder of /roms. The board's side
+// is serial J, l, m, E, F and f (docs/SERIAL.md).
 import { SerialLink } from "./serial-link.js";
 import { Board, compareVersions } from "./board.js";
 import { loadConfig, loadSource, fetchManifest } from "./updates.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const state = { link: null, board: null, entries: [], roms: [], nowPath: "", nowName: "", folder: "/", showAll: false, busy: false, linking: false, showGames: true };
+const state = { meetsKind: new Map(), link: null, board: null, entries: [], roms: [], nowPath: "", nowName: "", busy: false, linking: false, showGames: true };
 
 // What a game goes with: its saved game beside it (the Tama-Go, the Friends and the classics keep it in .sav and .sav2, and the board keeps
 // older ones as .old) and its picture.
@@ -230,8 +231,39 @@ const APP_GAMES = [["/smart.bin", "Smart", "smart"], ["/pix_party.bin", "Pix Par
 // The order of the list (the owner, 26 November): Classic, Tama-Go, Plus Color, iD L, P's, then Meets / On, Smart, Pix; each family by name.
 const FAMILIES = [/^e0c6$/, /^tamago$/, /^friends$/, /^plus-color/, /^(idl|id)/, /^ps$/, /^4u/, /^meets$/, /^smart$/, /^pix$/];
 function familyOrder(rom) {
+  if (!rom.game) return FAMILIES.length + 1;   // a file the board does not know as a game: after the games
   const i = FAMILIES.findIndex((re) => re.test(rom.device || ""));
   return i < 0 ? FAMILIES.length : i;
+}
+
+// Where the board looks for games: the card's top folder, /roms and the folders in it. (The Tama-Go's figures are .bin files too.)
+function isGameFile(path) {
+  const p = path.toLowerCase();
+  if (!p.endsWith(".bin")) return false;
+  return parentOf(p) === "/" || (p.startsWith("/roms/") && !p.startsWith("/roms/figures/"));
+}
+
+// The folders the board makes in /roms on a new card, one for each family (TamaBoard board_games.cpp ROM_FOLDERS), by the name the
+// board gives a game. Its game list shows a game in /roms/iD L under "iD L", as it shows a loose iD L game.
+const FOLDER_OF = { "iD L": "iD L", "iD L E": "iD L", "iD L 15th": "iD L", "Spacey": "iD L", "iD": "iD", "iD Melody": "iD", "4U": "4U", "4U+": "4U",
+  "Plus Color": "Plus Color", "Hexagontchi": "Plus Color", "P's": "P's", "Classic": "Classic", "Tama-Go": "Tama-Go", "Friends": "Friends" };
+// A Meets and an On are one kind of game to the board; which it is, is the word at 0x368 of the file (board_games.cpp MEETS_BUILDS).
+const ON_BUILDS = new Set([0x001e41c4, 0x001e277c, 0x001df164]);
+const MEETS_BUILD_OFFSET = 0x368;
+function familyFolder(rom) {
+  if (!rom.game) return null;
+  if (rom.family) return rom.family;   // the board's own word (firmware of 30 November on); below: what an older one leaves to the page
+  if (rom.game === "Meets") return rom.on === undefined ? null : rom.on ? "ON" : "Meets";
+  return FOLDER_OF[rom.game] || null;
+}
+// The folder of /roms a loose game belongs in, as the card spells it; null when it is in a folder already, is being played, is another
+// app's game, or the card has no such folder (the owner's own folders are left as they are: nothing is made here).
+function folderFor(rom) {
+  const family = familyFolder(rom);
+  const at = parentOf(rom.path).toLowerCase();
+  if (!family || rom.app || isPlaying(rom) || (at !== "/" && at !== "/roms")) return null;
+  const folder = state.entries.find((e) => e.type === "dir" && e.path.toLowerCase() === ("/roms/" + family).toLowerCase());
+  return folder ? folder.path : null;
 }
 
 // ---- the card ---------------------------------------------------------------------------------------------------------------------
@@ -252,20 +284,32 @@ async function refresh() {
   else tell("listing", listing);
   state.nowPath = listing.nowPlayingPath || "";
   state.nowName = listing.nowPlaying || "";
-  state.roms = listing.files
-    .filter((f) => f.game)   // only what the board recognised as a game: its reading of the file, not its name
-    .map((f) => ({ path: f.path, game: f.game, device: f.device, size: f.size != null ? f.size : (state.entries.find((e) => e.path === f.path) || {}).size || 0 }));
-  // The Smart and Pix apps' games: the main app does not list them (it cannot play them); they are found by the names those apps load.
-  for (const [path, game, device] of APP_GAMES) {
-    const entry = state.entries.find((e) => e.type === "file" && e.path.toLowerCase() === path);
-    if (entry && !state.roms.some((r) => r.path.toLowerCase() === path)) state.roms.push({ path: entry.path, game, device, size: entry.size, app: true });
+  // Every game file on the card is a row (the owner, 30 November: the list showed only the files the board's answer named, and that answer
+  // lost lines on the way). What a file is, is the board's reading of its content, not its name; a file it does not know says so.
+  const known = new Map(listing.files.filter((f) => f.game).map((f) => [f.path.toLowerCase(), f]));
+  const sizeOf = (f) => (f.size != null ? f.size : (state.entries.find((e) => e.path === f.path) || {}).size || 0);
+  const onCard = state.entries.length ? state.entries.filter((e) => e.type === "file") : listing.files;   // (no card listing: the board's own)
+  state.roms = [];
+  for (const file of onCard) {
+    if (!isGameFile(file.path)) continue;
+    const key = file.path.toLowerCase();
+    const is = known.get(key);
+    // The Smart and Pix apps' games: the main app does not list them (it cannot play them); they are found by the names those apps load.
+    const app = APP_GAMES.find(([path]) => path === key);
+    if (is) state.roms.push({ path: file.path, game: is.game, device: is.device, family: is.family, size: sizeOf(file) });
+    else if (app) state.roms.push({ path: file.path, game: app[1], device: app[2], size: sizeOf(file), app: true });
+    else state.roms.push({ path: file.path, game: null, device: null, size: sizeOf(file) });
+    known.delete(key);
+  }
+  for (const f of known.values()) state.roms.push({ path: f.path, game: f.game, device: f.device, size: sizeOf(f) });   // (the game in the chip itself)
+  for (const rom of state.roms) {   // a Meets or an On: kept from the upload, where the file's own bytes said which
+    const on = state.meetsKind.get(rom.path.toLowerCase());
+    if (on !== undefined) rom.on = on;
   }
   state.roms.sort((a, b) => familyOrder(a) - familyOrder(b) || baseName(a.path).localeCompare(baseName(b.path), undefined, { sensitivity: "base" }));
-  if (state.folder !== "/" && !state.entries.some((e) => e.type === "dir" && e.path === state.folder)) state.folder = "/";
-  const files = state.entries.filter((e) => e.type === "file");
   if (noCard) { say("A microSD card is required. Put one in, then press Refresh."); return; }
   if (place !== "games") return;   // (read again after a border was put on: the games' own line stays as it was)
-  say(state.showAll ? `${files.length} files, ${megabytes(files.reduce((sum, f) => sum + f.size, 0))} on the card.` : state.roms.length ? "" : "No ROMs found on the microSD card. Upload one to add it.");
+  say(state.roms.length ? "" : "No ROMs found on the microSD card. Upload one to add it.");
 }
 
 // Is this the game the board is playing? By its path when the board gives it (firmware of 24 November on), else by its name, which the board
@@ -282,15 +326,6 @@ function companionsOf(romPath) {
   const wanted = new Set(COMPANION_ENDINGS.map((ending) => base + ending).concat("/previews/" + name + ".prv"));
   if (base === "/pix_party") wanted.add("/pix.sav");   // the Pix Party keeps its save under the older name
   return state.entries.filter((e) => e.type === "file" && wanted.has(e.path.toLowerCase())).map((e) => e.path);
-}
-
-function childrenOf(folder) {
-  const children = state.entries.filter((e) => parentOf(e.path) === folder);
-  return children.sort((a, b) => (a.type === b.type ? a.path.localeCompare(b.path, undefined, { sensitivity: "base" }) : a.type === "dir" ? -1 : 1));
-}
-
-function hasChildren(folder) {
-  return state.entries.some((e) => parentOf(e.path) === folder);
 }
 
 // ---- is there a newer firmware --------------------------------------------------------------------------------------------------
@@ -330,7 +365,6 @@ function connectionLost(text) {
   state.board = null;
   state.entries = [];
   state.roms = [];
-  state.folder = "/";
   state.busy = false;
   showConnection(text);
   showUpdateStatus(null);
@@ -465,25 +499,60 @@ async function disconnect() {
 
 // ---- what the buttons do ------------------------------------------------------------------------------------------------------------
 
+// Moves loose games into their family's folder of /roms, their saved games with them. Returns [name, folder] of each one moved.
+// Only freshly uploaded games come here: the board lists a game by what it is wherever its file lies, so the ones already on the
+// card are left where they are (a "Sort into folders" button was taken out the day it was added: the owner, 30 November).
+async function sortIntoFolders(roms) {
+  const moved = [];
+  for (const rom of roms) {
+    const folder = folderFor(rom);
+    if (!folder) continue;
+    const target = join(folder, baseName(rom.path));
+    if (state.entries.some((e) => e.path.toLowerCase() === target.toLowerCase())) continue;   // one of that name is there already
+    const companions = companionsOf(rom.path).filter((file) => !file.startsWith("/previews/"));   // the board makes a new picture
+    await state.board.move(rom.path, target);
+    for (const file of companions) await state.board.move(file, join(folder, baseName(file)));
+    if (state.meetsKind.has(rom.path.toLowerCase())) state.meetsKind.set(target.toLowerCase(), state.meetsKind.get(rom.path.toLowerCase()));
+    moved.push([baseName(withoutBin(rom.path)), folder]);
+  }
+  return moved;
+}
+
+// A ROM goes to /roms, the board says what it is, and it is moved into that family's folder (/roms/iD L ...), where the card has one.
 async function uploadFiles(fileList) {
-  const files = [...fileList].filter((f) => state.showAll || /\.bin$/i.test(f.name));
+  const files = [...fileList].filter((f) => /\.bin$/i.test(f.name));
   if (!files.length) {
-    if (fileList.length) say("Only .bin ROM files can be added here. Tick \"Show all files on the card\" to add other files.", "error");
+    if (fileList.length) say("Only .bin ROM files can be added here.", "error");
     return;
   }
   if (!state.board) return;
   await work("Uploading...", async () => {
-    const folder = state.showAll ? state.folder : "/roms";   // a ROM goes in /roms: the board finds it there and sorts it by what it is
+    const sent = [];
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      const path = join(folder, file.name);
-      if (state.entries.some((e) => e.path.toLowerCase() === path.toLowerCase()) && !confirm(`${path} is already on the card. Replace it?`)) continue;
+      // The same game file anywhere the board looks for games is the one to replace: a second copy would show twice in its list.
+      const there = state.entries.find((e) => e.type === "file" && isGameFile(e.path) && baseName(e.path).toLowerCase() === file.name.toLowerCase());
+      const path = there ? there.path : join("/roms", file.name);
+      if (there && !confirm(`${path} is already on the card. Replace it?`)) continue;
       const bytes = new Uint8Array(await file.arrayBuffer());
+      if (bytes.length >= MEETS_BUILD_OFFSET + 4) {
+        const word = new DataView(bytes.buffer).getUint32(MEETS_BUILD_OFFSET, true);
+        state.meetsKind.set(path.toLowerCase(), ON_BUILDS.has(word));
+      }
       const label = files.length > 1 ? ` (${i + 1} of ${files.length})` : "";
-      await state.board.upload(path, bytes, (done, total) => { say(`Uploading ${file.name}${label}: ${Math.round((done / total) * 100)}%`); setProgress(`Uploading ${file.name}${label}`, (i + done / total) / files.length * 0.9); });
+      await state.board.upload(path, bytes, (done, total) => { say(`Uploading ${file.name}${label}: ${Math.round((done / total) * 100)}%`); setProgress(`Uploading ${file.name}${label}`, (i + done / total) / files.length * 0.85); });
+      sent.push(path.toLowerCase());
     }
+    if (!sent.length) return false;
+    setProgress("Reading your games", 0.85, 0.95);
     await refresh();
-    say("Uploaded.");
+    const fresh = state.roms.filter((r) => sent.includes(r.path.toLowerCase()));
+    const moved = await sortIntoFolders(fresh);
+    if (moved.length) await refresh();
+    const unknown = fresh.filter((r) => !r.game).map((r) => baseName(r.path));
+    const where = moved.length ? " " + moved.map(([name, folder]) => `${name} is in ${folder}.`).join(" ") : "";
+    if (unknown.length) say(`Uploaded, but the Tamacube does not know ${unknown.join(", ")} as a game: it will not be in its game list.${where}`, "error");
+    else say("Uploaded." + where);
   });
 }
 
@@ -492,17 +561,6 @@ async function download(path) {
     const data = await state.board.download(path, (done, total) => { say(`Downloading ${baseName(path)}: ${Math.round((done / total) * 100)}%`); setProgress(`Downloading ${baseName(path)}`, done / total * 0.95); });
     saveBlob(baseName(path), data);
     say(`Downloaded ${baseName(path)}.`);
-  });
-}
-
-async function rename(path) {
-  const answer = prompt("New name, or a whole new path (starting with /) to move it:", baseName(path));
-  if (!answer || answer === baseName(path)) return;
-  const target = answer.startsWith("/") ? answer : join(parentOf(path), answer);
-  await work("Moving...", async () => {
-    await state.board.move(path, target);
-    await refresh();
-    say(`${path} is now ${target}.`);
   });
 }
 
@@ -535,25 +593,6 @@ async function removeGame(rom) {
     for (const file of companions) await state.board.remove(file);
     await refresh();
     say(`Deleted ${baseName(withoutBin(rom.path))}.`);
-  });
-}
-
-async function remove(entry) {
-  const what = entry.type === "dir" ? `the empty folder ${entry.path}` : `${entry.path} (${megabytes(entry.size)})`;
-  if (!confirm(`Delete ${what}?\n\nThis cannot be undone.`)) return;
-  await work("Removing", async () => {
-    await state.board.remove(entry.path);
-    await refresh();
-    say(`Deleted ${entry.path}.`);
-  });
-}
-
-async function newFolder() {
-  const name = prompt("Name of the new folder:");
-  if (!name) return;
-  await work("Making the folder...", async () => {
-    await state.board.makeFolder(name.startsWith("/") ? name : join(state.folder, name));
-    await refresh();
   });
 }
 
@@ -603,7 +642,11 @@ function drawGames(body) {
     }
     const kind = tr.insertCell();
     kind.className = "kind";
-    kind.textContent = rom.game + (playing ? " (playing)" : "");
+    kind.textContent = rom.game ? rom.game + (playing ? " (playing)" : "") : "Not recognised";
+    if (!rom.game) {
+      kind.classList.add("unknown");
+      kind.title = "The Tamacube does not know this file as a game, so it is not in its game list.";
+    }
     const size = tr.insertCell();
     size.className = "size";
     size.textContent = megabytes(rom.size);
@@ -618,40 +661,13 @@ function drawGames(body) {
   }
 }
 
-function drawFiles(body) {
-  headings(["Name", "Size", ""]);
-  const rows = childrenOf(state.folder);
-  if (!rows.length) emptyRow(body, 3, "Nothing here.");
-  for (const entry of rows) {
-    const tr = body.insertRow();
-    const name = tr.insertCell();
-    name.className = "name";
-    name.title = entry.path;
-    if (entry.type === "dir") {
-      const open = button(baseName(entry.path) + "/", () => { state.folder = entry.path; render(); }, locked());
-      open.className = "link";
-      name.append(open);
-    } else {
-      name.textContent = baseName(entry.path);
-    }
-    const size = tr.insertCell();
-    size.className = "size";
-    size.textContent = entry.type === "dir" ? "" : megabytes(entry.size);
-    const actions = tr.insertCell();
-    actions.className = "actions";
-    if (entry.type === "file") actions.append(button("Download", () => download(entry.path), locked()), " ");
-    actions.append(button("Rename / move", () => rename(entry.path), locked()), " ");
-    actions.append(button("Delete", () => remove(entry), locked() || (entry.type === "dir" && hasChildren(entry.path))));
-  }
-}
-
 function render() {
   const connected = !!state.board;
   each(".connect-button", (b) => { b.hidden = connected; b.disabled = locked(); });
   each(".disconnect-button", (b) => { b.hidden = !connected; b.disabled = state.busy; });
   $("install-button").disabled = locked();
   if (state.busy) {   // working: the list stays as it was until the bar is full (work draws it then)
-    for (const id of ["upload-button", "new-folder-button", "refresh-button", "show-all"]) $(id).disabled = true;
+    for (const id of ["upload-button", "refresh-button"]) $(id).disabled = true;
     document.querySelectorAll("#file-rows button").forEach((b) => { b.disabled = true; });
     return;
   }
@@ -662,35 +678,11 @@ function render() {
     $("games-count").textContent = `Connected. ${state.roms.length} game${state.roms.length === 1 ? "" : "s"} on the card.`;
   if (!connected) return;
 
-  $("show-all").checked = state.showAll;
-  $("show-all").disabled = locked();
-  $("new-folder-button").hidden = !state.showAll;
-  $("upload-button").textContent = state.showAll ? "Upload files" : "Upload ROM";
-  $("upload-input").accept = state.showAll ? "" : ".bin";
-  for (const id of ["upload-button", "new-folder-button", "refresh-button"]) $(id).disabled = locked();
-
-  // where we are in the file browser: Card / roms / Meets, each part a link
-  const trail = $("path");
-  trail.hidden = !state.showAll;
-  trail.replaceChildren();
-  if (state.showAll) {
-    let at = "/";
-    const root = button("Card", () => { state.folder = "/"; render(); }, locked());
-    root.className = "link";
-    trail.append(root);
-    for (const part of state.folder.split("/").filter(Boolean)) {
-      at = join(at, part);
-      const target = at;
-      trail.append(" / ");
-      const b = button(part, () => { state.folder = target; render(); }, locked());
-      b.className = "link";
-      trail.append(b);
-    }
-  }
+  for (const id of ["upload-button", "refresh-button"]) $(id).disabled = locked();
 
   const body = $("file-rows");
   body.replaceChildren();
-  if (state.showAll) drawFiles(body); else drawGames(body);
+  drawGames(body);
 }
 
 // ---- wiring -------------------------------------------------------------------------------------------------------------------------
@@ -699,8 +691,6 @@ each(".connect-button", (b) => b.addEventListener("click", () => connect(true, b
 $("show-games").addEventListener("click", () => { state.showGames = true; render(); });
 each(".disconnect-button", (b) => b.addEventListener("click", disconnect));
 $("refresh-button").addEventListener("click", () => work("Reading your games", refresh));
-$("new-folder-button").addEventListener("click", newFolder);
-$("show-all").addEventListener("change", (event) => { state.showAll = event.target.checked; state.folder = "/"; render(); });
 $("upload-button").addEventListener("click", () => $("upload-input").click());
 $("upload-input").addEventListener("change", (event) => { uploadFiles(event.target.files); event.target.value = ""; });
 const drop = $("files");

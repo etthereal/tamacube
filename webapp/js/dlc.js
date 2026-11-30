@@ -1,21 +1,23 @@
-// "Load DLC": connects to the Tama, sees which game it is playing, and puts that game's downloads on the card where its download menu looks
-// (firmware dlc.cpp / dlc_menu.cpp). The sorting is tools/dlc_card.py's, done here in the browser: each download's record says what it is
+// "Load DLC": connects to the Tama, asks which Tamagotchi the downloads are for (the one being played is picked to start with, but any can
+// be: the owner, 30 November) and puts them on the card where that game's download menu looks (firmware dlc.cpp / dlc_menu.cpp). The sorting is tools/dlc_card.py's, done here in the browser: each download's record says what it is
 // (a meal, a snack, a game ...) and goes into that category's folder, and the card's names.txt gets its name. Tama-Go figures (.bin) go to
 // /figures. A file already on the card with the same size is not sent again.
 import { page, cardEntries, refreshCard, runJob, setProgress } from "./files.js";
 import { crc32 } from "./checksums.js";
 
 const $ = (id) => document.getElementById(id);
-const state = { listing: null, game: null, plan: null };
+const state = { listing: null, game: null, playing: null, picked: false, plan: null };   // picked: the owner chose the Tamagotchi by hand
 
 // ---- which game, and where its downloads go -------------------------------------------------------------------------------------------
 // By the board's profile of the running ROM (the "[device]" of its game list), as the firmware picks the folder (game.cpp gameIsIdl ...).
+// what: the files it takes, for the page; menu: where they show on the Tama; asIs: copied as they are (no record inside to sort by).
 const GAMES = {
-  ps: { name: "P's", folder: "/dlc", ext: ".jpg" },
-  idl: { name: "iD L", folder: "/dlc_idl", ext: ".jpg" },
-  id: { name: "iD", folder: "/dlc_id", ext: ".jpg" },
-  "4u": { name: "4U", folder: "/dlc_4u", ext: ".bin" },
-  figures: { name: "Tama-Go", folder: "/figures", ext: ".bin" },
+  ps: { name: "P's", folder: "/dlc", ext: ".jpg", what: "P's downloads and VDP pierces (.jpg)", menu: "Downloads" },
+  idl: { name: "iD L", folder: "/dlc_idl", ext: ".jpg", what: "iD L downloads (.jpg)", menu: "Downloads" },
+  id: { name: "iD", folder: "/dlc_id", ext: ".jpg", what: "iD downloads (.jpg)", menu: "Downloads" },
+  "4u": { name: "4U", folder: "/dlc_4u", ext: ".bin", what: "4U and 4U+ downloads (.bin)", menu: "Downloads" },
+  figures: { name: "Tama-Go", folder: "/figures", ext: ".bin", what: "Tama-Go figures (.bin)", menu: "Load figure", asIs: true },
+  smart: { name: "Smart", folder: "/dlc_smart", ext: ".bin", what: "TamaSma Cards (.bin)", menu: "TamaSma Card", asIs: true },
 };
 function gameOf(device) {
   if (!device) return null;
@@ -25,6 +27,21 @@ function gameOf(device) {
   if (device.startsWith("4u")) return "4u";
   if (device === "tamago") return "figures";
   return null;
+}
+
+// A TamaSma Card is its whole flash chip (tools/smart_cards.py): one of these sizes, with this text at byte 16. Its name is the file's, tidied.
+const SMART_MAGIC = "BANDAINTPD_0_0_0TAMASUMA_TIM0000";
+const SMART_SIZES = new Set([0x20000, 0x40000, 0x80000, 0x100000, 0x200000, 0x400000]);
+async function isSmartCard(file) {
+  if (!SMART_SIZES.has(file.size)) return false;
+  const head = new Uint8Array(await file.slice(0x10, 0x10 + SMART_MAGIC.length).arrayBuffer());
+  return String.fromCharCode(...head) === SMART_MAGIC;
+}
+function smartCardName(entry) {
+  let name = entry.replace(/\.bin$/i, "").replace(/^TamaSmaCard[_ ]*/i, "").replace(/[_ ]*English(V\d+)?$/i, "").replace(/_/g, " ");
+  name = name.replace(/([a-z0-9])(?=[A-Z])/g, "$1 ").replace(/([A-Z])(?=[A-Z][a-z])/g, "$1 ");
+  name = name.replace(/[^A-Za-z0-9 '&+.-]/g, "").replace(/\s+/g, " ").trim();
+  return name.slice(0, 40).trim() || "Card";
 }
 
 // ---- reading a download (tools/dlc_card.py) -----------------------------------------------------------------------------------------
@@ -145,6 +162,11 @@ async function plan(files, game) {
       out.push({ file, card: `${g.folder}/${safe(entry)}` });
       continue;
     }
+    if (game === "smart") {   // and so is a TamaSma Card, under its tidied name
+      if (await isSmartCard(file)) out.push({ file, card: `${g.folder}/${smartCardName(entry)}.bin` });
+      else leftOut["not a TamaSma Card"] = (leftOut["not a TamaSma Card"] || 0) + 1;
+      continue;
+    }
     const top = parts.length > 2 ? parts[1] : "";   // the folder inside the chosen one (a VDP pack)
     const record = extract(new Uint8Array(await file.arrayBuffer()));
     if (!record) { leftOut.damaged++; continue; }
@@ -182,22 +204,48 @@ function say(text, kind = "") {
   box.className = kind;
 }
 
+// The Tamagotchi the downloads are for: one button each, the one being played marked.
+function drawDevices() {
+  const list = $("dlc-device-list");
+  list.replaceChildren();
+  for (const [key, g] of Object.entries(GAMES)) {
+    const label = document.createElement("label");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "dlc-device";
+    radio.value = key;
+    radio.checked = state.game === key;
+    radio.addEventListener("change", () => pick(key, true));
+    label.append(radio, g.name);
+    if (state.playing === key) {
+      const now = document.createElement("small");
+      now.textContent = "playing now";
+      label.append(now);
+    }
+    list.append(label);
+  }
+}
+
+function pick(game, byHand) {
+  if (byHand) state.picked = true;
+  if (game !== state.game) { state.plan = null; say(""); }
+  state.game = game;
+  show();
+  showPlan();
+}
+
 function show() {
   const connected = !!page.board;
-  const game = state.game;
   $("dlc-section").hidden = !connected || !state.listing;
-  if (!connected) { $("dlc-hint").hidden = false; return; }
-  $("dlc-hint").hidden = true;
-  const playing = state.listing && (state.listing.nowPlaying || "");
-  if (!game) {
-    $("dlc-game").textContent = playing ? `Your Tama is playing ${playing}, which has no downloads.` : "Your Tama is not playing a game.";
-    $("dlc-pick").hidden = true;
-    $("dlc-plan").hidden = true;
-    return;
-  }
-  $("dlc-game").textContent = game === "figures" ? `Your Tama is playing the Tama-Go. Choose your figures (.bin files).`
-    : `Your Tama is playing ${playing} (${GAMES[game].name}). Choose a folder of ${GAMES[game].name} downloads, or some files.`;
-  $("dlc-pick").hidden = false;
+  $("dlc-hint").hidden = connected;
+  if (!connected || !state.listing) return;
+  drawDevices();
+  const g = state.game && GAMES[state.game];
+  const playing = state.listing.nowPlaying || "";
+  $("dlc-game").textContent = state.playing ? "" : playing ? `Your Tama is playing ${playing}, which has no downloads. You can still add them for another game.` : "";
+  $("dlc-pick").disabled = !g;
+  $("dlc-what").textContent = g ? `Takes ${g.what}. In a folder, the folders inside it are looked through too.` : "Choose a Tamagotchi first.";
+  $("dlc-files").accept = g ? g.ext : "";
 }
 
 function showPlan() {
@@ -209,7 +257,8 @@ function showPlan() {
     counts[where] = (counts[where] || 0) + 1;
   }
   const rows = Object.keys(counts).sort().map((k) => `<tr><td>${k.replace(/\.bin$/i, "")}</td><td>${counts[k]}</td></tr>`).join("");
-  $("dlc-counts").innerHTML = state.game === "figures" ? `<tr><td>Figures</td><td>${p.files.length}</td></tr>` : rows;
+  const asIs = { figures: "Figures", smart: "TamaSma Cards" }[state.game];
+  $("dlc-counts").innerHTML = asIs ? `<tr><td>${asIs}</td><td>${p.files.length}</td></tr>` : rows;
   const skipped = Object.entries(p.leftOut).filter(([, n]) => n).map(([why, n]) => `${n} ${why}`).join(", ");
   $("dlc-left-out").textContent = skipped ? `Left out: ${skipped}.` : "";
   $("dlc-put").disabled = !p.files.length;
@@ -231,7 +280,7 @@ async function choose(fileList) {
   showPlan();
   await runJob("Sorting your downloads", async () => {
     state.plan = await plan(files, state.game);
-    say(state.plan.files.length ? "" : `No ${GAMES[state.game].name} downloads found in what you chose.`, state.plan.files.length ? "" : "error");
+    say(state.plan.files.length ? "" : `No ${GAMES[state.game].what.replace(/ \(.*$/, "")} found in what you chose.`, state.plan.files.length ? "" : "error");
   }, "dlc");
   showPlan();
 }
@@ -247,13 +296,14 @@ async function putOnTama() {
     // is already there, and a second copy would only show twice in Load figure.
     const baseOf = (path) => path.slice(path.lastIndexOf("/") + 1).toLowerCase();
     const figuresOnCard = new Set(game === "figures" ? [...onCard].map(([path, size]) => `${baseOf(path)}\n${size}`) : []);
+    const asIs = !!GAMES[game].asIs;
     const todo = p.files.filter((f) => onCard.get(f.card.toLowerCase()) !== f.file.size && !figuresOnCard.has(`${baseOf(f.card)}\n${f.file.size}`));
     for (let i = 0; i < todo.length; i++) {
       const { file, card } = todo[i];
       setProgress(`Uploading ${i + 1} of ${todo.length}`, 0.02 + 0.9 * (i / Math.max(1, todo.length)), 0.02 + 0.9 * ((i + 1) / todo.length));
       await board.upload(card, new Uint8Array(await file.arrayBuffer()));
     }
-    if (game !== "figures" && p.names.length) {   // the card's names.txt: this game's names, the new ones added to the ones already there
+    if (!asIs && p.names.length) {   // the card's names.txt: this game's names, the new ones added to the ones already there
       setProgress("Saving the names", 0.93, 0.98);
       const path = `${GAMES[game].folder}/names.txt`;
       let lines = [];
@@ -265,7 +315,7 @@ async function putOnTama() {
     setProgress("Reading the card", 0.98, 0.99);
     await refreshCard();   // what is on the card now: a second press skips what this one put there
     const sent = todo.length, already = p.files.length - todo.length;
-    say(`Done: ${sent} put on your Tama${already ? `, ${already} were already there` : ""}. On the Tama they are in the menu under ${game === "figures" ? "Load figure" : "Downloads"}.`);
+    say(`Done: ${sent} put on your Tama${already ? `, ${already} were already there` : ""}. On the Tama, open ${game === "smart" ? "the Smart" : `a ${GAMES[game].name} game`}: they are in the menu under ${GAMES[game].menu}.`);
   }, "dlc");
 }
 
@@ -273,12 +323,11 @@ window.addEventListener("tamacube:listing", (event) => {
   state.listing = event.detail;
   const path = (state.listing && state.listing.nowPlayingPath || "").toLowerCase();
   const file = path && state.listing.files.find((f) => f.path.toLowerCase() === path);
-  const game = gameOf(file && file.device);
-  if (game !== state.game) { state.plan = null; showPlan(); }
-  state.game = game;
-  show();
+  state.playing = gameOf(file && file.device);
+  // The game being played is the one picked, until the owner picks one by hand: that choice stays while the board is connected.
+  pick(state.picked ? state.game : state.playing || state.game, false);
 });
-window.addEventListener("tamacube:disconnected", () => { state.listing = null; state.game = null; state.plan = null; showPlan(); show(); say(""); });
+window.addEventListener("tamacube:disconnected", () => { state.listing = null; state.game = null; state.playing = null; state.picked = false; state.plan = null; showPlan(); show(); say(""); });
 
 $("dlc-folder-button").addEventListener("click", () => $("dlc-folder").click());
 $("dlc-files-button").addEventListener("click", () => $("dlc-files").click());
