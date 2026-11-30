@@ -1,0 +1,12 @@
+#pragma once
+
+// Shake the board hard to save a screenshot of the game on the card (/screenshots/shot_NNNN.bmp, the 384x384 picture area). The board's
+// motion sensor (QMI8658 at 0x6B on the shared I2C bus) is only read while the screen is on, and no game sees it, so nothing a game does
+// can be set off by it (30 November: every key is a game key, and holding C for the menu presses C in the game first).
+// Boards without the sensor (the devkit) find no chip and the whole thing stays off.
+
+#include <stdint.h>
+
+void shakeStep(uint32_t ms);  // from every game loop's pass: reads the sensor, and takes and saves a screenshot a few rows at a time
+void shakeTest();            // serial e: the sensor's id and one reading
+void shakeShootNow();        // serial o: a screenshot as if shaken

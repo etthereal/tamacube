@@ -15,6 +15,7 @@
 #include "game.h"
 #include "lifecycle.h"
 #include "link.h"
+#include "shake.h"
 
 constexpr uint32_t SLOW_CPU_MHZ = 80, FAST_CPU_MHZ = 240;
 constexpr double GO_SLOW_BELOW_LOAD = 0.20, GO_FAST_ABOVE_LOAD = 0.55;  // busy fraction of the last second
@@ -206,6 +207,7 @@ static void updateDimming(bool onBattery, uint32_t ms) {
 }
 
 void powerSaveTick() {
+  shakeStep(millis());  // shake for a screenshot (shake.cpp): every game loop passes through one of the three power steps
   static uint32_t bootMs = millis(), batteryCheckedAt = 0, lowLoadSince = 0, naps = 0, sleeps = 0, lastLogSave = 0, lastBatteryLog = 0;
   static bool slow = false, onBattery = false;
   static uint64_t totalIdleUs = 0, napUs = 0, sleepUs = 0, reportStart = 0, windowStart = 0, windowIdleStart = 0;
@@ -470,6 +472,7 @@ void powerTestNote(const char *note) {
 constexpr uint32_t MEETS_SETTLE_MS = 300;
 
 void powerIdleStep(bool toyAsleep, bool rest) {
+  shakeStep(millis());
   static uint32_t bootMs = millis(), batteryCheckedAt = 0, asleepSince = 0;
   static bool slow = false, onBattery = false;
   const uint32_t ms = millis();
@@ -533,6 +536,7 @@ void powerIdleStep(bool toyAsleep, bool rest) {
 // screen coming on or a pass that fell behind), and on battery the board light-sleeps in 50 ms slices with the speaker amplifier off. The loops make up up to 100 ms
 // of toy time per pass, so nothing is lost. With the screen on nothing changes: 240 MHz and delay(1), as before.
 void powerMonoStep(bool dark, bool caughtUp) {
+  shakeStep(millis());
   static uint32_t bootMs = millis(), batteryCheckedAt = 0, darkSince = 0, behindAt = 0;
   static bool slow = false, onBattery = false;
   static uint64_t windowStart = 0, windowIdleUs = 0;

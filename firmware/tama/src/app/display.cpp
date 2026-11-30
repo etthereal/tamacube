@@ -113,6 +113,9 @@ void displayFollowGameBacklight(uint8_t scale) {
 static BandOverlay overlay = nullptr;
 static bool *overlayActive = nullptr;
 static uint16_t *captureDst = nullptr;
+// captureDst as it was when the picture being drawn began (renderLcd): a capture asked for halfway through a picture (the push runs on
+// the other core) waits for the next one, which is drawn whole, instead of saving a half-copied picture
+static uint16_t *captureNow = nullptr;
 static bool captureComplete = false;
 
 constexpr uint8_t MADCTL_REG = 0x36;
@@ -286,7 +289,7 @@ static void renderTamago(bool force) {
   };
   for (int g = 0; g < BANDS; g++) {
     const int top = g * BAND_DST;
-    bool dirty = force || captureDst;
+    bool dirty = force || captureNow;
     for (int r = 0; r < BAND_DST && !dirty; r++) {
       const int key = rowKey(top + r);
       if (key >= 1000 ? iconsChanged : key >= 0 && memcmp(&picture[key * TAMAGO_W], &previous[key * TAMAGO_W], TAMAGO_W))
@@ -331,8 +334,8 @@ static void renderTamago(bool force) {
     applyPixelGrid(top, 8, 2, PICTURE_TOP, PICTURE_H, gridColour);
     if (overlay && overlayActive && *overlayActive)
       overlay(displayBand, LCD_Y0 + top);
-    if (captureDst) {
-      memcpy(captureDst + (size_t)g * BAND_DST * LCD_PX, displayBand, (size_t)BAND_DST * LCD_PX * 2);
+    if (captureNow) {
+      memcpy(captureNow + (size_t)g * BAND_DST * LCD_PX, displayBand, (size_t)BAND_DST * LCD_PX * 2);
       if (g == BANDS - 1)
         captureComplete = true;
     }
@@ -378,7 +381,7 @@ static void renderE0c6(bool force) {
   };
   for (int g = 0; g < BANDS; g++) {
     const int top = g * BAND_DST;
-    bool dirty = force || captureDst;
+    bool dirty = force || captureNow;
     for (int r = 0; r < BAND_DST && !dirty; r++) {
       const int key = rowKey(top + r);
       if (key >= 1000 ? iconsChanged : key >= 0 && memcmp(&picture[key * E0C6_W], &previous[key * E0C6_W], E0C6_W))
@@ -423,8 +426,8 @@ static void renderE0c6(bool force) {
     applyPixelGrid(top, E0C6_SCALE, 3, E0C6_PICTURE_TOP, E0C6_PICTURE_H, gridColour);
     if (overlay && overlayActive && *overlayActive)
       overlay(displayBand, LCD_Y0 + top);
-    if (captureDst) {
-      memcpy(captureDst + (size_t)g * BAND_DST * LCD_PX, displayBand, (size_t)BAND_DST * LCD_PX * 2);
+    if (captureNow) {
+      memcpy(captureNow + (size_t)g * BAND_DST * LCD_PX, displayBand, (size_t)BAND_DST * LCD_PX * 2);
       if (g == BANDS - 1)
         captureComplete = true;
     }
@@ -541,8 +544,9 @@ bool displayPictureLit() {
 void renderLcd(bool force) {
   if (webSession)  // the notice is up: the picture waits behind it
     return;
+  captureNow = captureDst;
   if (game.isTamago || game.isE0c6) {
-    if (!panelOn() && !captureDst) {  // the screen timer turned it off: black once, then nothing to draw
+    if (!panelOn() && !captureNow) {  // the screen timer turned it off: black once, then nothing to draw
       bezelUpdate(false);
       if (!monoPaintedDark || force)
         gfx->fillRect(LCD_X0, LCD_Y0, LCD_PX, LCD_PX, RGB565_BLACK);
@@ -573,7 +577,9 @@ void renderLcd(bool force) {
     force = true;
     prevFlags = flags;
   }
-  if (!lit && !force && !captureDst)  // dark and already painted black: nothing the game does can change the panel
+  if (captureNow)  // a capture takes every band: drawing only the changed ones never reached the last on a still picture (30 November)
+    force = true;
+  if (!lit && !force && !captureNow)  // dark and already painted black: nothing the game does can change the panel
     return;
 
   constexpr int BANDS = PANEL_H / BAND_SRC;
@@ -589,8 +595,8 @@ void renderLcd(bool force) {
     }
     if (overlay && overlayActive && *overlayActive && lit)
       overlay(displayBand, LCD_Y0 + g * BAND_DST);
-    if (captureDst) {
-      memcpy(captureDst + (size_t)g * BAND_DST * LCD_PX, displayBand, (size_t)BAND_DST * LCD_PX * 2);
+    if (captureNow) {
+      memcpy(captureNow + (size_t)g * BAND_DST * LCD_PX, displayBand, (size_t)BAND_DST * LCD_PX * 2);
       if (g == BANDS - 1)
         captureComplete = true;
     }
