@@ -192,6 +192,10 @@ static void cmdTouchCalibration(int) {
 // The picture as the handheld drew it, 128x128 RGB565 (plus the petting hearts for Plus Color).
 static void cmdScreenshot(int) {
   static uint16_t *image = nullptr;
+  // In PSRAM: it is kept for the next capture, and 42 KB of internal memory taken for good left the Meets' Bluetooth radio too little
+  // to start (COM6, 30 November: 69 KB free after a few captures, the radio refused)
+  if (!image)
+    image = (uint16_t *)heap_caps_malloc(GRAM_W * GRAM_H * 2, MALLOC_CAP_SPIRAM);
   if (!image)
     image = (uint16_t *)heap_caps_malloc(GRAM_W * GRAM_H * 2, MALLOC_CAP_8BIT);
   int w = 0, h = 0;
