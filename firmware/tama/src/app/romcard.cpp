@@ -79,8 +79,8 @@ static bool cardHeldByRom() {
 }
 
 // The card's name for a PC (cardlabel.h): looked at on the first mount after start-up, before any file is open. Report only until it has
-// been checked on a real card (30 November).
-constexpr bool CARD_LABEL_RENAME = false;
+// been checked on a real card: COM6, 30 November: FAT32 at sector 16384, "bootfs" in the boot sector and entry 0 of the top folder.
+constexpr bool CARD_LABEL_RENAME = true;
 
 bool cardMount() {
   cardSpi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
