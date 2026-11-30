@@ -7,6 +7,7 @@
 #include "../core/linkff.h"
 #include "../core/psspin.h"
 #include "../core/nfcspin.h"
+#include "../core/recsearch.h"
 #include "audio.h"
 #include "battery_meter.h"
 #include "boardtime.h"
@@ -314,94 +315,29 @@ static void tickPeripherals(bool *hold) {
 constexpr uint32_t NFC_DRIVER_4UP = 0x0252C400, NFC_DRIVER_4U = 0x024F4250;
 static void *nfcSpinMemory = nullptr;
 
-// The 4U's record search: up to 100 entries of 100 bytes, about 18 instructions each, called all the time. It was three quarters of what ran during an
-// attention call, which then played 30% slow: the toy is about 5 times this interpreter, and no time was left. It only reads, and is done here in one go.
-constexpr uint16_t RECORD_SEARCH_CODE[] = {
-    0x3084, 0x2A64, 0x1903, 0x6806, 0x0A25, 0xC004, 0x3084, 0x6814, 0x190F, 0x6814, 0x0906, 0x6824, 0x6804, 0x1807, 0x1F15, 0x2E74,
-    0x190A, 0x2E74, 0x1F12, 0x7014, 0x2E74, 0x1F06, 0x7024, 0x2E74, 0x1F03, 0x7084, 0x7044, 0x6804, 0x190B, 0x2A95, 0x1908, 0x6809,
-    0x0C06, 0x1F06, 0x6015, 0x7014, 0x6804, 0x1802, 0x6C00, 0x6800, 0x1806, 0x6413, 0xC001, 0x6648, 0x6803, 0x0AD3};
-constexpr uint32_t RECORD_SEARCH_DONE = sizeof RECORD_SEARCH_CODE;  // the "cmp r0,0" after the loop
-constexpr uint32_t RECORD_ENTRY_CYCLES = 25;  // measured in verify mode
-constexpr uint32_t RECORD_MAX_INDEX = 99;
-static uint32_t recordSearchPc = 1;  // an address no code runs from until the search is found
-static int recordSearchMode = 1;     // 0 off, 1 on, 2 verify: the real code runs and is compared
-static uint32_t recordCalls = 0, recordEntries = 0, recordOk = 0, recordBad = 0;
-static uint64_t recordVerifyCycles = 0, recordVerifyEntries = 0;
-static struct { bool active; uint32_t sp, r0, r3, r5, r8, entries; uint64_t cycles; } recordVerify;
+// The record search of the P's and the 4U: 150 / 100 records of 100 bytes in the flash, about 18 instructions each, looked through all the
+// time (the P's 20 times a second in its room, 137 times a second with an egg waiting). It was three quarters of what ran during the 4U's
+// attention call, which then played 30% slow, and 75% of the P's egg screen. The P's attention call played 1.6 times slow for the same
+// reason (30 November: the game wakes itself for the call and searches 0.47 M instructions a second for over a second, the board
+// manages 0.3, and the sound follows the game's clock). The records that change nothing are passed natively, cycle for cycle what the
+// game's code takes (core/recsearch.h).
+constexpr uint32_t RECORD_SEARCH_LO = 0x02400000, RECORD_SEARCH_HI = 0x02430000;  // where both games have it
 
 static void findRecordSearch() {
-  const int words = sizeof RECORD_SEARCH_CODE / sizeof RECORD_SEARCH_CODE[0];
-  recordSearchPc = 1;
-  recordVerify.active = false;
-  for (uint32_t a = 0x02400000; a < 0x02430000; a += 2) {
-    int k = 0;
-    while (k < words && mem_read16(E, a + 2 * k) == RECORD_SEARCH_CODE[k])
-      k++;
-    if (k == words) {
-      recordSearchPc = a;
-      Serial.printf("[emu] record search at %08x\n", (unsigned)a);
-      return;
-    }
-  }
-}
-
-static void stepRecordSearch() {
-  if (recordVerify.active && E->pc == recordSearchPc + RECORD_SEARCH_DONE && E->sp == recordVerify.sp) {
-    const bool same = E->r[0] == recordVerify.r0 && E->r[3] == recordVerify.r3 && E->r[5] == recordVerify.r5 && E->r[8] == recordVerify.r8;
-    same ? recordOk++ : recordBad++;
-    recordVerifyCycles += E->cycles - recordVerify.cycles;
-    recordVerifyEntries += recordVerify.entries;
-    recordVerify.active = false;
-    return;
-  }
-  if (E->pc != recordSearchPc || !recordSearchMode || recordVerify.active || (E->pending_irq && E->f_ie) || E->r[3] > RECORD_MAX_INDEX)
-    return;
-  const uint32_t r6 = E->r[6], r7 = E->r[7], r9 = E->r[9];
-  uint32_t r0 = 0xFFFFFFFF, r3 = E->r[3], r5 = E->r[5], r8 = E->r[8], entries = 0;
-  for (;;) {
-    entries++;
-    if (mem_read32(E, r8) == r6 || (int32_t)r6 < 0) {
-      const int32_t kind = (int32_t)mem_read32(E, r8 + 4);
-      if (kind == 0 || kind == 1 || kind == 2) {
-        if (r7 & (kind == 0 ? 2 : kind == 1 ? 8 : 4)) {
-          if (r5 == r9 || (int32_t)r9 < 0)
-            r0 = 0;
-          else
-            r5++;
-        }
-      } else if (r7 & 1) {
-        r0 = 0;
-      }
-      if (r0 == 0)
-        break;
-    }
-    r3--;
-    r8 -= 0x64;
-    if ((int32_t)r3 < 0)
-      break;
-  }
-  if (r0 == 0 || r5 != E->r[5])
-    return;  // something matched (rare, and never seen in verify): the real code handles it
-  recordCalls++;
-  recordEntries += entries;
-  if (recordSearchMode == 2) {
-    recordVerify = {true, E->sp, r0, r3, r5, r8, entries, E->cycles};
-    return;
-  }
-  E->r[0] = r0;
-  E->r[3] = r3;
-  E->r[5] = r5;
-  E->r[8] = r8;
-  E->pc = recordSearchPc + RECORD_SEARCH_DONE;
-  E->cycles += entries * RECORD_ENTRY_CYCLES;
+  const bool oneCycleTiming = GAME_CONFIGS[game.configRow].timing[0] == 0;
+  if (E->dev.rom_base <= RECORD_SEARCH_LO && RECORD_SEARCH_HI <= E->dev.rom_base + E->dev.rom_size &&
+      recsearch_init(E, RECORD_SEARCH_LO, RECORD_SEARCH_HI, oneCycleTiming))
+    Serial.printf("[emu] record search at %08x (r%d, r%d, r%d)\n", (unsigned)recsearch.pc, recsearch.ptr, recsearch.res, recsearch.idx);
+  else
+    recsearch.pc = 1;  // an address no code runs from
 }
 
 void emulationCycleRecordSearch() {
-  recordSearchMode = recordSearchMode == 1 ? 2 : recordSearchMode == 2 ? 0 : 1;
-  recordVerify.active = false;
-  recordOk = recordBad = 0;
-  recordVerifyCycles = recordVerifyEntries = 0;
-  Serial.printf("[emu] record search: %s\n", recordSearchMode == 1 ? "native" : recordSearchMode == 2 ? "verify" : "off");
+  recsearch.mode = recsearch.mode == 1 ? 2 : recsearch.mode == 2 ? 0 : 1;
+  recsearch.verify.active = 0;
+  recsearch.ok = recsearch.bad = recsearch.cycles_off = 0;
+  recsearch.verify_cycles = recsearch.verify_entries = 0;
+  Serial.printf("[emu] record search: %s\n", recsearch.mode == 1 ? "native" : recsearch.mode == 2 ? "verify" : "off");
 }
 
 // ---- the firmware's flash writes, done in one step -------------------------------------------------------------------------------
@@ -804,8 +740,8 @@ static void stepOnce(bool traced) {
       fastForwards++;
   }
   nfcspin_delay(E);
-  if (E->pc == recordSearchPc || recordVerify.active)
-    stepRecordSearch();
+  if (E->pc == recsearch.pc || recsearch.verify.active)
+    recsearch_step(E, lw.fast ? TICK_CYCLES_LINK : TICK_CYCLES);
   if (E->pc == flashOnePc || E->pc == flashBlockPc || flashVerify.active)
     stepFlashRoutines();
   if (loopCount && atFlashLoop())
@@ -899,7 +835,25 @@ static void followGameBacklight() {
     Serial.printf("[game] backlight lit %u of %u: panel at %u of 255 of the Brightness setting\n", (unsigned)(period - dark), (unsigned)period,
                   (unsigned)constrain(level, 1u, 255u));
   }
-  displayFollowGameBacklight((uint8_t)constrain(level, 1u, 255u));
+  const uint8_t scale = (uint8_t)constrain(level, 1u, 255u);
+  displayFollowGameBacklight(scale);
+  // Kept for the game's next start (game.cpp gameApplyConfig), once it has stood for two seconds: a bar moved through several steps on
+  // the BRIGHTNESS screen is written once, at the step it ends on.
+  static uint32_t keptFor = 0, standingSince = 0;
+  static uint8_t kept = 0, standing = 0;
+  if (keptFor != game.hash) {
+    keptFor = game.hash;
+    kept = gameSavedBacklight();
+    standing = kept;
+  }
+  if (scale != standing) {
+    standing = scale;
+    standingSince = millis();
+  } else if (scale != kept && millis() - standingSince > 2000) {
+    kept = scale;
+    gameSaveSetting("gbl", scale);
+    Serial.printf("[game] backlight level %u kept for the next start\n", (unsigned)scale);
+  }
 }
 
 static void pollKeys(uint64_t nowUs) {
@@ -951,11 +905,12 @@ static void printStats(uint32_t ms, uint64_t nowUs) {
   Serial.printf("   idle visits=%u hits=%u idleticks=%u\n", (unsigned)idleDetector.visits, (unsigned)idleDetector.hits,
                 (unsigned)idleDetector.ticks_idle);
   idleDetector.visits = idleDetector.hits = idleDetector.ticks_idle = 0;
-  if (recordCalls) {
-    Serial.printf("   record search mode %d calls %u entries %u ok %u bad %u cycles/entry %.1f\n", recordSearchMode, (unsigned)recordCalls,
-                  (unsigned)recordEntries, (unsigned)recordOk, (unsigned)recordBad,
-                  recordVerifyEntries ? (double)recordVerifyCycles / recordVerifyEntries : 0.0);
-    recordCalls = recordEntries = 0;
+  if (recsearch.calls) {
+    Serial.printf("   record search mode %d passes %u records %u ok %u bad %u cycles off %u cycles/record %.1f\n", recsearch.mode,
+                  (unsigned)recsearch.calls, (unsigned)recsearch.entries, (unsigned)recsearch.ok, (unsigned)recsearch.bad,
+                  (unsigned)recsearch.cycles_off,
+                  recsearch.verify_entries ? (double)recsearch.verify_cycles / recsearch.verify_entries : 0.0);
+    recsearch.calls = recsearch.entries = 0;
   }
   if (nfcspin.wait_skips || nfcspin.ticks_skipped || nfcspin.delay_skips) {
     Serial.printf("   nfc spin: ticks passed %u, loops stilled %u (compared %u), answer waits %u, delays %u\n", (unsigned)nfcspin.ticks_skipped,
@@ -1185,10 +1140,10 @@ void emulationBegin() {
     const int loops = nfcspin_init(E, !strcmp(E->dev.name, "4u") ? NFC_DRIVER_4UP : NFC_DRIVER_4U, nfcSpinMemory);
     Serial.printf("[spin] NFC driver: %s, answer wait at %08x, %d polling loops\n", nfcspin.enabled ? "found" : "NOT FOUND (it runs as it is)",
                   (unsigned)nfcspin.wait_pc, loops);
-    findRecordSearch();
   } else {
     nfcspin.enabled = 0;
   }
+  findRecordSearch();
   hle_big_cyc = 0;
   if (!irlog)
     irlog = (uint16_t *)heap_caps_calloc(2048, 2, MALLOC_CAP_SPIRAM);  // IR pulse log, serial 'R'

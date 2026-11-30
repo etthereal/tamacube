@@ -179,12 +179,8 @@ static void drawRows(uint16_t *canvas, int selected) {
     menuLookRow(ROW_TOP + (i - scrollTop) * rowH(), rowH(), i == selected, LABELS[row], value, row == ROW_POWER_OFF && powerOffArmed);
   }
   // Under the rows: only a warning, or what to do when something is missing (the owner, 24 November: no lines that describe a
-  // row); over the B key: what B does there.
-  const char *word = "change";
+  // row); over the B key: one word on every row.
   switch (PAGE_ROWS[page][selected]) {
-    case ROW_GAME:
-      word = "open";
-      break;
     case ROW_VERSION: {
       const PixGame &other = gameAt((gameIndex() + 1) % gameCount());
       char hint[64];
@@ -192,28 +188,16 @@ static void drawRows(uint16_t *canvas, int selected) {
         snprintf(hint, sizeof hint, "%s is not on the card.", other.romPath);
         menuLookHelp(hint, nullptr, true);
       }
-      word = "switch";
       break;
     }
     case ROW_CAMERA:
       if (!cameraCount())  // nothing to show the toy yet: where pictures go
         menuLookHelp("Add pictures to /pix_camera.");
-      word = "next";
       break;
-    case ROW_SETTINGS:
-      word = "open";
-      break;
-    case ROW_USB:
-      word = "start";
-      break;
-    case ROW_BACK:
-      word = "back";
-      break;
-    case ROW_POWER_OFF:
-      word = "turn off";
+    default:
       break;
   }
-  menuLookHints(word);
+  menuLookHints(MENU_CHOOSE_WORD);
 }
 
 // Before the board leaves the toy: every page it changed goes into /pix_party.bin, then its state into /pix.sav (it goes on from there
@@ -447,9 +431,9 @@ static void drawPreview(uint16_t *canvas, int selected) {
 
 static const char *listTitle();
 
-// What B does on the selected row of the game list: a family or folder opens, a game is played.
-static const char *listKeyWord(int selected) {
-  return list && list->rowCount && list->rows[selected] < 0 ? "open" : "play";
+// B's word on the game list: the same on every row (board_menu_look.h).
+static const char *listKeyWord(int) {
+  return MENU_CHOOSE_WORD;
 }
 
 static void drawGameList(uint16_t *canvas, int selected, int scroll, const char *note) {

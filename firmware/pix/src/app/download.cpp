@@ -107,11 +107,11 @@ static const DownloadItem *runList() {
   uiSetTarget(canvas);
   const DownloadItem *chosen = nullptr;
   for (;;) {
-    const int group = pickFrom(canvas, "Download", DOWNLOAD_GROUP_COUNT, lastGroup, groupLabel, groupValue, "open");
+    const int group = pickFrom(canvas, "Download", DOWNLOAD_GROUP_COUNT, lastGroup, groupLabel, groupValue, MENU_CHOOSE_WORD);
     if (group < 0)
       break;
     lastGroup = groupShown = group;
-    const int item = pickFrom(canvas, DOWNLOAD_GROUPS[group].name, DOWNLOAD_GROUPS[group].count, lastItem[group], itemLabel, nullptr, "download");
+    const int item = pickFrom(canvas, DOWNLOAD_GROUPS[group].name, DOWNLOAD_GROUPS[group].count, lastItem[group], itemLabel, nullptr, MENU_CHOOSE_WORD);
     if (item < 0)
       continue;
     lastItem[group] = item;

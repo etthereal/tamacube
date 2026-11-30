@@ -1,5 +1,7 @@
 #include "board_menu.h"
 
+#include <Preferences.h>
+
 constexpr uint32_t REPEAT_AFTER_MS = 450, REPEAT_EVERY_MS = 90;  // holding A runs down a long list
 
 // ---- the C key's hold box (board_menu.h) ----
@@ -91,4 +93,16 @@ bool menuSerialKey(int ch) {
     return true;
   }
   return false;
+}
+
+// ---- the Menu colour (board_menu.h) ----
+void menuAccentEnsureLoaded() {
+  if (menuAccentKnown)
+    return;
+  Preferences nvs;
+  uint8_t index = 0;
+  if (nvs.begin("tama", true))  // the namespace every app keeps its settings in
+    index = nvs.getUChar(MENU_ACCENT_KEY, 0);
+  nvs.end();
+  menuLookSetAccent(index);
 }
