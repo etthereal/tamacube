@@ -41,15 +41,15 @@ constexpr uint32_t NOTE_SHOWN_MS = 1800;
 // The menu as the Tamagotchi app's (the owner's layout, 19 November): Game selection, the game's own things (its version and camera
 // picture), Settings (a page of its own), Power off. No Emulation settings: the Pix has none yet. "Load files via USB" above Settings,
 // as in the Tamagotchi app (the owner, 28 November): seven rows now, six shown, the rest by scrolling as in that app.
-enum Row { ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_USB, ROW_SETTINGS, ROW_POWER_OFF, ROW_BRIGHTNESS, ROW_VOLUME, ROW_BACK, ROW_COUNT };
+enum Row { ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_USB, ROW_SETTINGS, ROW_POWER_OFF, ROW_BRIGHTNESS, ROW_VOLUME, ROW_COLOUR, ROW_BACK, ROW_COUNT };
 static const char *const LABELS[ROW_COUNT] = {"Game selection", "Pix version", "Camera picture", "Load files via USB", "Settings",
-                                              "Power off", "Brightness", "Volume", "Back"};
+                                              "Power off", "Brightness", "Volume", "Menu colour", "Back"};
 enum Page { PAGE_MENU, PAGE_SETTINGS, PAGE_COUNT };
 constexpr int PAGE_ROWS_MAX = 8;
 constexpr int MENU_ROWS_SHOWN = 6;  // of the menu's own page, as in the Tamagotchi app
 static const int8_t PAGE_ROWS[PAGE_COUNT][PAGE_ROWS_MAX] = {
     {ROW_GAME, ROW_VERSION, ROW_CAMERA, ROW_USB, ROW_SETTINGS, ROW_POWER_OFF, ROW_BACK, -1},  // Back on the menu itself, last: on with the game (the owner, 24 November)
-    {ROW_BRIGHTNESS, ROW_VOLUME, ROW_BACK, -1},
+    {ROW_BRIGHTNESS, ROW_VOLUME, ROW_COLOUR, ROW_BACK, -1},
 };
 static const char *const PAGE_TITLES[PAGE_COUNT] = {"Tamagotchi Pix", "Settings"};  // the menu is the game's: its name is the title
 static int page = PAGE_MENU;
@@ -100,6 +100,7 @@ static bool usbArmed = false;           // the same for "Load files via USB": it
 static uint16_t *panelCache = nullptr;  // the dimmed picture and the panel are slow to draw: kept, so a key press only redraws the rows
 
 void menuBegin() {
+  menuLookSetAccent(prefs.getUChar(MENU_ACCENT_KEY, 0));  // the Menu colour (the same in every app)
   brightness = prefs.getUChar(BRIGHTNESS_KEY, BRIGHTNESS_DEFAULT);
   if (brightness < BRIGHTNESS_MIN || brightness > BRIGHTNESS_MAX)
     brightness = BRIGHTNESS_DEFAULT;
@@ -171,6 +172,8 @@ static void drawRows(uint16_t *canvas, int selected) {
       snprintf(value, sizeof value, "%d%%", brightness * 20);  // 20..100%, as in the Tamagotchi app
     else if (row == ROW_VOLUME)
       snprintf(value, sizeof value, "%s", soundVolumeName());
+    else if (row == ROW_COLOUR)
+      snprintf(value, sizeof value, "%s", menuLookAccentName());
     else if ((row == ROW_POWER_OFF && powerOffArmed) || (row == ROW_USB && usbArmed))
       snprintf(value, sizeof value, "Press B again");
     menuLookRow(ROW_TOP + (i - scrollTop) * rowH(), rowH(), i == selected, LABELS[row], value, row == ROW_POWER_OFF && powerOffArmed);
@@ -689,6 +692,9 @@ void menuRun() {
         prefs.putUChar(BRIGHTNESS_KEY, (uint8_t)brightness);
       } else if (row == ROW_VOLUME) {
         soundNextVolume();
+      } else if (row == ROW_COLOUR) {  // the selection's colour in every app (board_menu_look.h)
+        menuLookSetAccent((menuAccentIndex + 1) % MENU_ACCENT_COUNT);
+        prefs.putUChar(MENU_ACCENT_KEY, menuAccentIndex);
       } else if (row == ROW_USB) {
         if (!usbArmed) {
           usbArmed = true;  // the first press asks, the second saves and restarts into the Tamagotchi app's USB drive

@@ -10,7 +10,9 @@ constexpr int POINTS[4][2] = {{60, 60}, {420, 60}, {420, 420}, {60, 420}};
 constexpr float MAX_FIT_ERROR_PX = 30;  // a bigger error means a mis-tap: start again
 constexpr int SAMPLES_PER_POINT = 30;
 static bool calibrationFirstRun = false;  // the first-run setup's step: the crosses say where to do it again
-constexpr uint16_t COLOUR_TARGET = MENU_ACCENT, COLOUR_SAVE = MENU_ACCENT, COLOUR_INK = MENU_ON_ACCENT;  // the menus' colours (board_menu_look.h)
+constexpr uint16_t COLOUR_INK = MENU_ON_ACCENT;  // the menus' colours (board_menu_look.h)
+#define COLOUR_TARGET MENU_ACCENT  // (the Menu colour setting: read when it is drawn)
+#define COLOUR_SAVE MENU_ACCENT
 
 // Least squares fit of v = a*rx + b*ry + c over n points (solved by Cramer's rule). False when the points are degenerate.
 static bool fitPlane(const float *rx, const float *ry, const float *v, int n, float *out) {

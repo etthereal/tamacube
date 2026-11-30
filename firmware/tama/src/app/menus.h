@@ -42,3 +42,5 @@ uint8_t menuKeysPoll(MenuKeys *k);  // MENU_* bits: what the keys ask for on thi
 // Call every pass of the main loop: opens the menu once C has been held alone for 2 seconds. If the owner picks another
 // game this saves and restarts into it (and does not return); otherwise it resumes the game. True if the menu was shown.
 bool menuCheckHold();
+// The Menu colour saved in Settings (board_menu_look.h): call once at the start, before anything draws a menu.
+void menuLoadLook();

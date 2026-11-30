@@ -42,14 +42,14 @@ constexpr uint8_t IMAGE_MAGIC = 0xE9;
 // The menu as the Tamagotchi app's (the owner's layout, 19 November): Game selection, the game's own things (here the TamaSma Card),
 // Settings, Power off; Settings is a page of its own. (No "Emulation settings" page: the owner, 24 November, "unneeded"; its one
 // setting, Speed, is on the Settings page.) "Load files via USB" above Settings, as in the Tamagotchi app (the owner, 28 November).
-enum Row { ROW_GAME, ROW_CARD, ROW_USB, ROW_SETTINGS, ROW_POWER_OFF, ROW_BRIGHTNESS, ROW_VOLUME, ROW_SPEED, ROW_BACK, ROW_COUNT };
+enum Row { ROW_GAME, ROW_CARD, ROW_USB, ROW_SETTINGS, ROW_POWER_OFF, ROW_BRIGHTNESS, ROW_VOLUME, ROW_SPEED, ROW_COLOUR, ROW_BACK, ROW_COUNT };
 static const char *const LABELS[ROW_COUNT] = {"Game selection", "TamaSma Card", "Load files via USB", "Settings", "Power off",
-                                              "Brightness", "Volume", "Speed", "Back"};
+                                              "Brightness", "Volume", "Speed", "Menu colour", "Back"};
 enum Page { PAGE_MENU, PAGE_SETTINGS, PAGE_COUNT };
 constexpr int PAGE_ROWS_MAX = 7;
 static const int8_t PAGE_ROWS[PAGE_COUNT][PAGE_ROWS_MAX] = {
     {ROW_GAME, ROW_CARD, ROW_USB, ROW_SETTINGS, ROW_POWER_OFF, ROW_BACK, -1},  // Back on the menu itself, last: on with the game (the owner, 24 November)
-    {ROW_BRIGHTNESS, ROW_VOLUME, ROW_SPEED, ROW_BACK, -1},
+    {ROW_BRIGHTNESS, ROW_VOLUME, ROW_SPEED, ROW_COLOUR, ROW_BACK, -1},
 };
 static const char *const PAGE_TITLES[PAGE_COUNT] = {"Tamagotchi Smart", "Settings"};  // the menu is the game's: its name is the title
 static int page = PAGE_MENU;
@@ -78,6 +78,7 @@ static char *cardNote = nullptr;  // why the last card could not be put in, show
 static uint16_t *panelCache = nullptr;  // the dimmed game and the panel are slow to draw: kept, so a key press only redraws the rows
 
 void menuBegin() {
+  menuLookSetAccent(prefs.getUChar(MENU_ACCENT_KEY, 0));  // the Menu colour (the same in every app)
   brightness = prefs.getUChar(BRIGHTNESS_KEY, BRIGHTNESS_DEFAULT);
   if (brightness < BRIGHTNESS_MIN || brightness > BRIGHTNESS_MAX)
     brightness = BRIGHTNESS_DEFAULT;
@@ -141,6 +142,8 @@ static void drawRows(uint16_t *canvas, int selected) {
       snprintf(value, sizeof value, "%d%%", brightness * 20);  // 20..100%, as in the Tamagotchi app
     else if (row == ROW_VOLUME)
       snprintf(value, sizeof value, "%s", soundVolumeName());
+    else if (row == ROW_COLOUR)
+      snprintf(value, sizeof value, "%s", menuLookAccentName());
     else if ((row == ROW_POWER_OFF && powerOffArmed) || (row == ROW_USB && usbArmed))
       snprintf(value, sizeof value, "Press B again");
     // the card row has nothing beside it: a card's name ran into the label (the card list marks the one that is in)
@@ -711,6 +714,9 @@ void menuRun() {
         prefs.putUChar(BRIGHTNESS_KEY, (uint8_t)brightness);
       } else if (row == ROW_VOLUME) {
         soundNextVolume();
+      } else if (row == ROW_COLOUR) {  // the selection's colour in every app (board_menu_look.h)
+        menuLookSetAccent((menuAccentIndex + 1) % MENU_ACCENT_COUNT);
+        prefs.putUChar(MENU_ACCENT_KEY, menuAccentIndex);
       } else if (row == ROW_USB) {
         if (!usbArmed) {
           usbArmed = true;  // the first press asks, the second saves and restarts into the Tamagotchi app's USB drive

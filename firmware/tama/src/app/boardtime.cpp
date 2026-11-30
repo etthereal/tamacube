@@ -8,7 +8,8 @@
 #include <board_menu_look.h>
 
 // The menus' colours (board_menu_look.h): the field being set in the one colour with black digits, the others grey.
-constexpr uint16_t COLOUR_KEY = MENU_QUIET, COLOUR_BOX = MENU_TRACK, COLOUR_ACTIVE = MENU_ACCENT;
+constexpr uint16_t COLOUR_KEY = MENU_QUIET, COLOUR_BOX = MENU_TRACK;
+#define COLOUR_ACTIVE MENU_ACCENT  // (the Menu colour setting: read when it is drawn)
 constexpr uint32_t SERIAL_KEY_MS = 150, REPEAT_DELAY_MS = 450, REPEAT_EVERY_MS = 90, SKIP_HOLD_MS = 1500;
 
 static const char *const MONTHS[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
