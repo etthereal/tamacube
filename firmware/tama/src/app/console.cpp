@@ -32,6 +32,7 @@
 #include "../e0c6/e0c6_glue.h"
 #include "spinwait.h"
 #include "shake.h"
+#include "cardlabel.h"
 #include <TamaBoard.h>
 #include <board_games.h>
 #include "version.h"
@@ -534,6 +535,7 @@ static const struct Command {
     {'h', ANY, cmdHelp, "this list"},
     {'v', ANY, cmdVersion, "version, build time and the running game"},
     {'e', ANY, [](int) { shakeTest(); }, "motion sensor: its id and one reading (shake for a screenshot)"},
+    {'i', ANY, [](int) { cardLabelCheck(false); }, "the card's name for a PC, and where it is kept (reads only)"},
     {'o', ANY, [](int) { shakeShootNow(); }, "screenshot to the card now, as if shaken (/screenshots)"},  // (not n: f's 'next piece')
     {'a', ANY, cmdInjectKey, "press key A (also b, c)"},
     {'b', ANY, cmdInjectKey, ""},

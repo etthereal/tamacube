@@ -13,6 +13,9 @@
 #include "display.h"
 #include "game.h"
 #include "layout.h"
+#include <esp_rom_crc.h>
+#define PNG_WRITER_IMPLEMENTATION
+#include "png_writer.h"
 
 namespace {
 
@@ -92,7 +95,7 @@ bool readStrength(float *g) {
   return true;
 }
 
-// ---- the screenshot: the picture area caught on its next push, then written out as a 24-bit BMP a band of rows per pass ------------
+// ---- the screenshot: the picture area caught on its next push, then written out as a PNG a few rows per pass ------------
 enum class Shot : uint8_t { Idle, Catching, Writing };
 Shot shot = Shot::Idle;
 uint16_t *picture = nullptr;  // LCD_PX x LCD_PX, RGB565, in PSRAM (kept for the next one)
@@ -105,6 +108,14 @@ char path[40];
 // a second and a half, with the game running all through.
 constexpr uint32_t WRITE_BUDGET_US = 2000, WRITE_GAP_MS = 8;
 uint32_t nextWriteMs = 0, saveStartMs = 0, longestStepUs = 0;
+// PNG (the owner, 30 November: a BMP was 442 KB, the same picture as a PNG ~10-30 KB): png_writer.h packs a row at a time
+constexpr size_t PNG_OUT_BYTES = 16384;
+PngWriter png;
+uint8_t pngPrevious[LCD_PX * 3];
+uint8_t *pngOut = nullptr;  // PSRAM, kept
+uint32_t pngCrc(uint32_t crc, const uint8_t *data, size_t n) {
+  return esp_rom_crc32_le(crc, data, (uint32_t)n);
+}
 
 void startShot(const char *why) {
   if (shot != Shot::Idle)
@@ -134,7 +145,7 @@ void gameStem(char *stem, size_t size) {
     strlcpy(stem, "screen", size);
 }
 
-// /screenshots/<game>_NNNN.bmp, numbered per game (the owner, 30 November): the first free number, looked for from the last one this
+// /screenshots/<game>_NNNN.png, numbered per game (the owner, 30 November): the first free number, looked for from the last one this
 // game used since the board started
 bool openFile() {
   if (!SD.exists("/screenshots"))
@@ -146,50 +157,62 @@ bool openFile() {
   unsigned number = strcmp(stem, lastStem) ? 0 : lastNumber;
   do {
     number++;
-    snprintf(path, sizeof path, "/screenshots/%s_%04u.bmp", stem, number);
+    snprintf(path, sizeof path, "/screenshots/%s_%04u.png", stem, number);
   } while (number < 9999 && SD.exists(path));
   strlcpy(lastStem, stem, sizeof lastStem);
   lastNumber = number;
+  if (!pngOut)
+    pngOut = (uint8_t *)heap_caps_malloc(PNG_OUT_BYTES, MALLOC_CAP_SPIRAM);
+  if (!pngOut)
+    return false;
   out = SD.open(path, FILE_WRITE);
   if (!out)
     return false;
-  const uint32_t rowBytes = LCD_PX * 3, imageBytes = rowBytes * LCD_PX, fileBytes = 54 + imageBytes;
-  uint8_t h[54] = {'B', 'M'};
-  auto put32 = [&](int at, uint32_t v) {
-    for (int i = 0; i < 4; i++)
-      h[at + i] = (uint8_t)(v >> (8 * i));
-  };
-  put32(2, fileBytes);
-  put32(10, 54);
-  put32(14, 40);
-  put32(18, LCD_PX);
-  put32(22, (uint32_t)-LCD_PX);  // negative height: rows top to bottom
-  h[26] = 1;
-  h[28] = 24;
-  put32(34, imageBytes);
-  put32(38, 2835);  // 72 dpi
-  put32(42, 2835);
-  return out.write(h, sizeof h) == sizeof h;
+  uint8_t header[33];
+  const size_t n = pngHeader(header, LCD_PX, LCD_PX, pngCrc);
+  pngBegin(&png, LCD_PX, pngPrevious, pngOut, PNG_OUT_BYTES);
+  return out.write(header, n) == n;
+}
+
+// What the PNG writer has packed so far, as an IDAT chunk
+bool flushPng() {
+  if (!png.outLen)
+    return true;
+  uint8_t head[8], tail[4];
+  pngChunkHead(head, "IDAT", png.outLen);
+  const uint32_t crc = pngChunkCrc("IDAT", png.out, png.outLen, pngCrc);
+  tail[0] = (uint8_t)(crc >> 24), tail[1] = (uint8_t)(crc >> 16), tail[2] = (uint8_t)(crc >> 8), tail[3] = (uint8_t)crc;
+  const bool ok = out.write(head, 8) == 8 && out.write(png.out, png.outLen) == png.outLen && out.write(tail, 4) == 4;
+  png.outLen = 0;
+  return ok;
 }
 
 void writeSomeRows() {
   static uint8_t line[LCD_PX * 3];
   const int64_t t0 = esp_timer_get_time();
-  while (rowsLeft > 0 && esp_timer_get_time() - t0 < WRITE_BUDGET_US) {
+  bool ok = true;
+  while (ok && rowsLeft > 0 && esp_timer_get_time() - t0 < WRITE_BUDGET_US) {
     const int r = LCD_PX - rowsLeft;
     const uint16_t *src = picture + (size_t)r * LCD_PX;
     for (int x = 0; x < LCD_PX; x++) {
       const uint16_t c = src[x];
-      line[3 * x] = (uint8_t)((c & 0x1F) << 3 | (c & 0x1F) >> 2);                 // blue
+      line[3 * x] = (uint8_t)((c >> 11) << 3 | (c >> 11) >> 2);                    // red
       line[3 * x + 1] = (uint8_t)(((c >> 5) & 0x3F) << 2 | ((c >> 5) & 0x3F) >> 4);  // green
-      line[3 * x + 2] = (uint8_t)((c >> 11) << 3 | (c >> 11) >> 2);                // red
+      line[3 * x + 2] = (uint8_t)((c & 0x1F) << 3 | (c & 0x1F) >> 2);              // blue
     }
-    if (out.write(line, sizeof line) != sizeof line) {
-      rowsLeft = -1;
-      break;
-    }
+    pngAddRow(&png, line);
     rowsLeft--;
+    if (png.outLen > PNG_OUT_BYTES - 4096)  // a row packs into ~1.3 KB at most: room for the next
+      ok = flushPng();
   }
+  if (ok && rowsLeft == 0) {
+    pngFinish(&png);
+    ok = flushPng() && out.write(PNG_IEND, sizeof PNG_IEND) == sizeof PNG_IEND;
+  } else if (ok) {
+    ok = flushPng();
+  }
+  if (!ok)
+    rowsLeft = -1;
   const uint32_t took = (uint32_t)(esp_timer_get_time() - t0);
   if (took > longestStepUs)
     longestStepUs = took;
