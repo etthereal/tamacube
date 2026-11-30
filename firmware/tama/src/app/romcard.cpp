@@ -24,6 +24,7 @@
 #include "lifecycle.h"
 #include "snapshot.h"
 #include "tamago.h"
+#include "cardlabel.h"
 
 // Which handheld a ROM file is: its reset vector, read from the file's vector table.
 const RomProfile ROM_PROFILES[] = {
@@ -77,11 +78,26 @@ static bool cardHeldByRom() {
   return romOpened && !romInFlash;
 }
 
+// The card's name for a PC (cardlabel.h): looked at on the first mount after start-up, before any file is open. Report only until it has
+// been checked on a real card: COM6, 30 November: FAT32 at sector 16384, "bootfs" in the boot sector and entry 0 of the top folder.
+constexpr bool CARD_LABEL_RENAME = true;
+
 bool cardMount() {
   cardSpi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
   if (!SD.begin(SD_CS, cardSpi, CARD_CLOCK_HZ)) {
     cardSpi.end();
     return false;
+  }
+  static bool labelLooked = false;
+  if (!labelLooked) {
+    labelLooked = true;
+    if (cardLabelCheck(CARD_LABEL_RENAME)) {  // renamed: mounted again, so nothing keeps the old sectors
+      SD.end();
+      if (!SD.begin(SD_CS, cardSpi, CARD_CLOCK_HZ)) {
+        cardSpi.end();
+        return false;
+      }
+    }
   }
   return true;
 }
