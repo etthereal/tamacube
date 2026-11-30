@@ -222,13 +222,32 @@ void shotStep(uint32_t ms) {
   }
 }
 
+// Settings > Shake screenshot: read from NVS once, written when the row changes it
+int8_t enabledCache = -1;
+bool enabledNow() {
+  if (enabledCache < 0)
+    enabledCache = prefs.getBool("shakeshot", true) ? 1 : 0;
+  return enabledCache == 1;
+}
+
 }  // namespace
+
+bool shakeAvailable() {
+  return chipFound();
+}
+bool shakeEnabled() {
+  return enabledNow();
+}
+void shakeSetEnabled(bool on) {
+  enabledCache = on ? 1 : 0;
+  prefs.putBool("shakeshot", on);
+}
 
 void shakeStep(uint32_t ms) {
   shotStep(ms);
   if (!chipFound())
     return;
-  setAwake(panelOn());  // only with the screen on: a dark screen has nothing worth a picture, and the sensor sleeps
+  setAwake(panelOn() && enabledNow());  // only with the screen on (a dark screen has nothing worth a picture) and the setting on
   if (chip != Chip::Awake || ms - lastReadMs < READ_EVERY_MS)
     return;
   lastReadMs = ms;
