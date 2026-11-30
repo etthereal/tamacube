@@ -9,6 +9,7 @@
 #include "app.h"
 #include "audio.h"
 #include "display.h"
+#include "game.h"
 #include "layout.h"
 
 namespace {
@@ -24,8 +25,9 @@ constexpr float LSB_PER_G = 4096.0f;                // at +-8 g
 // A shake: the strength (all three axes together, in g) goes above PEAK_G and back under CALM_G, PEAKS_NEEDED times within WINDOW_MS.
 // Walking, a bag or a tap on the keys stays well under 2.5 g; shaking hard by hand goes over 3.
 constexpr float PEAK_G = 2.5f, CALM_G = 1.6f;
-constexpr int PEAKS_NEEDED = 4;
-constexpr uint32_t WINDOW_MS = 1500, READ_EVERY_MS = 16, COOLDOWN_MS = 3000;
+// Two (the owner, 30 November: four was too many). Measured on COM6: a hard shake by hand peaks at 2.5-5.4 g, a few times a second.
+constexpr int PEAKS_NEEDED = 2;
+constexpr uint32_t WINDOW_MS = 1000, READ_EVERY_MS = 16, COOLDOWN_MS = 3000;
 
 enum class Chip : uint8_t { Unknown, Missing, Asleep, Awake };
 Chip chip = Chip::Unknown;
@@ -113,17 +115,35 @@ void startShot(const char *why) {
   shot = Shot::Catching;
 }
 
+// The running game's file name without folder or extension ("/ps_en.bin" -> "ps_en"), only letters, digits, - and _
+void gameStem(char *stem, size_t size) {
+  const char *name = strrchr(game.path, '/');
+  name = name ? name + 1 : game.path;
+  size_t n = 0;
+  for (; *name && *name != '.' && n + 1 < size; name++)
+    if (isalnum((unsigned char)*name) || *name == '-' || *name == '_')
+      stem[n++] = *name;
+  stem[n] = 0;
+  if (!n)
+    strlcpy(stem, "screen", size);
+}
+
+// /screenshots/<game>_NNNN.bmp, numbered per game (the owner, 30 November): the first free number, looked for from the last one this
+// game used since the board started
 bool openFile() {
   if (!SD.exists("/screenshots"))
     SD.mkdir("/screenshots");
-  uint16_t number = prefs.getUShort("shotno", 0);
-  for (int tries = 0; tries < 10000; tries++) {
-    number = (uint16_t)(number % 9999 + 1);
-    snprintf(path, sizeof path, "/screenshots/shot_%04u.bmp", (unsigned)number);
-    if (!SD.exists(path))
-      break;
-  }
-  prefs.putUShort("shotno", number);
+  static char lastStem[24] = "";
+  static unsigned lastNumber = 0;
+  char stem[24];
+  gameStem(stem, sizeof stem);
+  unsigned number = strcmp(stem, lastStem) ? 0 : lastNumber;
+  do {
+    number++;
+    snprintf(path, sizeof path, "/screenshots/%s_%04u.bmp", stem, number);
+  } while (number < 9999 && SD.exists(path));
+  strlcpy(lastStem, stem, sizeof lastStem);
+  lastNumber = number;
   out = SD.open(path, FILE_WRITE);
   if (!out)
     return false;
