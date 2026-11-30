@@ -590,7 +590,7 @@ static const struct Command {
     {'P', EPSON, [](int) { eventLogPrint(); }, "tone and key event log"},
     {'X', EPSON, cmdSpinToggle, "polling-loop skipping on / off"},
     {'H', EPSON, cmdHleToggle, "native renderer on / off"},
-    {'E', EPSON, [](int) { emulationCycleRecordSearch(); }, "4U: record search native / verify / off"},
+    {'E', EPSON, [](int) { emulationCycleRecordSearch(); }, "P's / 4U: record search native / verify / off"},
     {'@', EPSON, [](int) { emulationCycleFlashWrites(); }, "iD / iD L / P's / 4U: flash writes native / verify / off"},
     {'%', EPSON, cmdRedrawCost, "%<percent>: native redraw cost"},
     {'p', EPSON, cmdPokeOrCall, "p AAAAAA=VV: poke a byte"},

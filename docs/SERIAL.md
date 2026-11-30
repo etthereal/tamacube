@@ -38,7 +38,7 @@ to get the list for the running game (this file is the same list). Some commands
 | `N` `w` `M` `D` | * | the game's clock, LCD registers, disassemble the IR helpers, CPU state |
 | `&` `=` | * | P's, iD L, iD and 4U downloads: `&/path` installs the download in that file on the card; `=` lists the stores |
 | `d` `g` | * | iD L downloads: dump the store / write a page (`tools/dev/dlc`) |
-| `E` | * | 4U and 4U+: record search native / verify (the real code runs and is compared) / off, until the next restart |
+| `E` | * | P's, 4U and 4U+: record search native / verify (the real code runs and is compared) / off, until the next restart |
 | `@` | * | iD, iD L, P's, 4U: the firmware's flash writes native / verify / off, until the next restart |
 | `M` `S` `G` | # | Meets: speed test, mark a save page changed, dump the save area |
 | `M` | | Tama-Go / Friends: core speed test on a copy of the game (3 s of toy time from power-on and from the running game) |
