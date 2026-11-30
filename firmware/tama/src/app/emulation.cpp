@@ -835,7 +835,25 @@ static void followGameBacklight() {
     Serial.printf("[game] backlight lit %u of %u: panel at %u of 255 of the Brightness setting\n", (unsigned)(period - dark), (unsigned)period,
                   (unsigned)constrain(level, 1u, 255u));
   }
-  displayFollowGameBacklight((uint8_t)constrain(level, 1u, 255u));
+  const uint8_t scale = (uint8_t)constrain(level, 1u, 255u);
+  displayFollowGameBacklight(scale);
+  // Kept for the game's next start (game.cpp gameApplyConfig), once it has stood for two seconds: a bar moved through several steps on
+  // the BRIGHTNESS screen is written once, at the step it ends on.
+  static uint32_t keptFor = 0, standingSince = 0;
+  static uint8_t kept = 0, standing = 0;
+  if (keptFor != game.hash) {
+    keptFor = game.hash;
+    kept = gameSavedBacklight();
+    standing = kept;
+  }
+  if (scale != standing) {
+    standing = scale;
+    standingSince = millis();
+  } else if (scale != kept && millis() - standingSince > 2000) {
+    kept = scale;
+    gameSaveSetting("gbl", scale);
+    Serial.printf("[game] backlight level %u kept for the next start\n", (unsigned)scale);
+  }
 }
 
 static void pollKeys(uint64_t nowUs) {

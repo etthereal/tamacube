@@ -81,6 +81,13 @@ void gameSaveSetting(const char *name, uint8_t value) {
   prefs.putUChar(settingKey(name), value);
 }
 
+// The game's own backlight level as it was last seen running ("gbl<hash>", emulation.cpp followGameBacklight keeps it): 255 for a game
+// that has none, or whose level has not been seen yet.
+uint8_t gameSavedBacklight() {
+  const uint8_t level = prefs.getUChar(settingKey("gbl"), 255);
+  return level ? level : 255;
+}
+
 // The border ("bez") and its brightness ("bzl") are kept per game, or, with "bzall" set (Settings > Border for: All games), once for the
 // whole board under the bare names.
 bool gameBorderShared() {
@@ -151,7 +158,10 @@ void gameApplyConfig() {
   if (gameSettings.brightness < BRIGHTNESS_MIN || gameSettings.brightness > BRIGHTNESS_MAX)
     gameSettings.brightness = 3;
   gameSettings.touchOff = prefs.getUChar(settingKey("tch"), 0);  // the 4U and 4U+: "Disable touch screen"
-  displaySetGameBacklight(255);  // a game with a backlight of its own says so once it runs (meets.cpp)
+  // The game's own backlight level: what it was when the game last ran, so the screen comes on at the brightness it will have. Assumed
+  // full until the game was seen setting it, every start showed the picture at 100 % of the Brightness setting and dropped to the game's
+  // level a moment later (the owner, 30 November). The Meets / On says its level itself once it runs (meets.cpp) and is never saved: 255.
+  displaySetGameBacklight(gameSavedBacklight());
   boardLoadingPanelTake();  // at the start the loading screen's task is still drawing its bar: one at a time on the panel
   gfx->setBrightness(displayBrightnessFull());
   boardLoadingPanelGive();
