@@ -28,7 +28,7 @@ static void drawDirectionScreen(uint16_t *canvas) {
   if (firstRun)
     menuLookHelp("This can be changed later in Settings.");
   uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "flip", MENU_QUIET);
-  uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, "confirm", MENU_QUIET);
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, MENU_CHOOSE_WORD, MENU_QUIET);
   if (firstRun)
     uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y, "flip", MENU_QUIET);
   else  // the Settings row: C held goes back with its filling box, as in every menu (the owner, 30 November)
@@ -124,7 +124,7 @@ static void drawColourScreen(uint16_t *canvas) {
   if (firstRun)
     menuLookHelp("This can be changed later in Settings.");
   uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "next", MENU_QUIET);
-  uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, "confirm", MENU_QUIET);
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, MENU_CHOOSE_WORD, MENU_QUIET);
   uiPush(canvas, 0, UI_H);
 }
 

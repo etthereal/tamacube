@@ -53,3 +53,36 @@ void menuSerialInject(uint8_t keys, uint32_t ms);
 uint8_t menuSerialKeys();  // the MENU_KEY_* bits a serial key is holding down now
 // One byte read inside a menu: a / b / c / C as above. True if it was one of them ('U' is the caller's: it has the canvas).
 bool menuSerialKey(int ch);
+
+// ---- the Menu colour -----------------------------------------------------------------------------------------------------------------
+// RGB565 from 8-bit parts: the formula of every app's uiRgb (ui.h), here so that nothing below needs an app's ui.h.
+constexpr uint16_t boardRgb(int r, int g, int b) {
+  return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+// The one colour: the selection, marks and loading bars. Settings > Menu colour picks it (the owner, 29 November: these seven from the
+// mock-ups); egg yellow, the owner's pick of 24 November, is the default. All are light, so the text on them stays black. Kept in NVS
+// under MENU_ACCENT_KEY in the "tama" namespace every app shares: one choice for all four apps. Each app calls menuLookSetAccent with
+// the saved number once at its start.
+struct MenuAccentPreset {
+  const char *name;
+  uint16_t colour;
+};
+inline constexpr MenuAccentPreset MENU_ACCENTS[] = {
+    {"Egg yellow", boardRgb(255, 212, 71)}, {"Pink", boardRgb(255, 143, 200)},  {"Mint", boardRgb(127, 230, 180)}, {"Sky blue", boardRgb(110, 200, 255)},
+    {"Lavender", boardRgb(187, 166, 255)},  {"Orange", boardRgb(255, 160, 64)}, {"White", boardRgb(242, 242, 242)}};
+inline constexpr int MENU_ACCENT_COUNT = (int)(sizeof MENU_ACCENTS / sizeof MENU_ACCENTS[0]);
+inline constexpr const char *MENU_ACCENT_KEY = "mcol";
+inline uint8_t menuAccentIndex = 0;
+inline uint16_t MENU_ACCENT = MENU_ACCENTS[0].colour;
+inline bool menuAccentKnown = false;  // an app has set it, or menuAccentEnsureLoaded has read it
+inline void menuLookSetAccent(int index) {
+  menuAccentIndex = (uint8_t)(index >= 0 && index < MENU_ACCENT_COUNT ? index : 0);
+  MENU_ACCENT = MENU_ACCENTS[menuAccentIndex].colour;
+  menuAccentKnown = true;
+}
+// Reads the saved choice unless it is known already: the loading screen (board_loading.h) comes up before the Smart and Pix apps
+// read their settings, and its bar is drawn in this colour.
+void menuAccentEnsureLoaded();
+inline const char *menuLookAccentName() {
+  return MENU_ACCENTS[menuAccentIndex].name;
+}

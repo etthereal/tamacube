@@ -22,7 +22,7 @@ struct Page {
 const Page PAGES[] = {
     {"Welcome!", {"Your Tamacube is ready."}, 0, {}, false, false},
     {"The menu", {"Hold C for 1.5 seconds.", "Opens the menu in any game.", "Try it now."}, KEY_C, {nullptr, nullptr, "hold"}, true, false},
-    {"In the menus", {"Hold C to go back."}, KEY_A | KEY_B | KEY_C, {"down", "choose", "up"}, false, false},
+    {"In the menus", {"Hold C to go back."}, KEY_A | KEY_B | KEY_C, {"down", "select", "up"}, false, false},
     {"Menu colour", {}, 0, {}, false, true},
     {"Games and DLC", {"They live on the SD card.", "Add more with the web app", "or Load files via USB."}, 0, {}, false, false},
     {"Saving and power", {"Progress saves by itself.", "Power off is in the menu.", "B wakes it up."}, KEY_B, {nullptr, "wake", nullptr}, false, false},

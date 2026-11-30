@@ -361,9 +361,9 @@ static void drawPreview(uint16_t *canvas, int selected) {
   // played.
 }
 
-// What B does on the selected row of the game list: a family or folder opens, a game is played.
-static const char *listKeyWord(int selected) {
-  return rowCount && rows[selected] < 0 ? "open" : "play";
+// B's word on the game list: the same on every row (board_menu_look.h).
+static const char *listKeyWord(int) {
+  return MENU_CHOOSE_WORD;
 }
 
 static void drawGameList(uint16_t *canvas, int selected, int scroll, bool full) {
@@ -709,14 +709,14 @@ static void drawUsbScreen(uint16_t *canvas, UsbScreen screen) {
     case USB_INTRO:
       menuLookEmpty("Use the card on a PC", "Plug the board into a computer to copy", "games and downloads onto the card.",
                     "The game pauses until you finish.");
-      menuLookHints("start", false);
+      menuLookHints(MENU_CHOOSE_WORD, false);
       break;
     case USB_STARTING:
       menuLookEmpty(usbForOtherApp ? "Starting..." : "Saving your game...", "");
       break;
     case USB_NO_CARD:
       menuLookEmpty("No card found", "Put the microSD card in the board.");
-      menuLookHints("try again", false);
+      menuLookHints(MENU_CHOOSE_WORD, false);
       break;
     // Every screen that can be left has "hold: back" and its filling box, as every menu has (the owner, 30 November); a short press
     // of C does nothing here any more, so a drive in use is not ended by a brush of the key.
@@ -908,27 +908,9 @@ static void keepSelectionShown(int selected) {
   scrollTop = menuLookScroll(selected, shownRows(), visibleCount);
 }
 
-// What B does on a row: the word over the B key.
-static const char *rowKeyWord(int row) {
-  switch (row) {
-    case ROW_GAME:
-    case ROW_BEZEL:
-    case ROW_DOWNLOADS:
-    case ROW_FIGURE:
-    case ROW_USB:
-    case ROW_SETTINGS:
-    case ROW_DIRECTION:
-    case ROW_TOUCH_CAL:
-    case ROW_TUTORIAL:
-      return "open";
-    case ROW_POWER_OFF:
-      return "turn off";
-    case ROW_BACK:
-    case ROW_CLOSE:
-      return "back";
-    default:
-      return "change";
-  }
+// The word over the B key: the same on every row (board_menu_look.h).
+static const char *rowKeyWord(int) {
+  return MENU_CHOOSE_WORD;
 }
 
 // The game's name as the game list gives it on a row of its own ("P's", "iD L 15th", "ON Fairy"), not its file's ("ps_en"): the
@@ -1067,7 +1049,7 @@ static void drawBorderList(uint16_t *canvas, int selected, int scroll, bool full
     uiText(UI_FONT_BODY, MENU_GAME_TEXT_X, baseline, cut, on ? MENU_ON_ACCENT : MENU_TEXT);
     uiTextRight(UI_FONT_SMALL, MENU_RIGHT, baseline - 1, tag, on ? MENU_ON_ACCENT : MENU_QUIET);
   }
-  menuLookHints("use");
+  menuLookHints(MENU_CHOOSE_WORD);
 }
 
 // Returns true when another border was chosen (it is saved: this game's, or every game's, as the Border for setting says).

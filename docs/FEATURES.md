@@ -69,6 +69,6 @@ After the setup comes a six-page tour (`src/app/tutorial.cpp`, once: NVS `tutdon
 *Settings -> Tutorial* shows it again): the menu (holding C fills the C key for the 1.5 s it takes), the menus' keys, games and DLC on the
 SD card, saving and power. B next, C back, C held skips it.
 
-In every menu of every app, holding C for "back" shows "hold: back" in a box that fills from the left over the 1.2 s hold and empties
+On every list of rows in every app the word over B is "select", whatever the row does. In every menu of every app, holding C for "back" shows "hold: back" in a box on the key hints' own line (level with "down" and "select") that fills from the left over the 1.2 s hold and empties
 slowly after an early let-go; it shows only after C has been down 150 ms, so a tap for "up" never shows it (TamaBoard `board_menu.cpp`
 keeps the level, `board_menu_look.h` draws it, each app's `ui.cpp` `menuHoldRedraw` redraws that corner).

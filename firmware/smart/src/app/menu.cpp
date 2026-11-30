@@ -149,31 +149,10 @@ static void drawRows(uint16_t *canvas, int selected) {
     // the card row has nothing beside it: a card's name ran into the label (the card list marks the one that is in)
     menuLookRow(ROW_TOP + i * rowH(), rowH(), i == selected, LABELS[row], value, row == ROW_POWER_OFF && powerOffArmed);
   }
-  // Under the rows: only a warning (the owner, 24 November: no lines that describe a row); over the B key: what B does there.
-  const char *word = "change";
-  switch (PAGE_ROWS[page][selected]) {
-    case ROW_GAME:
-      word = "open";
-      break;
-    case ROW_CARD:
-      if (cardNote[0])
-        menuLookHelp(cardNote, nullptr, true);
-      word = "open";
-      break;
-    case ROW_SETTINGS:
-      word = "open";
-      break;
-    case ROW_USB:
-      word = "start";
-      break;
-    case ROW_BACK:
-      word = "back";
-      break;
-    case ROW_POWER_OFF:
-      word = "turn off";
-      break;
-  }
-  menuLookHints(word);
+  // Under the rows: only a warning (the owner, 24 November: no lines that describe a row); over the B key: one word on every row.
+  if (PAGE_ROWS[page][selected] == ROW_CARD && cardNote[0])
+    menuLookHelp(cardNote, nullptr, true);
+  menuLookHints(MENU_CHOOSE_WORD);
 }
 
 // Testing: serial 'U' inside the menu sends "[ui]#" + the 480 x 480 RGB565 canvas.
@@ -485,9 +464,9 @@ static void drawPreview(uint16_t *canvas, int selected) {
 
 static const char *listTitle();
 
-// What B does on the selected row of the game list: a family or folder opens, a game is played.
-static const char *listKeyWord(int selected) {
-  return list && list->rowCount && list->rows[selected] < 0 ? "open" : "play";
+// B's word on the game list: the same on every row (board_menu_look.h).
+static const char *listKeyWord(int) {
+  return MENU_CHOOSE_WORD;
 }
 
 static void drawGameList(uint16_t *canvas, int selected, int scroll, const char *note) {

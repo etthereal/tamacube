@@ -417,7 +417,7 @@ static void drawItems(uint16_t *canvas, const Category &category, int selected, 
     usageText(category, status, sizeof status);  // how many of this type are in the game, of how many fit: the count alone
     menuLookHelp(status);
   }
-  menuLookHints(itemCount ? "install" : nullptr, itemCount > 0);
+  menuLookHints(itemCount ? MENU_CHOOSE_WORD : nullptr, itemCount > 0);
 }
 
 static void runCategory(uint16_t *canvas, const Category &category) {
@@ -558,7 +558,7 @@ static void drawRemoveTypes(uint16_t *canvas, int selected, int scroll, bool ful
     snprintf(count, sizeof count, "%d", dlcStoreUsed(store));
     menuLookRow(LIST_TOP + r * ROW_H, ROW_H, i == selected, dlcStoreName(store), count);
   }
-  menuLookHints("open");
+  menuLookHints(MENU_CHOOSE_WORD);
 }
 
 static void drawInstalled(uint16_t *canvas, int store, int selected, int scroll, bool armed, bool full) {
@@ -572,7 +572,7 @@ static void drawInstalled(uint16_t *canvas, int store, int selected, int scroll,
     const bool asking = i == selected && armed;  // the first press asks, in red; the second removes
     menuLookRow(LIST_TOP + r * ROW_H, ROW_H, i == selected, installedItems[i].name, asking ? "Press B again" : "", asking);
   }
-  menuLookHints("remove");
+  menuLookHints(MENU_CHOOSE_WORD);
 }
 
 // One type's items. Returns when the owner goes back, or when the last of them has been removed.
@@ -671,7 +671,7 @@ static void drawMain(uint16_t *canvas, int selected, int scroll, bool full) {
       usageText(categories[i], usage, sizeof usage);
     menuLookRow(LIST_TOP + r * ROW_H, ROW_H, i == selected, i == rowRemove ? "Remove items" : categories[i].label, usage);
   }
-  menuLookHints("open");
+  menuLookHints(MENU_CHOOSE_WORD);
 }
 
 void dlcMenuRun(uint16_t *given) {
