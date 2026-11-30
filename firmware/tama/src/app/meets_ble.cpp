@@ -78,11 +78,13 @@ int selfTestLeft = 0, selfTestRounds = 0, selfTestStep = 0;
 uint32_t selfTestAtMs = 0;
 size_t selfTestFirstFree = 0, selfTestFirstLargest = 0;
 
-void toGame(const uint8_t *bytes, size_t length) {  // from any task
+// The Bluetooth task waits up to a second for room: a write from the central is answered only once its data is queued, so a fast
+// central is slowed to the game's pace instead of losing bytes, and a link's end is not lost behind a full queue either.
+void toGame(const uint8_t *bytes, size_t length, uint32_t waitMs = 1000) {  // from any task
   Message m;
   m.length = (uint8_t)length;
   memcpy(m.bytes, bytes, length);
-  if (fromRadio && xQueueSend(fromRadio, &m, 0) != pdTRUE)
+  if (fromRadio && xQueueSend(fromRadio, &m, pdMS_TO_TICKS(waitMs)) != pdTRUE)
     lostForGame = lostForGame + 1;
 }
 
@@ -259,6 +261,23 @@ void handleFromGame(const Message &m) {
       advertising = false;
       Serial.println("[meets-ble] advertising off");
     }
+  } else if (b[1] == 0x40 && m.length >= 11) {  // the link's timing: interval min / max (1.25 ms), latency, timeout (10 ms)
+    // The game asks for this right after a central connects (25 40 08: 10-20 ms, latency 0, 6 s). Ignored until 30 November, the
+    // link kept the central's own interval: a DOWNLOAD (43.5 KB in 20-byte writes) took 3 min 36 s at ~10 writes/s, against about a
+    // minute with a real Meets. The central may still say no; meetsBleTick prints what the link runs at.
+    if (radioUp && connected) {
+      ble_gap_upd_params params = {};
+      params.itvl_min = (uint16_t)(b[3] | b[4] << 8);
+      params.itvl_max = (uint16_t)(b[5] | b[6] << 8);
+      params.latency = (uint16_t)(b[7] | b[8] << 8);
+      params.supervision_timeout = (uint16_t)(b[9] | b[10] << 8);
+      const bool sane = params.itvl_min >= 6 && params.itvl_min <= params.itvl_max && params.itvl_max <= 3200 &&
+                        params.latency <= 499 && params.supervision_timeout >= 10 && params.supervision_timeout <= 3200;
+      const int rc = sane ? ble_gap_update_params(connHandle, &params) : -1;
+      Serial.printf("[meets-ble] link timing asked: interval %.2f-%.2f ms, latency %u, timeout %u ms: %s (%d)\n", params.itvl_min * 1.25f,
+                    params.itvl_max * 1.25f, (unsigned)params.latency, (unsigned)params.supervision_timeout * 10,
+                    rc == 0 ? "requested" : sane ? "NOT requested" : "out of range, ignored", rc);
+    }
   } else if (b[1] == 0x5F) {  // drop the connection
     if (radioUp && connected && server)
       server->disconnect(connHandle);
@@ -375,7 +394,9 @@ void meetsBleTick(uint32_t ms) {
   if (!fromRadio || !modulePtr || !fromGame)
     return;
   Message m;
-  while (xQueueReceive(fromRadio, &m, 0) == pdTRUE) {  // what the radio has for the game
+  // What the radio has for the game, as much as the module's own queue has room for: the rest waits in fromRadio (and a full fromRadio
+  // holds the central's next write back, see toGame) instead of being lost
+  while ((module.qtail + 1) % MEETS_MODULE_QUEUE != module.qhead && xQueueReceive(fromRadio, &m, 0) == pdTRUE) {
     printBytes(m.bytes[0] == 0x22 ? "from central:" : "event:", m.bytes[0] == 0x22 ? m.bytes + 2 : m.bytes, m.bytes[0] == 0x22 ? m.length - 2 : m.length);
     if (m.bytes[0] == 0x26)  // a link began or ended
       linkEndedMs = ms;
@@ -395,6 +416,24 @@ void meetsBleTick(uint32_t ms) {
     return;
   }
   sendPending(ms);
+  // The link's timing (interval, latency) and packet size whenever they change: what the central agreed to
+  static uint16_t shownInterval = 0, shownLatency = 0, shownMtu = 0;
+  static uint32_t linkCheckMs = 0;
+  if (!connected || !radioUp) {
+    shownInterval = shownLatency = shownMtu = 0;
+  } else if (ms - linkCheckMs >= 250) {
+    linkCheckMs = ms;
+    ble_gap_conn_desc desc;
+    const uint16_t mtu = ble_att_mtu(connHandle);
+    if (ble_gap_conn_find(connHandle, &desc) == 0 &&
+        (desc.conn_itvl != shownInterval || desc.conn_latency != shownLatency || mtu != shownMtu)) {
+      shownInterval = desc.conn_itvl;
+      shownLatency = desc.conn_latency;
+      shownMtu = mtu;
+      Serial.printf("[meets-ble] link: interval %.2f ms, latency %u, timeout %u ms, MTU %u\n", desc.conn_itvl * 1.25f,
+                    (unsigned)desc.conn_latency, (unsigned)desc.supervision_timeout * 10, (unsigned)mtu);
+    }
+  }
   if (lostForGame) {
     Serial.printf("[meets-ble] %u messages for the game LOST (queue full)\n", (unsigned)lostForGame);
     lostForGame = 0;
