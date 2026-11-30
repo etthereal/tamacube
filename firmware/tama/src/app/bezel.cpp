@@ -257,13 +257,19 @@ static void prepareLitFrame() {
 }
 
 // Paints one rectangle of the frame through the band buffer. x0, y0, w and h must be even: the CO5300 ignores odd windows.
-static void fillFrameRect(int x0, int y0, int w, int h, bool lit) {
+// `solid` >= 0: that one colour instead of the border (the screenshot flash).
+static void fillFrameRect(int x0, int y0, int w, int h, bool lit, int solid = -1) {
   if (!displayBand)
     return;
   const int rowsPerPush = max(2, ((LCD_PX * BAND_DST) / w) & ~1);
   for (int y = y0; y < y0 + h; y += rowsPerPush) {
     const int rows = min(rowsPerPush, y0 + h - y);
     for (int r = 0; r < rows; r++) {
+      if (solid >= 0) {
+        for (int c = 0; c < w; c++)
+          displayBand[r * w + c] = (uint16_t)solid;
+        continue;
+      }
       if (lit && litFrame && litFrameTheme == bezelTheme && litFrameLevel == bezelLevel) {
         memcpy(displayBand + r * w, litFrame + (size_t)(y + r) * LCD_WIDTH + x0, (size_t)w * 2);
         continue;
@@ -291,7 +297,39 @@ void bezelDraw(bool lit) {
   Serial.printf("[bezel] %s %s drawn in %u ms\n", bezelName(), themed ? "lit" : "dark", (unsigned)(millis() - t0));
 }
 
+// The screenshot flash (bezelFlash): the frame white for a moment, then the border again. Drawn here, by whatever draws the game's
+// picture (the other core for most games), so it never paints at the same time as the picture.
+static volatile uint32_t flashUntilMs = 0;
+static bool flashShown = false;
+
+void bezelFlash(uint32_t ms) {
+  flashUntilMs = (millis() + ms) | 1;
+}
+
+static void drawFrameSolid(uint16_t colour) {
+  fillFrameRect(0, 0, LCD_WIDTH, LCD_Y0, true, colour);
+  fillFrameRect(0, LCD_Y0 + LCD_PX, LCD_WIDTH, LCD_HEIGHT - LCD_Y0 - LCD_PX, true, colour);
+  fillFrameRect(0, LCD_Y0, LCD_X0, LCD_PX, true, colour);
+  fillFrameRect(LCD_X0 + LCD_PX, LCD_Y0, LCD_WIDTH - LCD_X0 - LCD_PX, LCD_PX, true, colour);
+}
+
 void bezelUpdate(bool screenLit) {
+  const uint32_t until = flashUntilMs;
+  if (until && screenLit && (int32_t)(millis() - until) < 0) {
+    if (!flashShown) {
+      drawFrameSolid(0xFFFF);
+      flashShown = true;
+    }
+    return;
+  }
+  if (until) {  // over (or the screen went dark): the border as it was
+    flashUntilMs = 0;
+    if (flashShown) {
+      flashShown = false;
+      drawFrameSolid(0x0000);  // black first: with no border bezelDraw paints nothing (the frame is black already, it thinks)
+      bezelDirty = true;       // and a border, if one is chosen, over it
+    }
+  }
   if (!bezelDirty && screenLit == bezelOn)
     return;
   const bool wasDirty = bezelDirty;
