@@ -31,6 +31,7 @@
 #include "boardtime.h"
 #include "../e0c6/e0c6_glue.h"
 #include "spinwait.h"
+#include "shake.h"
 #include <TamaBoard.h>
 #include <board_games.h>
 #include "version.h"
@@ -532,6 +533,8 @@ static const struct Command {
 } COMMANDS[] = {
     {'h', ANY, cmdHelp, "this list"},
     {'v', ANY, cmdVersion, "version, build time and the running game"},
+    {'e', ANY, [](int) { shakeTest(); }, "motion sensor: its id and one reading (shake for a screenshot)"},
+    {'o', ANY, [](int) { shakeShootNow(); }, "screenshot to the card now, as if shaken (/screenshots)"},  // (not n: f's 'next piece')
     {'a', ANY, cmdInjectKey, "press key A (also b, c)"},
     {'b', ANY, cmdInjectKey, ""},
     {'c', ANY, cmdInjectKey, ""},
