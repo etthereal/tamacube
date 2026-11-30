@@ -206,6 +206,9 @@ void shotStep(uint32_t ms) {
       return;
     }
     displayCaptureStop();
+    // The picture is taken: the flash now, as a camera's goes off with the shot (after the ~2 s save it came late, the owner,
+    // 30 November). No click: a jingle takes the game's own sound channel and cut the game off. The saving goes on unseen.
+    bezelFlash();
     if (!openFile()) {
       Serial.printf("[shake] screenshot NOT saved: could not write %s\n", path);
       if (out)
@@ -229,9 +232,6 @@ void shotStep(uint32_t ms) {
   const bool ok = rowsLeft == 0;
   out.close();
   shot = Shot::Idle;
-  // No click: a jingle takes the game's own sound channel and cut the game off (30 November). The frame flashes white instead.
-  if (ok)
-    bezelFlash();
   Serial.printf("[shake] screenshot %s %s (in %lu ms, longest step %.1f ms)\n", ok ? "saved" : "NOT saved (card write failed)", path,
                 (unsigned long)(millis() - saveStartMs), longestStepUs / 1000.0f);
 }
