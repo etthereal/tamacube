@@ -4,6 +4,7 @@
 #include <SD.h>
 #include <Wire.h>
 #include <esp_heap_caps.h>
+#include <esp_timer.h>
 #include <math.h>
 
 #include "app.h"
@@ -98,7 +99,11 @@ uint32_t catchStartMs = 0;
 File out;
 int rowsLeft = 0;
 char path[40];
-constexpr int ROWS_PER_PASS = 32;  // ~37 KB to the card a pass: the game goes on between bands
+// A little at a time: rows for up to WRITE_BUDGET_US, then at least WRITE_GAP_MS for the game. 32 rows (37 KB) a pass held the game up
+// for about 0.6 s in all, and its sound with it: a note stuck on, then silence (the owner's video, 30 November). Saving now takes about
+// a second and a half, with the game running all through.
+constexpr uint32_t WRITE_BUDGET_US = 2000, WRITE_GAP_MS = 8;
+uint32_t nextWriteMs = 0, saveStartMs = 0, longestStepUs = 0;
 
 void startShot(const char *why) {
   if (shot != Shot::Idle)
@@ -168,8 +173,9 @@ bool openFile() {
 
 void writeSomeRows() {
   static uint8_t line[LCD_PX * 3];
-  const int first = LCD_PX - rowsLeft, n = rowsLeft < ROWS_PER_PASS ? rowsLeft : ROWS_PER_PASS;
-  for (int r = first; r < first + n; r++) {
+  const int64_t t0 = esp_timer_get_time();
+  while (rowsLeft > 0 && esp_timer_get_time() - t0 < WRITE_BUDGET_US) {
+    const int r = LCD_PX - rowsLeft;
     const uint16_t *src = picture + (size_t)r * LCD_PX;
     for (int x = 0; x < LCD_PX; x++) {
       const uint16_t c = src[x];
@@ -179,10 +185,13 @@ void writeSomeRows() {
     }
     if (out.write(line, sizeof line) != sizeof line) {
       rowsLeft = -1;
-      return;
+      break;
     }
+    rowsLeft--;
   }
-  rowsLeft -= n;
+  const uint32_t took = (uint32_t)(esp_timer_get_time() - t0);
+  if (took > longestStepUs)
+    longestStepUs = took;
 }
 
 void shotStep(uint32_t ms) {
@@ -205,21 +214,23 @@ void shotStep(uint32_t ms) {
     }
     rowsLeft = LCD_PX;
     shot = Shot::Writing;
+    saveStartMs = ms;
+    nextWriteMs = ms + WRITE_GAP_MS;
+    longestStepUs = 0;
     return;
   }
-  if (shot != Shot::Writing)
+  if (shot != Shot::Writing || (int32_t)(ms - nextWriteMs) < 0)
     return;
   writeSomeRows();
+  nextWriteMs = millis() + WRITE_GAP_MS;
   if (rowsLeft > 0)
     return;
   const bool ok = rowsLeft == 0;
   out.close();
   shot = Shot::Idle;
-  Serial.printf("[shake] screenshot %s %s\n", ok ? "saved" : "NOT saved (card write failed)", path);
-  if (ok) {
-    static const JingleNote click[] = {{3200.0f, 30}, {0, 30}, {3200.0f, 30}};  // like a camera: two short clicks
-    audioPlayJingle(click, 3, false);
-  }
+  // No click: a jingle takes the game's own sound channel and cut the game off (30 November)
+  Serial.printf("[shake] screenshot %s %s (in %lu ms, longest step %.1f ms)\n", ok ? "saved" : "NOT saved (card write failed)", path,
+                (unsigned long)(millis() - saveStartMs), longestStepUs / 1000.0f);
 }
 
 // Settings > Shake screenshot: read from NVS once, written when the row changes it
