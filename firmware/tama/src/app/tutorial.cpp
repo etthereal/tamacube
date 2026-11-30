@@ -3,6 +3,7 @@
 #include "buttons.h"
 #include "display.h"
 #include "menus.h"
+#include "setup_wizard.h"
 #include "ui.h"
 #include <board_menu_look.h>
 
@@ -15,17 +16,22 @@ struct Page {
   uint8_t keys;          // KEY_* drawn lit in the picture of the three keys (0: no picture)
   const char *under[3];  // the word under each key in the picture (A, B, C), or nullptr
   bool holdC;            // the menu page: holding C fills its key for as long as it takes to open the menu, then the tour goes on
+  bool colour;           // the Menu colour page: the setup's swatches, A steps through them
 };
 
 const Page PAGES[] = {
-    {"Welcome!", {"Your Tamacube is ready."}, 0, {}, false},
-    {"The menu", {"Hold C for 1.5 seconds.", "Opens the menu in any game.", "Try it now."}, KEY_C, {nullptr, nullptr, "hold"}, true},
-    {"In the menus", {"Hold C to go back."}, KEY_A | KEY_B | KEY_C, {"down", "choose", "up"}, false},
-    {"Games and DLC", {"They live on the SD card.", "Add more with the web app", "or Load files via USB."}, 0, {}, false},
-    {"Saving and power", {"Progress saves by itself.", "Power off is in the menu.", "B wakes it up."}, KEY_B, {nullptr, "wake", nullptr}, false},
-    {"All set!", {"Have fun!", "Settings \xE2\x86\x92 Tutorial shows this again."}, 0, {}, false},
+    {"Welcome!", {"Your Tamacube is ready."}, 0, {}, false, false},
+    {"The menu", {"Hold C for 1.5 seconds.", "Opens the menu in any game.", "Try it now."}, KEY_C, {nullptr, nullptr, "hold"}, true, false},
+    {"In the menus", {"Hold C to go back."}, KEY_A | KEY_B | KEY_C, {"down", "choose", "up"}, false, false},
+    {"Menu colour", {}, 0, {}, false, true},
+    {"Games and DLC", {"They live on the SD card.", "Add more with the web app", "or Load files via USB."}, 0, {}, false, false},
+    {"Saving and power", {"Progress saves by itself.", "Power off is in the menu.", "B wakes it up."}, KEY_B, {nullptr, "wake", nullptr}, false, false},
+    {"All set!", {"Have fun!", "Settings \xE2\x86\x92 Tutorial shows this again."}, 0, {}, false, false},
 };
-constexpr int PAGE_COUNT = sizeof PAGES / sizeof PAGES[0];
+constexpr int ALL_PAGES = sizeof PAGES / sizeof PAGES[0];
+// The pages of this run, in order: all of them, or all but the Menu colour (tutorialRun).
+uint8_t shownPages[ALL_PAGES];
+int PAGE_COUNT = 0;
 
 // The picture of the three keys, where they sit under the screen (MENU_KEY_*_X): a lit key is filled in the menus' colour. On the
 // menu page C starts empty and fills from the left while it is held (`fill`, 0..1).
@@ -68,7 +74,7 @@ void drawKeys(const Page &p, float fill) {
 static void drawTutorialPage(uint16_t *canvas, int page, float fill = 0) {
   UiDrawScope again([=](uint16_t *c) { drawTutorialPage(c, page, fill); });
   uiSetTarget(canvas);
-  const Page &p = PAGES[page];
+  const Page &p = PAGES[shownPages[page]];
   if (uiClipTop() >= KEYS_TOP - 2 && uiClipBottom() <= KEYS_TOP + KEY_H + 2) {  // only the keys' rows (showFill)
     drawKeys(p, fill);
     return;
@@ -80,7 +86,13 @@ static void drawTutorialPage(uint16_t *canvas, int page, float fill = 0) {
   char count[8];
   snprintf(count, sizeof count, "%d/%d", page + 1, PAGE_COUNT);
   uiTextRight(UI_FONT_SMALL, MENU_RIGHT, MENU_TITLE_Y, count, MENU_FAINT);
-  menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], p.lines[3]);
+  if (p.colour) {  // the setup's screen: the swatches, a selection bar in the colour, where to change it later
+    setupColourDraw();
+    menuLookHelp("This can be changed later in Settings.");
+    uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "change", MENU_QUIET);
+  } else {
+    menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], p.lines[3]);
+  }
   if (p.keys)
     drawKeys(p, fill);
   const bool last = page == PAGE_COUNT - 1;
@@ -105,11 +117,16 @@ static void showFill(uint16_t *canvas, int page, float fill) {
   uiClipRows(0, UI_H);
 }
 
-void tutorialRun(uint16_t *given) {
+void tutorialRun(uint16_t *given, bool askColour) {
   uint16_t *canvas = given ? given : uiCanvasAlloc();
   if (!canvas)
     return;
-  Serial.println("[tutorial] start");
+  PAGE_COUNT = 0;
+  for (int i = 0; i < ALL_PAGES; i++) {
+    if (askColour || !PAGES[i].colour)
+      shownPages[PAGE_COUNT++] = (uint8_t)i;
+  }
+  Serial.printf("[tutorial] start, %d pages\n", PAGE_COUNT);
   int page = 0;
   showPage(canvas, page);
   MenuKeys keys;
@@ -120,7 +137,7 @@ void tutorialRun(uint16_t *given) {
   for (;;) {
     menuServiceSerial(canvas);  // serial a / b / c / C and U, as in the menus
     const uint8_t ev = menuKeysPoll(&keys);
-    if (PAGES[page].holdC) {
+    if (PAGES[shownPages[page]].holdC) {
       const bool cDown = (buttonsNow() & (KEY_A | KEY_B | KEY_C)) == KEY_C;
       if (cDown && !cSince)
         cSince = millis() | 1;
@@ -155,6 +172,12 @@ void tutorialRun(uint16_t *given) {
     }
     if (ev & MENU_BACK)
       break;  // skipped
+    if (PAGES[shownPages[page]].colour && (ev & MENU_DOWN)) {  // A on the colour page: the next colour, kept at once; B goes on
+      setupColourStep();
+      showPage(canvas, page);
+      delay(10);
+      continue;
+    }
     if (ev & (MENU_CHOOSE | MENU_DOWN)) {
       if (++page == PAGE_COUNT)
         break;

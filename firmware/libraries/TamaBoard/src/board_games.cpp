@@ -705,6 +705,7 @@ struct PixVersion {
 };
 static const PixVersion PIX_VERSIONS[] = {{"Pix Party", "/pix_party.bin"}, {"Pix", "/pix_v3.bin"}};
 constexpr const char *PIX_GAME_KEY = "pxgame";
+constexpr const char *SMART_ROM_PATH = "/smart.bin";  // the Smart app's ROM (its romcache.cpp)
 
 uint8_t boardPixFiles() {
   uint8_t files = 0;
@@ -712,6 +713,8 @@ uint8_t boardPixFiles() {
     if (SD.exists(PIX_VERSIONS[i].path))
       files |= (uint8_t)(1 << i);
   }
+  if (SD.exists(SMART_ROM_PATH))
+    files |= BOARD_SMART_ROM;
   return files;
 }
 
@@ -729,16 +732,16 @@ static void addApp(BoardGame *out, int *count, BoardApp app, const char *name, u
 }
 
 void boardGamesAddApps(BoardGame *out, int *count, int max, uint8_t pixFiles) {
-  if (*count < max && appPartition(BOARD_APP_SMART))
+  // An app is listed for its ROM on the card, as every other game is: installed but without the file it has no row. (The Pix had a
+  // plain "Pix" row then and the Smart its row whatever the card held: both only led to the app's "no ROM" screen. The owner, 30 November.)
+  if ((pixFiles & BOARD_SMART_ROM) && *count < max && appPartition(BOARD_APP_SMART))
     addApp(out, count, BOARD_APP_SMART, "Smart", BOARD_PIX_AS_LEFT, "");
-  if (!appPartition(BOARD_APP_PIX))
+  if (!(pixFiles & (BOARD_PIX_PARTY | BOARD_PIX_V3)) || !appPartition(BOARD_APP_PIX))
     return;
   for (int i = 0; i < 2; i++) {
     if ((pixFiles & (1 << i)) && *count < max)
       addApp(out, count, BOARD_APP_PIX, PIX_VERSIONS[i].name, (uint8_t)i, PIX_VERSIONS[i].path);
   }
-  if (!pixFiles && *count < max)  // no card to look at, or neither file: the app says so itself
-    addApp(out, count, BOARD_APP_PIX, "Pix", BOARD_PIX_AS_LEFT, "");
 }
 
 bool boardGamesInstalled(const BoardGame &game) {

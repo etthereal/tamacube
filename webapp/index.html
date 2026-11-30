@@ -46,16 +46,13 @@
           <p>
             <button type="button" id="upload-button">Upload ROM</button>
             <input type="file" id="upload-input" multiple hidden>
-            <button type="button" id="new-folder-button" hidden>New folder</button>
             <button type="button" id="refresh-button">Refresh</button>
-            <label><input type="checkbox" id="show-all"> Show all files on the card</label>
           </p>
-          <p id="path" aria-label="Where you are on the card" hidden></p>
           <table>
             <thead id="file-head"></thead>
             <tbody id="file-rows"></tbody>
           </table>
-          <p class="note">You can also drop files on the list to upload them.</p>
+          <p class="note">You can also drop ROM files on the list to upload them. A new game goes into its family's folder on the card (iD L, Meets, Classic ...).</p>
         </div>
         <p id="file-message" role="status"></p>
         </div>
@@ -74,8 +71,8 @@
       <section id="dlc" class="step">
         <h2>Load DLC</h2>
         <div class="card">
-        <p><strong>Works with:</strong> P's (with VDP pierces), iD L, iD, 4U downloads and Tama-Go figures.</p>
-        <p id="dlc-hint">Open the game on your Tamacube, then press Connect board.</p>
+        <p><strong>Works with:</strong> P's (with VDP pierces), iD L, iD and 4U downloads, Tama-Go figures and Smart TamaSma Cards.</p>
+        <p id="dlc-hint">Press Connect board, then say which Tamagotchi your downloads are for. The game does not have to be open.</p>
           <p class="connect-row">
             <button type="button" class="connect-button">Connect board</button>
             <button type="button" class="disconnect-button" hidden>Disconnect</button>
@@ -83,18 +80,27 @@
           </p>
         <div class="work" id="work-dlc" role="status" hidden><span class="work-text"></span><progress max="100" value="0"></progress></div>
         <div id="dlc-section" hidden>
-          <p id="dlc-game" class="detected"></p>
-          <p id="dlc-pick">
-            <button type="button" id="dlc-folder-button" class="main">Choose a folder</button>
-            <button type="button" id="dlc-files-button">Choose files</button>
-            <input type="file" id="dlc-folder" webkitdirectory multiple hidden>
-            <input type="file" id="dlc-files" multiple hidden>
-          </p>
-          <div id="dlc-plan" hidden>
+          <fieldset id="dlc-devices" class="dlc-step">
+            <legend><span class="number">1</span> Which Tamagotchi are they for?</legend>
+            <div id="dlc-device-list" class="choices"></div>
+            <p id="dlc-game" class="note"></p>
+          </fieldset>
+          <fieldset id="dlc-pick" class="dlc-step" disabled>
+            <legend><span class="number">2</span> Choose your downloads</legend>
+            <p>
+              <button type="button" id="dlc-folder-button">A whole folder</button>
+              <button type="button" id="dlc-files-button">One or more files</button>
+              <input type="file" id="dlc-folder" webkitdirectory multiple hidden>
+              <input type="file" id="dlc-files" multiple hidden>
+            </p>
+            <p id="dlc-what" class="note">Choose a Tamagotchi first.</p>
+          </fieldset>
+          <fieldset id="dlc-plan" class="dlc-step" hidden>
+            <legend><span class="number">3</span> Put them on the card</legend>
             <table><tbody id="dlc-counts"></tbody></table>
             <p class="note" id="dlc-left-out"></p>
             <p><button type="button" id="dlc-put" class="main">Put on the Tama</button></p>
-          </div>
+          </fieldset>
         </div>
         <p id="dlc-message" role="status"></p>
         </div>
