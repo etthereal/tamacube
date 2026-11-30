@@ -32,7 +32,28 @@ constexpr int MENU_LOADING_LINE_Y = 150, MENU_LOADING_BAR_Y = 168, MENU_LOADING_
 constexpr int MENU_LOADING_BAND_TOP = 160, MENU_LOADING_BAND_BOTTOM = 212;  // the bar and the count: all that changes
 
 constexpr uint16_t MENU_SHEET = 0x0000;
-constexpr uint16_t MENU_ACCENT = uiRgb(255, 212, 71);   // the one colour: egg yellow (the owner's pick from the mock-ups)
+// The one colour: the selection, marks and loading bars. Settings > Menu colour picks it (the owner, 29 November: these seven from the
+// mock-ups); egg yellow, the owner's pick of 24 November, is the default. All are light, so the text on them stays black. Kept in NVS
+// under MENU_ACCENT_KEY in the "tama" namespace every app shares: one choice for all four apps. Each app calls menuLookSetAccent with
+// the saved number once at its start.
+struct MenuAccentPreset {
+  const char *name;
+  uint16_t colour;
+};
+inline constexpr MenuAccentPreset MENU_ACCENTS[] = {
+    {"Egg yellow", uiRgb(255, 212, 71)}, {"Pink", uiRgb(255, 143, 200)},  {"Mint", uiRgb(127, 230, 180)}, {"Sky blue", uiRgb(110, 200, 255)},
+    {"Lavender", uiRgb(187, 166, 255)},  {"Orange", uiRgb(255, 160, 64)}, {"White", uiRgb(242, 242, 242)}};
+inline constexpr int MENU_ACCENT_COUNT = (int)(sizeof MENU_ACCENTS / sizeof MENU_ACCENTS[0]);
+inline constexpr const char *MENU_ACCENT_KEY = "mcol";
+inline uint8_t menuAccentIndex = 0;
+inline uint16_t MENU_ACCENT = MENU_ACCENTS[0].colour;
+inline void menuLookSetAccent(int index) {
+  menuAccentIndex = (uint8_t)(index >= 0 && index < MENU_ACCENT_COUNT ? index : 0);
+  MENU_ACCENT = MENU_ACCENTS[menuAccentIndex].colour;
+}
+inline const char *menuLookAccentName() {
+  return MENU_ACCENTS[menuAccentIndex].name;
+}
 constexpr uint16_t MENU_ON_ACCENT = 0x0000;             // text on it
 constexpr uint16_t MENU_TEXT = uiRgb(255, 255, 255);
 constexpr uint16_t MENU_QUIET = uiRgb(172, 172, 172);   // values, help, key hints

@@ -839,6 +839,7 @@ enum SettingsRow {
   ROW_BEZEL,
   ROW_BEZEL_LEVEL,
   ROW_BEZEL_SHARED,  // the border and its brightness for this game only, or one for every game
+  ROW_MENU_COLOUR,   // the selection's colour in every app's menus (board_menu_look.h; the owner, 29 November)
   ROW_SETUP,
   ROW_BACK,
   ROW_COUNT
@@ -944,7 +945,7 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
 
   static const char *const LABELS[ROW_COUNT] = {
       "Game selection", "Downloads", "Load figure", "Load files via USB", "Settings", "Power off", "Back",
-      "Screen", "Brightness", "Volume", "Disable touch screen", "Border", "Border brightness", "Border for",
+      "Screen", "Brightness", "Volume", "Disable touch screen", "Border", "Border brightness", "Border for", "Menu colour",
       TOUCH_FEATURE ? "Screen & touch setup" : "Screen direction", "Back"};
   keepSelectionShown(selected);
   const int rowH = settingsRowH();
@@ -985,6 +986,9 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
         break;
       case ROW_BEZEL_SHARED:
         snprintf(value, sizeof value, "%s", gameBorderShared() ? "All games" : "This game");
+        break;
+      case ROW_MENU_COLOUR:
+        snprintf(value, sizeof value, "%s", menuLookAccentName());
         break;
       case ROW_POWER_OFF:
         if (powerOffArmed)
@@ -1152,6 +1156,11 @@ static bool changeSetting(int row) {
       gameSetBorderShared(!gameBorderShared());
       Serial.printf("[settings] border for: %s\n", gameBorderShared() ? "all games" : "this game");
       return false;
+    case ROW_MENU_COLOUR:
+      menuLookSetAccent((menuAccentIndex + 1) % MENU_ACCENT_COUNT);
+      prefs.putUChar(MENU_ACCENT_KEY, menuAccentIndex);
+      Serial.printf("[settings] menu colour: %s\n", menuLookAccentName());
+      return true;  // everything in the new colour
     default:
       return false;
   }
@@ -1378,6 +1387,10 @@ bool menuRunNoGame(SwitchRequest *request, bool cardReadable) {
 }
 
 constexpr uint32_t HOLD_TO_OPEN_MS = 2000;
+
+void menuLoadLook() {
+  menuLookSetAccent(prefs.getUChar(MENU_ACCENT_KEY, 0));
+}
 
 bool menuCheckHold() {
   static uint32_t heldSince = 0;

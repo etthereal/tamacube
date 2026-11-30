@@ -148,6 +148,7 @@ void setup() {
   if (!snapshotInit())
     fatalScreen("partition table missing");
   prefs.begin("tama", false);
+  menuLoadLook();  // the Menu colour, before the setup screens draw
   buttonsReloadRotation();
   displayAllocBand();  // the setup screens use the display's band buffer
   touchBegin();

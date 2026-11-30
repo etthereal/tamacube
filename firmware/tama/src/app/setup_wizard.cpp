@@ -10,7 +10,8 @@
 #include "ui.h"
 #include <board_menu_look.h>
 
-constexpr uint16_t COLOUR_ARROW = MENU_ACCENT, COLOUR_KEY = MENU_QUIET;  // the menus' colours (board_menu_look.h)
+constexpr uint16_t COLOUR_KEY = MENU_QUIET;  // the menus' colours (board_menu_look.h)
+#define COLOUR_ARROW MENU_ACCENT  // (the Menu colour setting: read when it is drawn)
 constexpr uint32_t SERIAL_KEY_MS = 150;
 
 // "Which way up is the screen?" — an arrow that has to point up.
