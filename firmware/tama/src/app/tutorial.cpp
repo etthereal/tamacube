@@ -12,47 +12,69 @@ namespace {
 struct Page {
   const char *title;
   const char *lines[4];
-  uint8_t keys;       // KEY_* drawn lit in the picture of the three keys (0: no picture)
+  uint8_t keys;          // KEY_* drawn lit in the picture of the three keys (0: no picture)
   const char *under[3];  // the word under each key in the picture (A, B, C), or nullptr
+  bool holdC;            // the menu page: holding C fills its key for as long as it takes to open the menu, then the tour goes on
 };
 
 const Page PAGES[] = {
-    {"Welcome!", {"Your Tamacube is ready."}, 0, {}},
-    {"The menu", {"Hold C for 2 seconds.", "Opens the menu in any game."}, KEY_C, {nullptr, nullptr, "hold 2 s"}},
-    {"In the menus", {"Hold C to go back."}, KEY_A | KEY_B | KEY_C, {"down", "choose", "up"}},
-    {"Your games", {"Games live on the card.", "Add more with the web app", "or Load files via USB."}, 0, {}},
-    {"Saving and power", {"Progress saves by itself.", "Power off is in the menu.", "B wakes it up."}, KEY_B, {nullptr, "wake", nullptr}},
-    {"All set!", {"Have fun!", "Settings \xE2\x86\x92 Tutorial shows this again."}, 0, {}},
+    {"Welcome!", {"Your Tamacube is ready."}, 0, {}, false},
+    {"The menu", {"Hold C for 1.5 seconds.", "Opens the menu in any game.", "Try it now."}, KEY_C, {nullptr, nullptr, "hold"}, true},
+    {"In the menus", {"Hold C to go back."}, KEY_A | KEY_B | KEY_C, {"down", "choose", "up"}, false},
+    {"Games and DLC", {"They live on the SD card.", "Add more with the web app", "or Load files via USB."}, 0, {}, false},
+    {"Saving and power", {"Progress saves by itself.", "Power off is in the menu.", "B wakes it up."}, KEY_B, {nullptr, "wake", nullptr}, false},
+    {"All set!", {"Have fun!", "Settings \xE2\x86\x92 Tutorial shows this again."}, 0, {}, false},
 };
 constexpr int PAGE_COUNT = sizeof PAGES / sizeof PAGES[0];
 
-// The picture of the three keys, where they sit under the screen (MENU_KEY_*_X): a lit key is filled in the menus' colour.
+// The picture of the three keys, where they sit under the screen (MENU_KEY_*_X): a lit key is filled in the menus' colour. On the
+// menu page C starts empty and fills from the left while it is held (`fill`, 0..1).
 constexpr int KEYS_TOP = 252, KEY_W = 64, KEY_H = 40;
-void drawKeys(const Page &p) {
+void drawKeys(const Page &p, float fill) {
   static const int X[3] = {MENU_KEY_A_X, MENU_KEY_B_X, MENU_KEY_C_X};
   static const char *const NAME[3] = {"A", "B", "C"};
   static const uint8_t BIT[3] = {KEY_A, KEY_B, KEY_C};
   for (int k = 0; k < 3; k++) {
-    const bool lit = p.keys & BIT[k];
     const int x = X[k] - KEY_W / 2;
-    if (lit)
+    const bool filling = p.holdC && BIT[k] == KEY_C;
+    const bool lit = filling ? fill >= 1 : (p.keys & BIT[k]) != 0;
+    uiFillRect(x - 2, KEYS_TOP - 2, KEY_W + 4, KEY_H + 4, MENU_SHEET);  // (drawn again on its own while C fills)
+    const int baseline = menuLookBaseline(KEYS_TOP, KEY_H);
+    if (lit) {
       uiFillRound(x, KEYS_TOP, KEY_W, KEY_H, MENU_BAR_RADIUS, MENU_ACCENT);
-    else
+      uiTextCentered(UI_FONT_BODY, X[k], baseline, NAME[k], MENU_ON_ACCENT);
+    } else if (filling) {
+      // Fills from the left as C is held: the key's own shape cut straight at the edge, its letter black inside the fill, white outside.
+      const int edge = x + (int)(KEY_W * fill + 0.5f);
+      uiStrokeRound(x, KEYS_TOP, KEY_W, KEY_H, MENU_BAR_RADIUS, 2, MENU_ACCENT);
+      uiClipCols(x, edge);
+      uiFillRound(x, KEYS_TOP, KEY_W, KEY_H, MENU_BAR_RADIUS, MENU_ACCENT);
+      uiTextCentered(UI_FONT_BODY, X[k], baseline, NAME[k], MENU_ON_ACCENT);
+      uiClipCols(edge, x + KEY_W);
+      uiTextCentered(UI_FONT_BODY, X[k], baseline, NAME[k], MENU_TEXT);
+      uiClipCols(0, UI_W);
+    } else {
       uiStrokeRound(x, KEYS_TOP, KEY_W, KEY_H, MENU_BAR_RADIUS, 2, MENU_THUMB);
-    uiTextCentered(UI_FONT_BODY, X[k], menuLookBaseline(KEYS_TOP, KEY_H), NAME[k], lit ? MENU_ON_ACCENT : MENU_QUIET);
+      uiTextCentered(UI_FONT_BODY, X[k], baseline, NAME[k], MENU_QUIET);
+    }
     if (p.under[k])
-      uiTextCentered(UI_FONT_SMALL, X[k], KEYS_TOP + KEY_H + 26, p.under[k], lit ? MENU_TEXT : MENU_QUIET);
+      uiTextCentered(UI_FONT_SMALL, X[k], KEYS_TOP + KEY_H + 26, p.under[k], lit || filling ? MENU_TEXT : MENU_QUIET);
   }
 }
 
 }  // namespace
 
-static void drawTutorialPage(uint16_t *canvas, int page) {
-  UiDrawScope again([=](uint16_t *c) { drawTutorialPage(c, page); });
+// Draws a page into the canvas (the caller pushes it: all of it, or only the keys' rows while C fills).
+static void drawTutorialPage(uint16_t *canvas, int page, float fill = 0) {
+  UiDrawScope again([=](uint16_t *c) { drawTutorialPage(c, page, fill); });
   uiSetTarget(canvas);
+  const Page &p = PAGES[page];
+  if (uiClipTop() >= KEYS_TOP - 2 && uiClipBottom() <= KEYS_TOP + KEY_H + 2) {  // only the keys' rows (showFill)
+    drawKeys(p, fill);
+    return;
+  }
   if (uiClipBottom() > uiClipTop())  // black around the sheet, as in the first-run setup
     memset(canvas + (size_t)uiClipTop() * UI_W, 0, (size_t)(uiClipBottom() - uiClipTop()) * UI_W * 2);
-  const Page &p = PAGES[page];
   menuLookSheet();
   menuLookTitle(p.title);
   char count[8];
@@ -60,14 +82,27 @@ static void drawTutorialPage(uint16_t *canvas, int page) {
   uiTextRight(UI_FONT_SMALL, MENU_RIGHT, MENU_TITLE_Y, count, MENU_FAINT);
   menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], p.lines[3]);
   if (p.keys)
-    drawKeys(p);
+    drawKeys(p, fill);
   const bool last = page == PAGE_COUNT - 1;
   uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, last ? "start" : "next", MENU_QUIET);
-  if (page > 0)
+  if (p.holdC)
+    return;  // C is the thing to try here: no back, no skip
+  if (last)
     uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y, "back", MENU_QUIET);
-  if (!last)
-    uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y + MENU_KEY_LINE, "hold: skip", page > 0 ? MENU_FAINT : MENU_QUIET);
+  else  // the same C key box as the menus' "hold: back" while C is held (board_menu_look.h)
+    menuLookCKey(page > 0 ? "back" : nullptr, "hold: skip", page > 0 ? MENU_FAINT : MENU_QUIET);
+}
+
+static void showPage(uint16_t *canvas, int page) {
+  drawTutorialPage(canvas, page);
   uiPush(canvas, 0, UI_H);
+}
+
+static void showFill(uint16_t *canvas, int page, float fill) {
+  uiClipRows(KEYS_TOP - 2, KEYS_TOP + KEY_H + 2);
+  drawTutorialPage(canvas, page, fill);
+  uiPush(canvas, KEYS_TOP - 2, KEY_H + 4);
+  uiClipRows(0, UI_H);
 }
 
 void tutorialRun(uint16_t *given) {
@@ -76,20 +111,56 @@ void tutorialRun(uint16_t *given) {
     return;
   Serial.println("[tutorial] start");
   int page = 0;
-  drawTutorialPage(canvas, page);
+  showPage(canvas, page);
   MenuKeys keys;
   menuKeysBegin(&keys);
+  uint32_t cSince = 0, lastMs = millis();  // the menu page: when C went down (0: not held)
+  float level = 0;  // how full its C key is: what the hold reached, or going down after an early let-go
+  int shownRows = 0;
   for (;;) {
     menuServiceSerial(canvas);  // serial a / b / c / C and U, as in the menus
     const uint8_t ev = menuKeysPoll(&keys);
+    if (PAGES[page].holdC) {
+      const bool cDown = (buttonsNow() & (KEY_A | KEY_B | KEY_C)) == KEY_C;
+      if (cDown && !cSince)
+        cSince = millis() | 1;
+      if (!cDown)
+        cSince = 0;
+      const uint32_t ms = millis();
+      const float reached = cSince ? min(1.0f, (ms - cSince) / (float)MENU_OPEN_HOLD_MS) : 0;
+      level = max(reached, max(0.0f, level - (ms - lastMs) / (float)MENU_HOLD_DRAIN_MS));  // let go: it goes back down slowly
+      lastMs = ms;
+      const int rows = (int)(level * KEY_W + 0.5f);  // (columns: it fills sideways)
+      if (rows != shownRows) {
+        showFill(canvas, page, level);
+        shownRows = rows;
+      }
+      if (reached >= 1) {  // held as long as a game takes to open the menu: on to the menu's keys
+        delay(250);
+        cSince = 0;
+        level = 0;
+        shownRows = 0;
+        showPage(canvas, ++page);
+        menuKeysBegin(&keys);  // the C still held is not a press on the next page
+        continue;
+      }
+      if (ev & (MENU_CHOOSE | MENU_DOWN)) {
+        cSince = 0;
+        level = 0;
+        shownRows = 0;
+        showPage(canvas, ++page);
+      }
+      delay(10);
+      continue;
+    }
     if (ev & MENU_BACK)
       break;  // skipped
     if (ev & (MENU_CHOOSE | MENU_DOWN)) {
       if (++page == PAGE_COUNT)
         break;
-      drawTutorialPage(canvas, page);
+      showPage(canvas, page);
     } else if ((ev & MENU_UP) && page > 0) {
-      drawTutorialPage(canvas, --page);
+      showPage(canvas, --page);
     }
     delay(10);
   }

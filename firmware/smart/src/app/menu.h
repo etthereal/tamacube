@@ -1,4 +1,4 @@
-// The menu (hold C for 2 s), laid out like the Tamagotchi app's: Game selection (the Tamagotchi app's list of games, shown here;
+// The menu (hold C for 1.5 s), laid out like the Tamagotchi app's: Game selection (the Tamagotchi app's list of games, shown here;
 // another game chosen there saves this one and restarts into it), TamaSma Card (puts a
 // download card from the microSD card into the game's slot: cardslot.h), Speed (Toy / Fast), Brightness, Volume, Power off.
 #pragma once

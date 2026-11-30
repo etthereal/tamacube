@@ -6,6 +6,7 @@
 #include "boardtime.h"
 #include "calibration.h"
 #include "setup_wizard.h"
+#include "tutorial.h"
 #include "buttons.h"
 #include "console.h"
 #include "display.h"
@@ -199,7 +200,7 @@ void menuKeysBegin(MenuKeys *k) {
 }
 
 uint8_t menuKeysPoll(MenuKeys *k) {
-  return menuKeysPollWith(k, buttonsNow());
+  return menuKeysPollWith(k, buttonsNow());  // (the C key's hold box: board_menu.cpp, ui.cpp menuHoldRedraw)
 }
 
 void menuServiceSerial(const uint16_t *canvas) {
@@ -843,6 +844,7 @@ enum SettingsRow {
   ROW_MENU_COLOUR,   // the selection's colour in every app's menus (board_menu_look.h; the owner, 29 November)
   ROW_DIRECTION,  // the screen's direction (the first-run setup's first step again)
   ROW_TOUCH_CAL,  // the touch calibration, under it (the owner, 30 November); only while the touch screen is in use (TOUCH_FEATURE)
+  ROW_TUTORIAL,   // the short tour of the first start again (tutorial.h)
   ROW_BACK,
   ROW_COUNT
 };
@@ -911,6 +913,7 @@ static const char *rowKeyWord(int row) {
     case ROW_SETTINGS:
     case ROW_DIRECTION:
     case ROW_TOUCH_CAL:
+    case ROW_TUTORIAL:
       return "open";
     case ROW_POWER_OFF:
       return "turn off";
@@ -951,7 +954,7 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
   static const char *const LABELS[ROW_COUNT] = {
       "Game selection", "Downloads", "Load figure", "Load files via USB", "Settings", "Power off", "Back",
       "Screen", "Brightness", "Volume", "Disable touch screen", "Border", "Border brightness", "Border for", "Menu colour",
-      "Screen direction", "Touch calibration", "Back"};
+      "Screen direction", "Touch calibration", "Tutorial", "Back"};
   keepSelectionShown(selected);
   const int rowH = settingsRowH();
   menuLookScrollBar(SETTINGS_ROW_TOP, shownRows() * rowH, shownRows(), visibleCount, scrollTop);
@@ -1295,11 +1298,13 @@ bool menuRun(SwitchRequest *request) {
         dlcMenuRun(canvas);  // backing out returns here
         menuKeysBegin(&keys);
         redrawAll = true;
-      } else if (row == ROW_DIRECTION || row == ROW_TOUCH_CAL) {
+      } else if (row == ROW_DIRECTION || row == ROW_TOUCH_CAL || row == ROW_TUTORIAL) {
         if (row == ROW_DIRECTION)
           setupDirectionRun(canvas);  // takes over the panel
-        else
+        else if (row == ROW_TOUCH_CAL)
           calibrationRun(canvas);
+        else
+          tutorialRun(canvas);
         buttonsReloadRotation();
         bezelDirty = true;
         menuKeysBegin(&keys);
@@ -1397,7 +1402,7 @@ bool menuRunNoGame(SwitchRequest *request, bool cardReadable) {
   return false;
 }
 
-constexpr uint32_t HOLD_TO_OPEN_MS = 2000;
+constexpr uint32_t HOLD_TO_OPEN_MS = MENU_OPEN_HOLD_MS;  // 1.5 s (board_menu.h)
 
 void menuLoadLook() {
   menuLookSetAccent(prefs.getUChar(MENU_ACCENT_KEY, 0));

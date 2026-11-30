@@ -2,6 +2,7 @@
 
 #include "display.h"
 #include "../ui/ui_fonts.h"
+#include <board_menu_look.h>
 
 #ifdef TAMA_BOARD_DEVKIT
 constexpr int ROWS_PER_PUSH = 9;  // whole 3-row blocks for DevkitPanel's 3x shrink; 480 x 9 still fits the band buffer
@@ -156,6 +157,38 @@ void uiPush(const uint16_t *canvas, int y0, int h) {
   eachStrip((uint16_t *)canvas, rows, y0, h, [](const uint16_t *moved, int top, int n) { pushRows(moved, top, n); });
 }
 
+void uiRedrawRows(int y0, int y1) {
+  if (!target || !drawAgain || replaying)
+    return;
+  uiClipRows(y0, y1);
+  const int rows = stripRows(target);
+  if (rows && rows < UI_H) {
+    uiPush(target, y0, y1 - y0);  // strips: each is drawn again on its way out
+  } else {
+    replaying = true;  // the screen's own pushes and draw scopes stay out of it
+    drawAgain(target);
+    replaying = false;
+    pushRows(target, y0, y1 - y0);
+  }
+  uiClipRows(0, UI_H);
+}
+
+// The C key's hold box (board_menu.h): its corner drawn again on the whole canvas and pushed; in strips, the screen drawn again
+// into each strip (menuLookHints draws the box with it).
+void menuHoldRedraw() {
+  if (!target || replaying)
+    return;
+  const int rows = stripRows(target);
+  if (!rows)
+    return;  // not a menu canvas
+  if (rows >= UI_H) {
+    if (menuLookCKeyRedraw())
+      pushRows(target, MENU_HOLD_ROWS_TOP, MENU_HOLD_ROWS_BOTTOM - MENU_HOLD_ROWS_TOP);
+  } else if (menuCKeyOnSheet) {
+    uiRedrawRows(MENU_HOLD_ROWS_TOP, MENU_HOLD_ROWS_BOTTOM);
+  }
+}
+
 static void dumpBytes(const uint8_t *q, size_t bytes) {
   for (size_t o = 0; o < bytes; o += 64) {
     while (Serial.availableForWrite() < 64)
@@ -200,23 +233,30 @@ int uiClipBottom() {
   return clipBottom;
 }
 
+static int clipLeft = 0, clipRight = UI_W;  // the columns drawn: uiClipCols
+
+void uiClipCols(int x0, int x1) {
+  clipLeft = max(0, x0);
+  clipRight = min(UI_W, x1);
+}
+
 static inline void blendPixel(int x, int y, uint16_t colour, int t) {
-  if ((unsigned)x >= UI_W || y < clipTop || y >= clipBottom || t <= 0)
+  if ((unsigned)x >= UI_W || x < clipLeft || x >= clipRight || y < clipTop || y >= clipBottom || t <= 0)
     return;
   uint16_t *p = target + y * UI_W + x;
   *p = t >= 16 ? colour : uiBlend(*p, colour, t);
 }
 
 void uiFillRect(int x, int y, int w, int h, uint16_t colour) {
-  if (x < 0) {
-    w += x;
-    x = 0;
+  if (x < clipLeft) {
+    w -= clipLeft - x;
+    x = clipLeft;
   }
   if (y < clipTop) {
     h -= clipTop - y;
     y = clipTop;
   }
-  w = min(w, UI_W - x);
+  w = min(w, clipRight - x);
   h = min(h, clipBottom - y);
   for (int j = 0; j < h; j++) {
     uint16_t *row = target + (y + j) * UI_W + x;

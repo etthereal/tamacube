@@ -15,8 +15,9 @@
 #pragma once
 #include <Arduino.h>
 #include <TamaBoard.h>
+#include <board_menu.h>
 
-constexpr uint32_t INPUT_MENU_HOLD_MS = 2000;
+constexpr uint32_t INPUT_MENU_HOLD_MS = MENU_OPEN_HOLD_MS;  // 1.5 s, as in every app (board_menu.h)
 constexpr uint32_t INPUT_TAP_MS = 150;
 
 void inputBegin();     // reads the screen direction; call once before polling

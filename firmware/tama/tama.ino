@@ -24,6 +24,7 @@
 #include "src/app/preview.h"
 #include "src/app/romcard.h"
 #include "src/app/setup_wizard.h"
+#include "src/app/tutorial.h"
 #include "src/app/snapshot.h"
 #include "src/app/tamago.h"
 #include "src/app/version.h"
@@ -152,7 +153,11 @@ void setup() {
   buttonsReloadRotation();
   displayAllocBand();  // the setup screens use the display's band buffer
   touchBegin();
-  setupWizardRunIfNeeded();  // first boot: screen direction, then touch calibration
+  setupWizardRunIfNeeded();  // first boot: screen direction, menu colour, then touch calibration
+  if (!prefs.getBool("tutdone", false)) {  // the short tour, once: after the first setup, and once on a board updated from before it
+    tutorialRun();
+    prefs.putBool("tutdone", true);
+  }
   // A switch named the game: the loading screen again as soon as the panel is up (the restart blanked it), until the game runs. Once:
   // a later power-on names none.
   const String switchedTo = prefs.getString("ldname", "");

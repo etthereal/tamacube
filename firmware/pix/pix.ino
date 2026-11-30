@@ -6,7 +6,7 @@
 // its RAM comes from a block of PSRAM (src/app/toyram); the camera sees a picture from /pix_camera (src/app/camera).
 //
 // On the board: the 128 x 128 picture 3x in the middle of the panel; the touch screen is the toy's three buttons A B C (left, middle,
-// right thirds), keys A and B are A and B too, key C is the shutter; hold C alone 2 s for the menu (src/app/input.h, menu.h).
+// right thirds), keys A and B are A and B too, key C is the shutter; hold C alone 1.5 s for the menu (src/app/input.h, menu.h).
 // The toy switches itself off about 25 s after the last press: the panel goes dark and any key or touch wakes it, or its clock chip does.
 //
 // Tasks, as in the Smart app: the core runs in the loop task (core 1), one toy frame per 1/75 s while it keeps up; the renderer, which

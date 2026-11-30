@@ -88,8 +88,12 @@ inline void menuLookFit(UiFontId font, const char *text, int width, char *out, s
   }
 }
 
+// Whether the screen shown has the C key's words on it: menuLookCKey says so, a new sheet forgets it (menuLookCKeyRedraw).
+inline bool menuCKeyOnSheet = false;
+
 inline void menuLookSheet() {
   uiFillRect(MENU_SHEET_X, MENU_SHEET_Y, MENU_SHEET_W, MENU_SHEET_H, MENU_SHEET);
+  menuCKeyOnSheet = false;  // a new sheet: no C key words on it until they are drawn
 }
 
 inline void menuLookTitle(const char *title) {
@@ -138,14 +142,65 @@ inline void menuLookHelp(const char *line, const char *second = nullptr, bool wa
 // The key hints, the same on every screen: each word over the key that does it (A the left key, B the middle, C the right), "down",
 // what B does and "up" on one line, "hold: back" under "up". `choose` nullptr: B does nothing here. `list` false: nothing to move
 // through, only the way back.
-inline void menuLookHints(const char *choose, bool list = true) {
-  if (list) {
-    uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "down", MENU_QUIET);
-    uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y, "up", MENU_QUIET);
+// While C is held for what holding it does ("hold: back", the tutorial's "hold: skip"): those words in a box that fills from the left for
+// as long as the hold takes, "up" gone meanwhile (the owner, 30 November: "shouldn't happen unless C is held"). menuBackHoldFill
+// (board_menu.h) says how full; 0: no box, the C key's words as always.
+constexpr int MENU_HOLD_BOX_W = 112, MENU_HOLD_BOX_TOP = 398, MENU_HOLD_BOX_H = 32;
+constexpr int MENU_HOLD_ROWS_TOP = 380, MENU_HOLD_ROWS_BOTTOM = MENU_SHEET_Y + MENU_SHEET_H;  // with "up" above it
+constexpr int MENU_HOLD_COLS_LEFT = MENU_KEY_C_X - 66, MENU_HOLD_COLS_RIGHT = MENU_SHEET_X + MENU_SHEET_W;  // the C key's corner
+
+// What the C key's words on the screen shown are (menuLookCKey keeps them; a new sheet forgets them): its corner can be drawn
+// again on its own while the box fills (menuLookCKeyRedraw), whatever the rest of the screen is.
+inline const char *menuCKeyTap = nullptr, *menuCKeyHold = nullptr;
+inline uint16_t menuCKeyHoldColour = 0;
+
+// The C key's words: `tap` (or nullptr) over it, `hold` under that in `holdColour`. While C is held: `hold` alone, in the filling box.
+// The words must outlive the screen (string literals): the box is drawn again with them.
+inline void menuLookCKey(const char *tap, const char *hold, uint16_t holdColour) {
+  menuCKeyTap = tap;
+  menuCKeyHold = hold;
+  menuCKeyHoldColour = holdColour;
+  menuCKeyOnSheet = true;
+  const float fill = menuBackHoldFill;
+  if (fill <= 0) {
+    if (tap && tap[0])
+      uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y, tap, MENU_QUIET);
+    uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y + MENU_KEY_LINE, hold, holdColour);
+    return;
   }
+  const int x = MENU_KEY_C_X - MENU_HOLD_BOX_W / 2, top = MENU_HOLD_BOX_TOP, w = MENU_HOLD_BOX_W;
+  const int edge = x + (int)(w * (fill > 1 ? 1 : fill) + 0.5f);  // it fills from the left, as a hold goes on
+  uiStrokeRound(x, top, w, MENU_HOLD_BOX_H, MENU_BAR_RADIUS, 2, MENU_ACCENT);
+  uiClipCols(x, edge);  // the filled part: the box in the colour, black words
+  uiFillRound(x, top, w, MENU_HOLD_BOX_H, MENU_BAR_RADIUS, MENU_ACCENT);
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y + MENU_KEY_LINE, hold, MENU_ON_ACCENT);
+  uiClipCols(edge, x + w);  // the rest: white words
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y + MENU_KEY_LINE, hold, MENU_TEXT);
+  uiClipCols(0, UI_W);
+}
+
+// Draws the C key's corner of the screen shown again into the canvas being drawn (sheet black, then the words or the box). False
+// when the screen shown has no C key words (nothing drawn, nothing to push).
+inline bool menuLookCKeyRedraw() {
+  if (!menuCKeyOnSheet || !menuCKeyHold)
+    return false;
+  const int clipTop = uiClipTop(), clipBottom = uiClipBottom();
+  uiClipRows(MENU_HOLD_ROWS_TOP, MENU_HOLD_ROWS_BOTTOM);
+  uiClipCols(MENU_HOLD_COLS_LEFT, MENU_HOLD_COLS_RIGHT);
+  uiFillRect(MENU_HOLD_COLS_LEFT, MENU_HOLD_ROWS_TOP, MENU_HOLD_COLS_RIGHT - MENU_HOLD_COLS_LEFT, MENU_HOLD_ROWS_BOTTOM - MENU_HOLD_ROWS_TOP,
+             MENU_SHEET);
+  menuLookCKey(menuCKeyTap, menuCKeyHold, menuCKeyHoldColour);
+  uiClipCols(0, UI_W);
+  uiClipRows(clipTop, clipBottom);
+  return true;
+}
+
+inline void menuLookHints(const char *choose, bool list = true) {
+  if (list)
+    uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "down", MENU_QUIET);
   if (choose && choose[0])
     uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, choose, MENU_QUIET);
-  uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y + MENU_KEY_LINE, "hold: back", list ? MENU_FAINT : MENU_QUIET);
+  menuLookCKey(list ? "up" : nullptr, "hold: back", list ? MENU_FAINT : MENU_QUIET);
 }
 
 // The mark of a row that opens (a folder of games): drawn, two pixels thick, its tip at (rightX, centreY).

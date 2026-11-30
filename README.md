@@ -50,7 +50,7 @@ The installer keeps everything you have on the board: saved games, per-game sett
 
 The three keys along the top edge are **A** (left), **B** (middle, the power key), **C** (right).
 
-* **Hold C for 2 seconds** in a game: the menu opens over the paused game.
+* **Hold C for 1.5 seconds** in a game: the menu opens over the paused game.
   * *Game selection* – every ROM on the card (and the Smart and Pix apps if they are installed); picking one saves this game and starts the other.
   * *Screen* – "Timer": the handheld's own screen sleeps and wakes for attention calls; "Always on".
   * *Brightness*, *Bezel* (decoration in the 48 px frame round the picture: shells, hearts, eggs ...) and *Bezel brightness*.
@@ -66,7 +66,7 @@ The three keys along the top edge are **A** (left), **B** (middle, the power key
   The Pix app needs `/pix_party.bin` (the 8 MB dump) on the card; its saves go back into that file, and a switch or the menu's Power off
   keeps its state in `/pix.sav` until the next start. With `/pix_v3.bin` (the earlier Pix) on the card as well, *Pix version* in its menu
   switches between the two; each keeps its own game. The touch screen is its three buttons (left, middle, right third), keys A and B
-  are A and B too, key C is the shutter (hold C 2 s: menu: *Game selection*, *Pix version*, *Camera picture*, *Brightness*, *Volume*,
+  are A and B too, key C is the shutter (hold C 1.5 s: menu: *Game selection*, *Pix version*, *Camera picture*, *Brightness*, *Volume*,
   *Power off*). All three buttons at once, which heals a sick pet, is two fingers in two different thirds or the three keys together.
   The camera sees a picture from `/pix_camera/` on the card: make one with `python tools/pix/camera_picture.py photo.jpg` (without one
   the camera sees black). Where the toy would read a download code with its camera, the board shows a list of the catalogue's items

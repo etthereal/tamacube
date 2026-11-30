@@ -4,6 +4,7 @@
 
 #include "screen.h"
 #include "../ui/ui_fonts.h"
+#include <board_menu_look.h>
 
 constexpr int ROWS_PER_PUSH = 8;  // 480 x 8 pixels fit the display band buffer
 
@@ -18,6 +19,12 @@ void uiCanvasFree(uint16_t *canvas) {
     target = nullptr;
   free(canvas);
 }
+// The C key's hold box (board_menu.h): its corner drawn again on the menu's canvas and pushed (not on a strip of the game's screen).
+void menuHoldRedraw() {
+  if (target && targetH >= UI_H && menuLookCKeyRedraw())
+    uiPush(target, MENU_HOLD_ROWS_TOP, MENU_HOLD_ROWS_BOTTOM - MENU_HOLD_ROWS_TOP);
+}
+
 void uiSetTarget(uint16_t *canvas, int height) {
   target = canvas;
   targetH = height;
@@ -43,28 +50,42 @@ uint16_t uiBlend(uint16_t a, uint16_t b, int t) {
 
 static int clipTop = 0, clipBottom = UI_H;
 
+int uiClipTop() {
+  return clipTop;
+}
+int uiClipBottom() {
+  return clipBottom;
+}
+
 void uiClipRows(int y0, int y1) {
   clipTop = max(0, y0);
   clipBottom = min(UI_H, y1);
 }
 
+static int clipLeft = 0, clipRight = UI_W;  // the columns drawn: uiClipCols
+
+void uiClipCols(int x0, int x1) {
+  clipLeft = max(0, x0);
+  clipRight = min(UI_W, x1);
+}
+
 static inline void blendPixel(int x, int y, uint16_t colour, int t) {
-  if ((unsigned)x >= UI_W || y < clipTop || y >= clipBottom || y >= targetH || t <= 0)
+  if ((unsigned)x >= UI_W || x < clipLeft || x >= clipRight || y < clipTop || y >= clipBottom || y >= targetH || t <= 0)
     return;
   uint16_t *p = target + y * UI_W + x;
   *p = t >= 16 ? colour : uiBlend(*p, colour, t);
 }
 
 void uiFillRect(int x, int y, int w, int h, uint16_t colour) {
-  if (x < 0) {
-    w += x;
-    x = 0;
+  if (x < clipLeft) {
+    w -= clipLeft - x;
+    x = clipLeft;
   }
   if (y < clipTop) {
     h -= clipTop - y;
     y = clipTop;
   }
-  w = min(w, UI_W - x);
+  w = min(w, clipRight - x);
   h = min(h, min(targetH, clipBottom) - y);
   for (int j = 0; j < h; j++) {
     uint16_t *row = target + (y + j) * UI_W + x;

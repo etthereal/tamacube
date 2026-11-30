@@ -103,7 +103,7 @@ microseconds for the frame, sound, picture, hand-over and write-back, the worst 
    IR traffic switches the tick from 1024 to 256 cycles and enables the fast paths in `core/linkff.h`.
 3. **Run the CPU** for at most 8 ms: `cpu_step()`, a peripheral tick every 1024 cycles (timers, RTC, keys), idle-loop detection and
    busy-wait skipping, so a halted or waiting game costs almost nothing.
-4. **Input.** Every 12 ms the keys are read; hold C for 2 s opens the menu.
+4. **Input.** Every 12 ms the keys are read; hold C for 1.5 s opens the menu (MENU_OPEN_HOLD_MS, the same in every app).
 5. **Petting**, then **render** every 33 ms.
 6. **Save.** Changed ROM pages go to the card after the game's flash writes have been quiet for 2 s; a snapshot every 5 minutes.
 7. After the pass: serial commands, then the power saver (nap, 80 MHz, light sleep).

@@ -14,7 +14,8 @@ constexpr uint32_t SERIAL_KEY_MS = 150;
 static bool firstRun = false;  // the first-run setup, not a Settings row: the screens say where to change it later
 
 // "Which way up is the screen?" on the menus' sheet (board_menu_look.h): A turns the screen around, B keeps it (the owner, 30 November:
-// no arrow, A flips and B confirms, and "this can be changed later in Settings").
+// no arrow, A flips and B confirms, and "this can be changed later in Settings"). C flips too: turning the screen around swaps the
+// outer keys (buttons.cpp), so the key just pressed is the other one now and pressing it again turns it back.
 static void drawDirectionScreen(uint16_t *canvas) {
   UiDrawScope again([](uint16_t *c) { drawDirectionScreen(c); });  // (its own push at the end is left out then: ui.h)
   uiSetTarget(canvas);
@@ -27,6 +28,7 @@ static void drawDirectionScreen(uint16_t *canvas) {
     menuLookHelp("This can be changed later in Settings.");
   uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "flip", MENU_QUIET);
   uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, "confirm", MENU_QUIET);
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y, "flip", MENU_QUIET);
   uiPush(canvas, 0, UI_H);
 }
 
@@ -44,17 +46,67 @@ static void chooseDirection(uint16_t *canvas) {
     }
     const uint8_t keys = buttonsNow(), pressed = keys & (uint8_t)~previous;
     previous = keys;
-    if (pressed & KEY_A) {
+    if (pressed & (KEY_A | KEY_C)) {
       boardSaveRotation(!boardRotationFlipped());
       displayApplyRotation();
       buttonsReloadRotation();
       Serial.printf("[setup] screen direction: %s\n", boardRotationFlipped() ? "turned around" : "default");
       gfx->fillScreen(RGB565_BLACK);
       drawDirectionScreen(canvas);
-      previous = buttonsNow();  // the keys are the other way round now: the held A is not a new press of C
+      previous = buttonsNow();  // the outer keys are the other way round now: the key still held is not a new press
     }
     if (pressed & KEY_B) {
       boardSaveRotation(boardRotationFlipped());  // accepted: keep this direction from now on, whatever the default becomes
+      return;
+    }
+    delay(10);
+  }
+}
+
+// "Menu colour": Mara's seven colours (board_menu_look.h, the list Settings -> Menu colour steps through) as a row of swatches, the one
+// in use ringed, and a selection bar in it with its name. A: the next colour, B keeps it.
+constexpr int SWATCH_D = 36, SWATCH_STEP = (MENU_RIGHT - MENU_LEFT) / MENU_ACCENT_COUNT, SWATCH_Y = 128, SAMPLE_TOP = 196;
+static void drawColourScreen(uint16_t *canvas) {
+  UiDrawScope again([](uint16_t *c) { drawColourScreen(c); });
+  uiSetTarget(canvas);
+  if (firstRun && uiClipBottom() > uiClipTop())
+    memset(canvas + (size_t)uiClipTop() * UI_W, 0, (size_t)(uiClipBottom() - uiClipTop()) * UI_W * 2);
+  menuLookSheet();
+  menuLookTitle("Menu colour");
+  for (int i = 0; i < MENU_ACCENT_COUNT; i++) {
+    const int cx = MENU_LEFT + SWATCH_STEP * i + SWATCH_STEP / 2;
+    uiFillRound(cx - SWATCH_D / 2, SWATCH_Y, SWATCH_D, SWATCH_D, SWATCH_D / 2, MENU_ACCENTS[i].colour);
+    if (i == menuAccentIndex)
+      uiStrokeRound(cx - SWATCH_D / 2 - 5, SWATCH_Y - 5, SWATCH_D + 10, SWATCH_D + 10, SWATCH_D / 2 + 5, 2, MENU_TEXT);
+  }
+  menuLookRow(SAMPLE_TOP, MENU_LIST_ROW_H, true, menuLookAccentName());
+  if (firstRun)
+    menuLookHelp("This can be changed later in Settings.");
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "next", MENU_QUIET);
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, "confirm", MENU_QUIET);
+  uiPush(canvas, 0, UI_H);
+}
+
+static void chooseColour(uint16_t *canvas) {
+  drawColourScreen(canvas);
+  uint8_t previous = buttonsNow();
+  for (;;) {
+    while (Serial.available()) {  // serial test input, as on the direction screen
+      const int ch = Serial.read();
+      if (ch == 'a' || ch == 'b' || ch == 'c')
+        buttonsInject(ch == 'a' ? KEY_A : ch == 'b' ? KEY_B : KEY_C, SERIAL_KEY_MS);
+      if (ch == 'U')
+        uiDumpCanvas(canvas);
+    }
+    const uint8_t keys = buttonsNow(), pressed = keys & (uint8_t)~previous;
+    previous = keys;
+    if (pressed & KEY_A) {
+      menuLookSetAccent((menuAccentIndex + 1) % MENU_ACCENT_COUNT);
+      drawColourScreen(canvas);
+    }
+    if (pressed & KEY_B) {
+      prefs.putUChar(MENU_ACCENT_KEY, menuAccentIndex);  // where Settings -> Menu colour keeps it: one choice for every app
+      Serial.printf("[setup] menu colour: %s\n", menuLookAccentName());
       return;
     }
     delay(10);
@@ -74,6 +126,8 @@ void setupWizardRun(uint16_t *given) {
   firstRun = true;
   Serial.println("[setup] screen direction");
   chooseDirection(canvas);
+  Serial.println("[setup] menu colour");
+  chooseColour(canvas);
   if (TOUCH_FEATURE) {
     Serial.println("[setup] touch calibration");
     calibrationRun(canvas, true);  // C cancels it; the wizard counts as done either way (Settings -> Touch calibration runs it again)

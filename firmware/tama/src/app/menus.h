@@ -1,4 +1,4 @@
-// The menu (hold C for 2 s): Game selection on top, then the per-game settings. Opens over the paused game.
+// The menu (hold C for 1.5 s): Game selection on top, then the per-game settings. Opens over the paused game.
 #pragma once
 #include <board_menu.h>
 
@@ -39,7 +39,7 @@ void menuServiceSerial(const uint16_t *canvas);  // serial a / b / c press that 
 // The keys of every list in the menus, the same in all three apps: TamaBoard's board_menu.h. These read this app's buttons.
 void menuKeysBegin(MenuKeys *k);
 uint8_t menuKeysPoll(MenuKeys *k);  // MENU_* bits: what the keys ask for on this pass
-// Call every pass of the main loop: opens the menu once C has been held alone for 2 seconds. If the owner picks another
+// Call every pass of the main loop: opens the menu once C has been held alone for 1.5 seconds. If the owner picks another
 // game this saves and restarts into it (and does not return); otherwise it resumes the game. True if the menu was shown.
 bool menuCheckHold();
 // The Menu colour saved in Settings (board_menu_look.h): call once at the start, before anything draws a menu.

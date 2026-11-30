@@ -11,8 +11,9 @@
 enum : uint8_t { MENU_KEY_A = 1, MENU_KEY_B = 2, MENU_KEY_C = 4 };              // the keys, as bits
 enum : uint8_t { MENU_DOWN = 1, MENU_UP = 2, MENU_CHOOSE = 4, MENU_BACK = 8 };  // what they ask for
 constexpr uint32_t MENU_BACK_HOLD_MS = 1200;  // the owner, 20 November (2 s first, then 1.2); it acts the moment it is reached, C still held
+constexpr uint32_t MENU_OPEN_HOLD_MS = 1500;  // C held alone this long over a game opens the menu, in every app (the owner, 30 November; was 2 s)
 constexpr uint32_t MENU_SERIAL_KEY_MS = 150;   // a serial a / b / c
-constexpr uint32_t MENU_SERIAL_OPEN_MS = 3500;  // a serial '~': longer than the 2 s hold that opens the menu
+constexpr uint32_t MENU_SERIAL_OPEN_MS = 3500;  // a serial '~': longer than the hold that opens the menu (MENU_OPEN_HOLD_MS)
 
 struct MenuKeys {
   uint8_t previous;
@@ -22,6 +23,19 @@ struct MenuKeys {
 // `keys`: the MENU_KEY_* bits down now.
 void menuKeysBeginWith(MenuKeys *k, uint8_t keys);
 uint8_t menuKeysPollWith(MenuKeys *k, uint8_t keys);  // MENU_* bits: what the keys ask for on this pass
+
+// While C is held in a menu: how full the C key's box is (board_menu_look.h draws it), 0 to 1. menuKeysPollWith keeps it: what the
+// hold for "back" has reached, or after an early let-go the level going down again; menuKeysBeginWith clears it (a new screen). The
+// box shows only once C has been held MENU_HOLD_SHOW_MS (a tap for "up" never shows it). The owner, 30 November.
+constexpr uint32_t MENU_HOLD_SHOW_MS = 150;
+constexpr uint32_t MENU_HOLD_DRAIN_MS = 1000;  // let go early: a full box empties in this long
+inline float menuBackHoldFill = 0;
+void menuHoldReset();
+// One pass: `heldMs` of `holdMs` reached (0 while C is up). True when the level changed enough to draw again.
+bool menuHoldStep(uint32_t heldMs, uint32_t holdMs, uint32_t nowMs);
+// Each app: draws the C key's corner of the menu shown again and pushes it (board_menu_look.h: menuLookCKeyRedraw). Called by
+// menuKeysPollWith when the level changes. Without one (a weak default here) the box simply never shows.
+void menuHoldRedraw();
 
 // One row up or down in a list of `count` rows, wrapping at the ends.
 inline int menuStep(int selected, uint8_t events, int count) {

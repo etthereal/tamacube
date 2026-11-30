@@ -45,8 +45,13 @@ void uiPush(const uint16_t *canvas, int y0, int h);
 
 // Drawing touches only rows [y0, y1) until uiClipRows(0, UI_H): a menu redraws just the rows a key changed.
 void uiClipRows(int y0, int y1);
+// Drawing touches only columns [x0, x1) until uiClipCols(0, UI_W): a fill that has got partway across.
+void uiClipCols(int x0, int x1);
 int uiClipTop();
 int uiClipBottom();
+
+// Draws rows [y0, y1) of the screen shown again (its UiDrawScope) and pushes them: a part that changes while nothing else does.
+void uiRedrawRows(int y0, int y1);
 
 // Debugging: sends "[ui]#" and the whole 480 x 480 RGB565 canvas over serial.
 void uiDumpCanvas(const uint16_t *canvas);

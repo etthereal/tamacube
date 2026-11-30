@@ -1,4 +1,4 @@
-// First-run setup: which way up the screen is, then the touch calibration. Runs on a board that has never been set up (no stored
+// First-run setup: which way up the screen is, the menus' colour, then the touch calibration. Runs on a board that has never been set up (no stored
 // touch calibration). Settings has a row for each step: "Screen direction" and, under it, "Touch calibration".
 #pragma once
 #include <Arduino.h>

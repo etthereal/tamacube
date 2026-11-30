@@ -25,6 +25,10 @@ void uiSetTarget(uint16_t *canvas);
 void uiPush(const uint16_t *canvas, int y0, int h);
 // Drawing touches only rows [y0, y1) until uiClipRows(0, UI_H): a menu redraws just the rows a key changed (as the Tamagotchi app's).
 void uiClipRows(int y0, int y1);
+// Drawing touches only columns [x0, x1) until uiClipCols(0, UI_W): a fill that has got partway across.
+void uiClipCols(int x0, int x1);
+int uiClipTop();
+int uiClipBottom();
 
 // Mixes two RGB565 colours: t = 0..16 is the share of b.
 uint16_t uiBlend(uint16_t a, uint16_t b, int t);

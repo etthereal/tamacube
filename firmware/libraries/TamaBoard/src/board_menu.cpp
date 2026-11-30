@@ -2,10 +2,36 @@
 
 constexpr uint32_t REPEAT_AFTER_MS = 450, REPEAT_EVERY_MS = 90;  // holding A runs down a long list
 
+// ---- the C key's hold box (board_menu.h) ----
+static float holdDrain = 0;
+static uint32_t holdLastMs = 0;
+
+void menuHoldReset() {
+  menuBackHoldFill = holdDrain = 0;
+  holdLastMs = 0;
+}
+
+bool menuHoldStep(uint32_t heldMs, uint32_t holdMs, uint32_t nowMs) {
+  constexpr int STEPS = 128;  // finer than the box is wide
+  const uint32_t dt = holdLastMs ? nowMs - holdLastMs : 0;
+  holdLastMs = nowMs ? nowMs : 1;
+  holdDrain -= dt / (float)MENU_HOLD_DRAIN_MS;
+  const float reached = heldMs >= MENU_HOLD_SHOW_MS ? heldMs / (float)holdMs : 0;
+  float level = reached > holdDrain ? reached : holdDrain;
+  level = level < 0 ? 0 : level > 1 ? 1 : level;
+  holdDrain = level;
+  const bool changed = (int)(menuBackHoldFill * STEPS) != (int)(level * STEPS) || (menuBackHoldFill > 0) != (level > 0);
+  menuBackHoldFill = level;
+  return changed;
+}
+
+__attribute__((weak)) void menuHoldRedraw() {}
+
 void menuKeysBeginWith(MenuKeys *k, uint8_t keys) {
   k->previous = keys;  // the key that got us here may still be held: no edge until it is released and pressed again
   k->upArmed = false;
   k->downSince = k->downRepeatedAt = k->upSince = 0;
+  menuHoldReset();  // a new screen: no box
 }
 
 uint8_t menuKeysPollWith(MenuKeys *k, uint8_t keys) {
@@ -31,6 +57,14 @@ uint8_t menuKeysPollWith(MenuKeys *k, uint8_t keys) {
   } else if (k->upArmed && ms - k->upSince >= MENU_BACK_HOLD_MS) {  // still held: back, and the release that follows means nothing
     k->upArmed = false;
     events |= MENU_BACK;
+  }
+  if (events & MENU_BACK) {  // done: the box goes (the screen usually goes with it)
+    const bool shown = menuBackHoldFill > 0;
+    menuHoldReset();
+    if (shown)
+      menuHoldRedraw();
+  } else if (menuHoldStep(k->upArmed ? ms - k->upSince : 0, MENU_BACK_HOLD_MS, ms)) {
+    menuHoldRedraw();
   }
   return events;
 }
