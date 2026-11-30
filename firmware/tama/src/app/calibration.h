@@ -5,4 +5,5 @@
 
 // Takes over the panel until the owner saves a calibration or backs out with key C. True if a new calibration was saved.
 // `canvas` is an existing 480x480 menu canvas to draw in (memory is tight); without one a canvas is allocated for the duration.
-bool calibrationRun(uint16_t *canvas = nullptr);
+// `firstRun`: part of the first-run setup, so the screens say it can be changed later in Settings.
+bool calibrationRun(uint16_t *canvas = nullptr, bool firstRun = false);

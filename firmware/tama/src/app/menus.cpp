@@ -4,6 +4,7 @@
 #include "battery_meter.h"
 #include "bezel.h"
 #include "boardtime.h"
+#include "calibration.h"
 #include "setup_wizard.h"
 #include "buttons.h"
 #include "console.h"
@@ -839,7 +840,8 @@ enum SettingsRow {
   ROW_BEZEL,
   ROW_BEZEL_LEVEL,
   ROW_BEZEL_SHARED,  // the border and its brightness for this game only, or one for every game
-  ROW_SETUP,
+  ROW_DIRECTION,  // the screen's direction (the first-run setup's first step again)
+  ROW_TOUCH_CAL,  // the touch calibration, under it (the owner, 30 November); only while the touch screen is in use (TOUCH_FEATURE)
   ROW_BACK,
   ROW_COUNT
 };
@@ -861,6 +863,8 @@ static void buildVisibleRows() {
     if (r == ROW_DOWNLOADS && !downloadsAvailable)
       continue;
     if (r == ROW_TOUCH_OFF && !gameIs4U())
+      continue;
+    if (r == ROW_TOUCH_CAL && !TOUCH_FEATURE)
       continue;
     visibleRows[visibleCount++] = r;
   }
@@ -904,7 +908,8 @@ static const char *rowKeyWord(int row) {
     case ROW_FIGURE:
     case ROW_USB:
     case ROW_SETTINGS:
-    case ROW_SETUP:
+    case ROW_DIRECTION:
+    case ROW_TOUCH_CAL:
       return "open";
     case ROW_POWER_OFF:
       return "turn off";
@@ -945,7 +950,7 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
   static const char *const LABELS[ROW_COUNT] = {
       "Game selection", "Downloads", "Load figure", "Load files via USB", "Settings", "Power off", "Back",
       "Screen", "Brightness", "Volume", "Disable touch screen", "Border", "Border brightness", "Border for",
-      TOUCH_FEATURE ? "Screen & touch setup" : "Screen direction", "Back"};
+      "Screen direction", "Touch calibration", "Back"};
   keepSelectionShown(selected);
   const int rowH = settingsRowH();
   menuLookScrollBar(SETTINGS_ROW_TOP, shownRows() * rowH, shownRows(), visibleCount, scrollTop);
@@ -985,6 +990,9 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
         break;
       case ROW_BEZEL_SHARED:
         snprintf(value, sizeof value, "%s", gameBorderShared() ? "All games" : "This game");
+        break;
+      case ROW_DIRECTION:
+        snprintf(value, sizeof value, "%s", boardRotationFlipped() ? "Flipped" : "Normal");
         break;
       case ROW_POWER_OFF:
         if (powerOffArmed)
@@ -1278,8 +1286,11 @@ bool menuRun(SwitchRequest *request) {
         dlcMenuRun(canvas);  // backing out returns here
         menuKeysBegin(&keys);
         redrawAll = true;
-      } else if (row == ROW_SETUP) {
-        setupWizardRun(canvas);  // takes over the panel
+      } else if (row == ROW_DIRECTION || row == ROW_TOUCH_CAL) {
+        if (row == ROW_DIRECTION)
+          setupDirectionRun(canvas);  // takes over the panel
+        else
+          calibrationRun(canvas);
         buttonsReloadRotation();
         bezelDirty = true;
         menuKeysBegin(&keys);
