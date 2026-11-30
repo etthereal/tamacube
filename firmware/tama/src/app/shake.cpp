@@ -231,7 +231,7 @@ void shotStep(uint32_t ms) {
   shot = Shot::Idle;
   // No click: a jingle takes the game's own sound channel and cut the game off (30 November). The frame flashes white instead.
   if (ok)
-    bezelFlash(150);
+    bezelFlash();
   Serial.printf("[shake] screenshot %s %s (in %lu ms, longest step %.1f ms)\n", ok ? "saved" : "NOT saved (card write failed)", path,
                 (unsigned long)(millis() - saveStartMs), longestStepUs / 1000.0f);
 }

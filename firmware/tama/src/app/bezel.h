@@ -37,6 +37,6 @@ uint16_t bezelBackground(int x, int y);
 
 // Called before every picture refresh: repaints the frame when the border changed or the screen went on / off.
 void bezelUpdate(bool screenLit);
-// The frame white for `ms`, then the border again: a screenshot was saved (shake.cpp; a sound would cut the game's off)
-void bezelFlash(uint32_t ms);
+// The frame flashes white and fades back into the border (~0.4 s): a screenshot was saved (shake.cpp; a sound would cut the game's off)
+void bezelFlash();
 void bezelDraw(bool lit);

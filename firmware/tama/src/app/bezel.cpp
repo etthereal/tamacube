@@ -257,8 +257,17 @@ static void prepareLitFrame() {
 }
 
 // Paints one rectangle of the frame through the band buffer. x0, y0, w and h must be even: the CO5300 ignores odd windows.
-// `solid` >= 0: that one colour instead of the border (the screenshot flash).
-static void fillFrameRect(int x0, int y0, int w, int h, bool lit, int solid = -1) {
+// `solid` >= 0: that one colour instead of the border. `white` > 0: the border (or black) mixed that far towards white, 255 = white
+// (the screenshot flash fading out).
+static uint16_t towardsWhite(uint16_t p, uint8_t white) {
+  int r = p >> 11, g = (p >> 5) & 0x3F, b = p & 0x1F;
+  r += (31 - r) * white / 255;
+  g += (63 - g) * white / 255;
+  b += (31 - b) * white / 255;
+  return (uint16_t)(r << 11 | g << 5 | b);
+}
+
+static void fillFrameRect(int x0, int y0, int w, int h, bool lit, int solid = -1, uint8_t white = 0) {
   if (!displayBand)
     return;
   const int rowsPerPush = max(2, ((LCD_PX * BAND_DST) / w) & ~1);
@@ -270,12 +279,14 @@ static void fillFrameRect(int x0, int y0, int w, int h, bool lit, int solid = -1
           displayBand[r * w + c] = (uint16_t)solid;
         continue;
       }
-      if (lit && litFrame && litFrameTheme == bezelTheme && litFrameLevel == bezelLevel) {
+      if (lit && litFrame && litFrameTheme == bezelTheme && litFrameLevel == bezelLevel)
         memcpy(displayBand + r * w, litFrame + (size_t)(y + r) * LCD_WIDTH + x0, (size_t)w * 2);
-        continue;
-      }
-      for (int c = 0; c < w; c++)
-        displayBand[r * w + c] = lit ? bezelDim(bezelPixel(bezelTheme, x0 + c, y + r)) : 0;
+      else
+        for (int c = 0; c < w; c++)
+          displayBand[r * w + c] = lit ? bezelDim(bezelPixel(bezelTheme, x0 + c, y + r)) : 0;
+      if (white)
+        for (int c = 0; c < w; c++)
+          displayBand[r * w + c] = towardsWhite(displayBand[r * w + c], white);
     }
     gfx->draw16bitRGBBitmap(x0, y, displayBand, w, rows);
   }
@@ -297,37 +308,58 @@ void bezelDraw(bool lit) {
   Serial.printf("[bezel] %s %s drawn in %u ms\n", bezelName(), themed ? "lit" : "dark", (unsigned)(millis() - t0));
 }
 
-// The screenshot flash (bezelFlash): the frame white for a moment, then the border again. Drawn here, by whatever draws the game's
-// picture (the other core for most games), so it never paints at the same time as the picture.
-static volatile uint32_t flashUntilMs = 0;
-static bool flashShown = false;
+// The screenshot flash (bezelFlash): the frame snaps to white, holds, then fades back into the border (or black) in a few steps, like a
+// camera's flash. A single 0.15 s white frame looked like a glitch (the owner, 30 November). Drawn here, by whatever draws the game's
+// picture (the other core for most games), so it never paints at the same time as the picture. Each step is one frame paint, ~25 ms.
+struct FlashStep {
+  uint16_t atMs;
+  uint8_t white;  // 255 = white
+};
+static const FlashStep FLASH_STEPS[] = {{0, 255}, {140, 190}, {220, 120}, {300, 55}};
+constexpr uint32_t FLASH_END_MS = 380;
+constexpr int FLASH_STEP_COUNT = sizeof FLASH_STEPS / sizeof FLASH_STEPS[0];
+static volatile uint32_t flashStartMs = 0;
+static int flashStepShown = -1;
 
-void bezelFlash(uint32_t ms) {
-  flashUntilMs = (millis() + ms) | 1;
+void bezelFlash() {
+  flashStepShown = -1;
+  flashStartMs = millis() | 1;
 }
 
-static void drawFrameSolid(uint16_t colour) {
-  fillFrameRect(0, 0, LCD_WIDTH, LCD_Y0, true, colour);
-  fillFrameRect(0, LCD_Y0 + LCD_PX, LCD_WIDTH, LCD_HEIGHT - LCD_Y0 - LCD_PX, true, colour);
-  fillFrameRect(0, LCD_Y0, LCD_X0, LCD_PX, true, colour);
-  fillFrameRect(LCD_X0 + LCD_PX, LCD_Y0, LCD_WIDTH - LCD_X0 - LCD_PX, LCD_PX, true, colour);
+static void drawFrameMixed(int solid, uint8_t white) {
+  const bool themed = bezelTheme != 0 && solid < 0;
+  if (themed)
+    prepareLitFrame();
+  fillFrameRect(0, 0, LCD_WIDTH, LCD_Y0, themed, solid, white);
+  fillFrameRect(0, LCD_Y0 + LCD_PX, LCD_WIDTH, LCD_HEIGHT - LCD_Y0 - LCD_PX, themed, solid, white);
+  fillFrameRect(0, LCD_Y0, LCD_X0, LCD_PX, themed, solid, white);
+  fillFrameRect(LCD_X0 + LCD_PX, LCD_Y0, LCD_WIDTH - LCD_X0 - LCD_PX, LCD_PX, themed, solid, white);
 }
 
 void bezelUpdate(bool screenLit) {
-  const uint32_t until = flashUntilMs;
-  if (until && screenLit && (int32_t)(millis() - until) < 0) {
-    if (!flashShown) {
-      drawFrameSolid(0xFFFF);
-      flashShown = true;
+  const uint32_t start = flashStartMs;
+  if (start) {
+    const uint32_t elapsed = millis() - start;
+    if (screenLit && elapsed < FLASH_END_MS) {
+      int step = 0;
+      while (step + 1 < FLASH_STEP_COUNT && elapsed >= FLASH_STEPS[step + 1].atMs)
+        step++;
+      if (step != flashStepShown) {
+        if (FLASH_STEPS[step].white == 255)
+          drawFrameMixed(0xFFFF, 0);
+        else
+          drawFrameMixed(-1, FLASH_STEPS[step].white);
+        flashStepShown = step;
+      }
+      return;
     }
-    return;
-  }
-  if (until) {  // over (or the screen went dark): the border as it was
-    flashUntilMs = 0;
-    if (flashShown) {
-      flashShown = false;
-      drawFrameSolid(0x0000);  // black first: with no border bezelDraw paints nothing (the frame is black already, it thinks)
-      bezelDirty = true;       // and a border, if one is chosen, over it
+    // over (or the screen went dark): the border as it was
+    flashStartMs = 0;
+    if (flashStepShown >= 0) {
+      flashStepShown = -1;
+      if (bezelTheme == 0)
+        drawFrameMixed(0x0000, 0);  // with no border bezelDraw paints nothing (the frame is black already, it thinks)
+      bezelDirty = true;
     }
   }
   if (!bezelDirty && screenLit == bezelOn)
