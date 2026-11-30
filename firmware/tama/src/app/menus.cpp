@@ -24,6 +24,7 @@
 #include "ui.h"
 #include "lifecycle.h"
 #include "usbdrive.h"
+#include "shake.h"
 #include <board_menu_look.h>
 
 // ---- layout ------------------------------------------------------------------------------------------------------------------
@@ -842,6 +843,7 @@ enum SettingsRow {
   ROW_BEZEL_LEVEL,
   ROW_BEZEL_SHARED,  // the border and its brightness for this game only, or one for every game
   ROW_MENU_COLOUR,   // the selection's colour in every app's menus (board_menu_look.h; the owner, 29 November)
+  ROW_SHAKE_SHOT,    // shake twice for a screenshot, on or off (shake.h; the owner, 30 November); only on a board with the motion sensor
   ROW_DIRECTION,  // the screen's direction (the first-run setup's first step again)
   ROW_TOUCH_CAL,  // the touch calibration, under it (the owner, 30 November); only while the touch screen is in use (TOUCH_FEATURE)
   ROW_TUTORIAL,   // the short tour of the first start again (tutorial.h)
@@ -868,6 +870,8 @@ static void buildVisibleRows() {
     if (r == ROW_TOUCH_OFF && !gameIs4U())
       continue;
     if (r == ROW_TOUCH_CAL && !TOUCH_FEATURE)
+      continue;
+    if (r == ROW_SHAKE_SHOT && !shakeAvailable())
       continue;
     visibleRows[visibleCount++] = r;
   }
@@ -954,7 +958,7 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
   static const char *const LABELS[ROW_COUNT] = {
       "Game selection", "Downloads", "Load figure", "Load files via USB", "Settings", "Power off", "Back",
       "Screen", "Brightness", "Volume", "Disable touch screen", "Border", "Border brightness", "Border for", "Menu colour",
-      "Screen direction", "Touch calibration", "Tutorial", "Back"};
+      "Shake screenshot", "Screen direction", "Touch calibration", "Tutorial", "Back"};
   keepSelectionShown(selected);
   const int rowH = settingsRowH();
   menuLookScrollBar(SETTINGS_ROW_TOP, shownRows() * rowH, shownRows(), visibleCount, scrollTop);
@@ -997,6 +1001,9 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
         break;
       case ROW_MENU_COLOUR:
         snprintf(value, sizeof value, "%s", menuLookAccentName());
+        break;
+      case ROW_SHAKE_SHOT:
+        snprintf(value, sizeof value, "%s", shakeEnabled() ? "On" : "Off");
         break;
       case ROW_DIRECTION:
         snprintf(value, sizeof value, "%s", boardRotationFlipped() ? "Flipped" : "Normal");
@@ -1172,6 +1179,10 @@ static bool changeSetting(int row) {
       prefs.putUChar(MENU_ACCENT_KEY, menuAccentIndex);
       Serial.printf("[settings] menu colour: %s\n", menuLookAccentName());
       return true;  // everything in the new colour
+    case ROW_SHAKE_SHOT:
+      shakeSetEnabled(!shakeEnabled());
+      Serial.printf("[settings] shake screenshot: %s\n", shakeEnabled() ? "on" : "off");
+      return false;
     default:
       return false;
   }

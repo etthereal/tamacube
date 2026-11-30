@@ -10,3 +10,6 @@
 void shakeStep(uint32_t ms);  // from every game loop's pass: reads the sensor, and takes and saves a screenshot a few rows at a time
 void shakeTest();            // serial e: the sensor's id and one reading
 void shakeShootNow();        // serial o: a screenshot as if shaken
+bool shakeAvailable();       // the board has the motion sensor (Settings shows the row only then)
+bool shakeEnabled();         // Settings > Shake screenshot (NVS "shakeshot", on unless turned off)
+void shakeSetEnabled(bool on);
