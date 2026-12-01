@@ -25,11 +25,6 @@ and the sound comes out of the board's speaker.
 
 No ROMs are included: you need dumps of handhelds you own.
 
-## Coming soon: Digicube
-
-**Digicube** is Tamacube's sister project for the **Digital Monster** (Ver. 1, 2 and 3), on the same board. The Digimon have moved
-out of Tamacube into it, where they get full support of their own.
-
 ## Installing
 
 The easiest way is the web app, in Chrome or Edge on a computer:
