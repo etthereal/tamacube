@@ -141,6 +141,15 @@ static void cmdSwitchRom(int) {  // r/path: save the running game and start anot
   strlcpy(request.path, path.c_str(), sizeof request.path);
   lifecycleSwitch(request);
 }
+static void cmdForgetLanguage(int) {  // A/path: that game asks English or Japanese again on its next start (e0c6.cpp)
+  String path = Serial.readStringUntil('\n');
+  path.trim();
+  char key[24];
+  snprintf(key, sizeof key, "eng%08x", (unsigned)romPathHash(path.c_str()));  // the key gameSaveSetting("eng") uses for that ROM
+  const bool had = prefs.isKey(key);
+  prefs.remove(key);
+  Serial.printf("[settings] language answer for %s: %s\n", path.c_str(), had ? "forgotten, it asks again" : "none was kept");
+}
 static void cmdDelete(int) {
   cardDeleteFile();
   keepWebSession();
@@ -549,6 +558,7 @@ static const struct Command {
     {'@', EPSON, cmdWebSession, "@1 / @0: the web manager is connected / gone (a notice on the screen)"},
     {'f', ANY, cmdDownload, "f/path: send a file from the card (web page: web/)"},
     {'r', ANY, cmdSwitchRom, "r/path: switch to another ROM on the card"},
+    {'A', ANY, cmdForgetLanguage, "A/path: forget a Japanese game's English or Japanese answer (it asks again)"},
     {'E', ANY, cmdDelete, "E/path: delete a file or an empty folder from the card (not the running ROM)"},
     {'l', ANY, cmdCardList, "l: every file and folder on the card: [ls] <bytes> <path>, [ls] dir <path>, [ls] end: ..."},
     {'m', ANY, cmdCardMove, "m/from,/to: rename or move a file or folder on the card"},
