@@ -164,7 +164,7 @@ static void drawEnglishQuestion(uint16_t *canvas) {
     memset(canvas + (size_t)uiClipTop() * UI_W, 0, (size_t)(uiClipBottom() - uiClipTop()) * UI_W * 2);
   menuLookSheet();
   menuLookTitle("Japanese detected");
-  menuLookEmpty("Patch it to English?", "Only the words on the screen change.");
+  menuLookEmpty("Patch it to English?", nullptr);
   constexpr int ROWS_TOP = 232;
   menuLookRow(ROWS_TOP, MENU_LIST_ROW_H, englishChoice == 0, "English");
   menuLookRow(ROWS_TOP + MENU_LIST_ROW_H, MENU_LIST_ROW_H, englishChoice == 1, "Japanese");
