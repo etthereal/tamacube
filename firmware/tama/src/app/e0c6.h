@@ -16,7 +16,7 @@ void e0c6Loop();   // one pass of the main loop
 void e0c6Save();   // the game's state into its older save slot (the card must be mounted)
 void e0c6WipeSave();
 
-// The Japanese games whose words the firmware shows in English (the Umino, the Angel): asked on the first start, Settings > Language.
+// The Japanese classic games whose words the firmware shows in English (e0c6_text.h): asked on the first start, Settings > Language.
 bool e0c6HasEnglish();          // the running game is one of them
 bool e0c6English();             // English shown (the default), or the game's own Japanese
 void e0c6SetEnglish(bool english);  // kept per game
