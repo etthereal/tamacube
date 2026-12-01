@@ -18,7 +18,9 @@
 #include "power.h"
 #include "game.h"
 #include "layout.h"
+#include "lifecycle.h"
 #include "menus.h"
+#include "setup_wizard.h"
 #include "tamago.h"
 #include "ui.h"
 
@@ -146,6 +148,20 @@ void e0c6Save() {
   free(blob);
 }
 
+bool e0c6HasEnglish() {
+  return ready && e0c6g_has_english();
+}
+
+bool e0c6English() {
+  return gameLoadSetting("eng", 0) != 2;
+}
+
+void e0c6SetEnglish(bool english) {
+  gameSaveSetting("eng", english ? 1 : 2);
+  e0c6g_set_english(english);
+  Serial.printf("[settings] language: %s\n", english ? "English" : "Japanese");
+}
+
 void e0c6WipeSave() {
   Serial.printf("[e0c6] %s %s\n", cardSaveWipe(game.path) ? "deleted the saved game of" : "no saved game:", game.path);
 }
@@ -235,6 +251,10 @@ void e0c6Start() {
     fatalScreen("no memory for the game");
   e0c6g_init(program, onSound);
   ready = true;
+  // English or Japanese ("eng": 0 = not asked yet, 1 = English, 2 = Japanese). Not asked yet shows English until the question on
+  // the first pass (e0c6Loop) has been answered.
+  if (e0c6g_has_english())
+    e0c6g_set_english(gameLoadSetting("eng", 0) != 2);
   const bool resumed = loadSave();
   e0c6g_sound_on();  // on by default (the owner, 20 November): the game's own mute can still be set while it runs
   soundStartUs = esp_timer_get_time() - 1000000;
@@ -393,6 +413,20 @@ void e0c6Loop() {
   static int64_t ticksOwed = 0;  // negative after an instruction ran past the due time: the next pass runs that much less
   static uint8_t keysDown = 0;
   static uint32_t lastSaveMs = 0;
+
+  // The first pass of a Japanese game with English words that has never asked: the question, then the game as after a menu (setup has
+  // finished by now and the panel is the game's; asked in e0c6Start it would have met the loading screen still drawing).
+  static bool englishAsked = false;
+  if (!englishAsked) {
+    englishAsked = true;
+    if (e0c6g_has_english() && gameLoadSetting("eng", 0) == 0) {
+      const bool english = setupAskEnglish();
+      gameSaveSetting("eng", english ? 1 : 2);
+      e0c6g_set_english(english);
+      lifecycleResume();
+      resyncWanted = true;  // the game stood still while the question was up: no catching up on that time
+    }
+  }
 
   const uint64_t now = esp_timer_get_time();
   if (resyncWanted || !lastUs) {

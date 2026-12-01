@@ -14,5 +14,8 @@ void setupDirectionRun(uint16_t *canvas);
 void setupColourDraw();
 void setupColourStep();
 
+// "Japanese detected - patch it to English?": English or Japanese on a menu sheet. True for English. Takes over the panel until answered.
+bool setupAskEnglish();
+
 // Runs the wizard if this board has not been set up yet.
 void setupWizardRunIfNeeded();

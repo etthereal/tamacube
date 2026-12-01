@@ -159,7 +159,7 @@ void e0c6g_key(int key, int down) {
 }
 
 /* ---- English words in place of the Japanese ------------------------------------------------------------------------------------
- * The owner, 1 December: the Umino's few words in English, kept in the firmware. Its ROM cannot hold them itself: the game draws every
+ * The owner, 1 December: the Umino's and the Angel's few words in English, kept in the firmware. Its ROM cannot hold them itself: the game draws every
  * word from one table of 16 letter pictures (page 0x14, picked by a nibble), all 16 are kana, and the English needs 23 of them; the
  * ROM has 20 unused words. So the picture is changed instead, never the game: wherever a whole Japanese word stands exactly as the game
  * draws it (e0c6_text.h, cut from its own screens), the English is drawn there, in the English P1's own lettering. The game's memory,
@@ -175,6 +175,9 @@ static void textSelect(const uint16_t *program) {
 	if (program[0] == 0xE0F && program[1] == 0xE80) { /* Umino */
 		words = UMINO_WORDS;
 		wordCount = UMINO_WORD_COUNT;
+	} else if (program[0] == 0xFC4 && program[1] == 0xFC5 && program[4] == 0x5C8) { /* Angel (the Morino starts the same, 0x5CA fifth) */
+		words = ANGEL_WORDS;
+		wordCount = ANGEL_WORD_COUNT;
 	}
 }
 

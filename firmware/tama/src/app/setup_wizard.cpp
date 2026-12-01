@@ -154,6 +154,51 @@ static void chooseColour(uint16_t *canvas) {
   }
 }
 
+// "Japanese detected": the first time a Japanese game that has its words in English (the Umino, the Angel: e0c6_text.h) starts, the
+// board asks which to show (the owner, 1 December). English is the first row and the one selected. A moves down, C up, B picks.
+static int englishChoice = 0;  // 0 English, 1 Japanese
+static void drawEnglishQuestion(uint16_t *canvas) {
+  UiDrawScope again([](uint16_t *c) { drawEnglishQuestion(c); });
+  uiSetTarget(canvas);
+  if (uiClipBottom() > uiClipTop())  // nothing behind the sheet: black around it
+    memset(canvas + (size_t)uiClipTop() * UI_W, 0, (size_t)(uiClipBottom() - uiClipTop()) * UI_W * 2);
+  menuLookSheet();
+  menuLookTitle("Japanese detected");
+  menuLookEmpty("Patch it to English?", "Only the words on the screen change.");
+  constexpr int ROWS_TOP = 232;
+  menuLookRow(ROWS_TOP, MENU_LIST_ROW_H, englishChoice == 0, "English");
+  menuLookRow(ROWS_TOP + MENU_LIST_ROW_H, MENU_LIST_ROW_H, englishChoice == 1, "Japanese");
+  menuLookHelp("This can be changed later in Settings.");
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "down", MENU_QUIET);
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, MENU_CHOOSE_WORD, MENU_QUIET);
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y, "up", MENU_QUIET);
+  uiPush(canvas, 0, UI_H);
+}
+
+bool setupAskEnglish() {
+  uint16_t *canvas = uiCanvasAlloc();
+  if (!canvas)
+    return true;  // no memory for the question: English, the answer nearly everyone gives
+  englishChoice = 0;
+  drawEnglishQuestion(canvas);
+  MenuKeys keys;
+  menuKeysBegin(&keys);
+  for (;;) {
+    menuServiceSerial(canvas);
+    const uint8_t events = menuKeysPoll(&keys);
+    if (events & MENU_CHOOSE)
+      break;
+    if (events & (MENU_DOWN | MENU_UP)) {
+      englishChoice = 1 - englishChoice;  // two rows: either key goes to the other one
+      drawEnglishQuestion(canvas);
+    }
+    delay(10);
+  }
+  uiCanvasFree(canvas);
+  Serial.printf("[setup] Japanese game: %s\n", englishChoice == 0 ? "English" : "Japanese");
+  return englishChoice == 0;
+}
+
 void setupDirectionRun(uint16_t *canvas) {
   firstRun = false;
   Serial.println("[setup] screen direction (Settings)");
