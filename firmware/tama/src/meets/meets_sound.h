@@ -1,7 +1,13 @@
 /* When each note of the Meets / On is played.
  *
- * The firmware's sound tick runs every 8.75 ms on the toy and every 8 ticks (8 ms) here, so its notes are played 8.75 / 8 longer than
- * the game counts them: a note it holds for four sound ticks is 35 ms, as on the toy. The notes of one burst (no silence of
+ * SINCE 1 DECEMBER 2026 NOTHING IS STRETCHED (MEETS_SOUND_STRETCH is 1): a note is played for as long as the game counts it, and
+ * the rules below, which only ever had the stretch to make up for, find nothing to do. A video of a real toy winning the surfing
+ * game gave the figure: the closing run of its win tune, six notes of 64 ticks one after the other, takes 388 ms (1.01 ms a tick);
+ * the board played the same run in 424 ms. The 8.75 ms below came from the length of ONE note in an earlier video, and a buzzer's
+ * ring makes a single note look longer than it is; the firmware's own timer registers say 8 ms. What follows is the history.
+ *
+ * The firmware's sound tick was taken to run every 8.75 ms on the toy and every 8 ticks (8 ms) here, so its notes were played 8.75 / 8
+ * longer than the game counts them: a note it holds for four sound ticks was 35 ms. The notes of one burst (no silence of
  * MEETS_SOUND_NEW_BURST_TICKS between them) keep their spacing, stretched the same way, and a new burst starts where the game starts it.
  *
  * Stretching means the output falls behind the game by 9.4% of a burst's length. A chime of half a second ends 50 ms late and nobody
@@ -30,7 +36,7 @@
 
 #include <stdint.h>
 
-#define MEETS_SOUND_STRETCH          1.094     /* 8.75 ms / 8 ms */
+#define MEETS_SOUND_STRETCH          1.0       /* no stretch: the toy plays a tune at the game's own count (it was 1.094 = 8.75 ms / 8 ms) */
 #define MEETS_SOUND_NEW_BURST_TICKS  240u      /* this long without a tone event: the next note starts a new burst */
 #define MEETS_SOUND_LATE             0.03      /* an event placed this far in the past was held up (a menu, a card write): carry on from now */
 #define MEETS_SOUND_LAG_FREE         0.06      /* keys keep coming: behind the game by up to this much, stretched as on the toy */
