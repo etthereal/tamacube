@@ -52,7 +52,7 @@ static uint64_t next_event_cycles(void)
 {
     uint64_t t = ev_frame;
     if (ev_t10 < t) t = ev_t10; if (ev_t00 < t) t = ev_t00; if (ev_t08 < t) t = ev_t08; if (irq2_on() && ev_rtc < t) t = ev_rtc; if (half_next < t) t = half_next;
-    if (tb_period && tb_next < t) t = tb_next; if (touch_pending && touch_due < t) t = touch_due;
+    if (tb_period && tb_next < t) t = tb_next; if (adc_period && adc_next < t) t = adc_next; if (touch_pending && touch_due < t) t = touch_due;
     return t;
 }
 /* ---- replacing small firmware library functions by host code. SMVERIFY=1 runs the original function as well and compares the results (a self test on real call data). ---- */
@@ -273,6 +273,30 @@ static __attribute__((noinline)) int card_hle(UnspCore *c, uint32_t lpc)
     }
     return 0;
 }
+/* Connect > SPEAK / LISTEN starts by timing the chip: at 0x07403b it waits for 384 TimeBase C ticks, at 0x0739bd three times for 129 more
+ * (RAM 0x61a counts them in the interrupt), and in between it does nothing but kick the watchdog: 45 million instructions on the toy, 20
+ * seconds of the board for three quarters of a second of the game. While the count is short of its mark the time goes to the next
+ * hardware event, as in the frame wait. The LISTEN side also sits in the delay of its microphone set-up (0x0917a0: r2 counts 20,000 down,
+ * 150 times over, 6 million instructions), skipped like the other counting loops. Only where the code is the one this was read from. A
+ * function of its own, not inlined: idle_hook is called for every hooked address and must stay small. Returns 1 when time was skipped. */
+static __attribute__((noinline)) int connect_wait(UnspCore *c, uint32_t lpc)
+{
+    static LoopSkip ls_mic;
+    if (lpc == 0x0917a3) {
+        uint32_t r2 = c->r[2] & 0xffff;
+        if ((hle_off & 32) || mem24(0x0917a3) != 0x2441 || mem24(0x0917a4) != 0x4e42 || r2 <= 20) return 0;
+        uint64_t k = loop_k(c, &ls_mic, 0x10000u - r2, r2 - 1);
+        if (k) c->r[2] = (c->r[2] & ~0xffffu) | (uint16_t)(r2 - k);
+        return k != 0;
+    }
+    const int mark = lpc == 0x07403b ? 0x17f : 0x80; const uint32_t cmp = lpc == 0x07403b ? 0x07403fu : 0x0739c1u;
+    if ((hle_off & 16) || (int16_t)RAM(0x61a) > mark || mem24(cmp) != 0x490c || mem24(cmp + 1) != (uint16_t)mark) return 0;
+    if (mem24(lpc) != 0xfe00 || mem24(lpc + 1) != 0x990c || mem24(lpc + 2) != 0x061a) return 0;
+    uint64_t t = next_event_cycles();
+    if (t <= c->cycles + 40) return 0;
+    idle_skips++; idle_cycles += t - c->cycles; c->cycles = t; c->stop = 1;
+    return 1;
+}
 static int restart_pending;
 static uint32_t chip_restarts, restart_why[6];   /* restarts the firmware asked for; at the last one: sp, then the stack's top words (who called it) and the game state */
 static int idle_hook(UnspCore *c, uint32_t lpc)
@@ -364,6 +388,7 @@ static int idle_hook(UnspCore *c, uint32_t lpc)
         if (cnt < 0xf4240u) { uint64_t k = loop_k(c, &ls_sleep, cnt, 0xf4240u - cnt); if (k) { cnt += (uint32_t)k; RAM(bp) = (uint16_t)cnt; RAM((bp + 1) & 0xffff) = (uint16_t)(cnt >> 16); return 1; } }
         goto normal;
     }
+    if (lpc == 0x07403b || lpc == 0x0739bd || lpc == 0x0917a3) { if (connect_wait(c, lpc)) return 1; goto normal; }   /* Connect's waits */
     if ((lpc == 0x08ae9f || lpc == 0x08aeb7) && !(hle_off & 16) && RAM(0x61d) == RAM(0x61e)) {   /* waiting for the next frame: jump to the next hardware event */
         if (RAM(0x61d) != wait_61d) { wait_61d = RAM(0x61d); frame_waits++; }
         uint64_t t = next_event_cycles();
@@ -390,7 +415,7 @@ EXPORT int sm_boot(double hz)
     sv_on = smverify || getenv("SVONLY") != NULL;
 #endif
     hle_off = getenv("NOHLE") ? (unsigned)strtoul(getenv("NOHLE"), 0, 0) : 0;
-    if (!getenv("NOIDLE")) { LC.hook = idle_hook; static const uint32_t hooked[] = { 0x08ae9f, 0x08aeb7, 0x08b5af, 0x091496, 0x077cab, 0x000000, 0x077969, 0x07798b, 0x09224f, 0x092436, 0x092470, 0x091a32, 0x091892, 0x06010f, 0x078261, 0x07818b, 0x0451c9, 0x020047, 0x01abaa, 0x08f849, 0x070b96, 0x070d43, 0x0001ef }; for (unsigned i = 0; i < sizeof hooked / sizeof hooked[0]; i++) hook_add(&LC, hooked[i]); }
+    if (!getenv("NOIDLE")) { LC.hook = idle_hook; static const uint32_t hooked[] = { 0x08ae9f, 0x08aeb7, 0x08b5af, 0x091496, 0x077cab, 0x000000, 0x077969, 0x07798b, 0x09224f, 0x092436, 0x092470, 0x091a32, 0x091892, 0x06010f, 0x078261, 0x07818b, 0x0451c9, 0x020047, 0x01abaa, 0x08f849, 0x070b96, 0x070d43, 0x0001ef, 0x07403b, 0x0739bd, 0x0917a3 }; for (unsigned i = 0; i < sizeof hooked / sizeof hooked[0]; i++) hook_add(&LC, hooked[i]); }
 #endif
     quiet_off = getenv("NOQUIET") != NULL; unsp_reset(&LC); tr_entries = (getenv("NOTR") || smverify) ? 0 : unsp_tr_init(&LC, 1); fast_entries = (getenv("NOFAST") || smverify) ? 0 : unsp_fast_init(&LC, 1); LC.r[U_PC] = 0x918e; LC.r[U_SR] = (LC.r[U_SR] & ~0x3f);
     cyc_frame = (uint64_t)(cpu_hz / frame_hz); cyc_t10 = (uint64_t)(cpu_hz / 2000.0); cyc_t00 = cyc_t10 * 10; cyc_t08 = cyc_t10 * 100; cyc_rtc = (uint64_t)(cpu_hz / 3.0);
@@ -461,6 +486,7 @@ EXPORT UNSP_HOT void sm_run(uint64_t target_cycles)
         io[0x8a2] = (uint16_t)(((io[0xa00] & 0x8000) ? 0x100 : 0) | ((io[0xa08] & 0x8000) ? 0x200 : 0) | ((io[0xa10] & 0x8000) ? 0x400 : 0));
         unsp_irq_line(&LC, 5, io[0x8a2] != 0 || spu_beat_irq(&spu));
         unsp_irq_line(&LC, 3, (io[0x8a0] & 0x0001) != 0);
+        if (adc_period) { while (cy >= adc_next) { adc_next += adc_period; io[0x9b3] |= 0x8000; } unsp_irq_line(&LC, 2, (io[0x9b3] & 0xc000) == 0xc000); }   /* the microphone's samples (IRQ1) */
         unsp_irq_line(&LC, 6, (io[0x8a0] & 0x2000) != 0);
         if (touch_pending && LC.cycles >= touch_due) { touch_pending = 0; io[0x8a1] |= 0x80; }
         while (cy >= half_next) { half_next += (uint64_t)(cpu_hz / 2.0); half_n++; sbus_reg[0x40] |= 0x01; if (!(half_n & 1)) sbus_reg[0x40] |= 0x02; if (!(half_n % 120)) sbus_reg[0x40] |= 0x04; if (halted && (io[0x88d] & 0x40)) io[0x8a0] |= 0x0001; }   /* its line on, the motion sensor's FIFO reaches its mark every half second (25 samples at 50 Hz), moving or not: the sleeping game's heartbeat */
@@ -628,6 +654,7 @@ EXPORT int sm_state_load(const uint8_t *in, size_t n)       /* 0: loaded; else n
     const uint8_t *i = in + 8;
     SM_STATE_PARTS(SM_STATE_LOAD)
     aw = ar = 0;                                          /* the host's sound queue starts empty */
+    adc_period = 0; adc_set();                            /* the microphone's timing is not in the state: from the registers */
     return 0;
 }
 

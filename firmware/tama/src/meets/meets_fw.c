@@ -144,6 +144,104 @@ static void find_countdown(MeetsCore *c, MeetsFw *f)
     if (hits == 1) { f->countdown = at; f->countdown_reg = reg; }
 }
 
+/* Four plain loops the toy grinds through an instruction at a time, which the board ran eleven times too slowly (2026-11-23; done natively at
+ * the toy's pace by meets_core.c native_loop). Each is in every one of the 12 builds exactly once, and counts only if found once:
+ *  - the LCD clear of every cold start (so of every wake-up): command 0x2C, then 0x4000 passes that each call the panel's data-byte write
+ *    twice with 0: 557,000 instructions, 25 ms on the toy and 290 here, most of the time before the first picture after a key;
+ *  - the halfword fill (cmp r2,#0; bxeq lr; strh r0,[r1],#2; subs r2,#2; bne; bx lr);
+ *  - the delay function's two inner loops (nops counted down in a byte): the Bluetooth driver's waits;
+ *  - a 65535-pass wait that polls a halfword and goes round whatever it reads (Thumb; the visit's code).
+ * And (2026-11-25) the clock change's settling waits: ldr r3,=5000; subs r3,r3,#1; bne, twice in every change of the CPU clock (two or three
+ * copies in each of the 12 builds, nothing else in their code has that loop). The hatching and an evolution change the clock four times;
+ * 80,000 instructions of their busiest ticks at the board's 1,200 a tick, some of them with interrupts off. All of them count (up to four). */
+static uint32_t gran_w(const uint8_t *m, uint32_t o) { uint32_t w; memcpy(&w, m + o, 4); return w; }
+static void find_loops(MeetsCore *c, MeetsFw *f)
+{
+    static const uint32_t LCD[8] = {0xe1a00006u, 0xe1a0e00fu, 0xe12fff15u, 0xe1a00006u, 0xe1a0e00fu, 0xe12fff15u, 0xe2544001u, 0x1afffff7u};
+    static const uint32_t FILL[6] = {0xe3520000u, 0x012fff1eu, 0xe0c100b2u, 0xe2522002u, 0x1afffffcu, 0xe12fff1eu};
+    static const uint32_t DELAY[30] = {0xe3a01032u, 0xe3a0c000u, 0xe2402001u, 0xe20220ffu, 0xe3500000u, 0x0a000019u, 0xe1a03001u,
+                                       0xe1a00000u, 0xe1a00000u, 0xe1a00000u, 0xe2433001u, 0xe21330ffu, 0x1afffff9u,
+                                       0xe3520000u, 0x0a00000eu, 0xe1a0000cu,
+                                       0xe1a00000u, 0xe1a00000u, 0xe1a00000u, 0xe1a00000u, 0xe1a00000u, 0xe1a00000u, 0xe1a00000u, 0xe1a00000u, 0xe1a00000u,
+                                       0xe2800001u, 0xe20000ffu, 0xe1520000u, 0x1afffff2u, 0xeaffffe3u};
+    static const uint8_t WAIT[16] = {0x01, 0x3b, 0x00, 0x2b, 0x04, 0xd0, 0x0a, 0x88, 0x01, 0x2a, 0xf9, 0xd1, 0xc0, 0x46, 0xf7, 0xe7};
+    static const uint32_t CMP[6] = {0xe1530000u, 0x0a000008u, 0xe0d3e0d1u, 0xe1f1c0d1u, 0xe15e000cu, 0x0afffff9u};   /* the byte compare's loop: memcmp and its twin */
+    static const uint32_t BLANK[5] = {0xe1530000u, 0x0a000004u, 0xe5f32001u, 0xe35200ffu, 0x0afffffau};          /* the flash driver's "is it erased": cmp r3,r0; beq; ldrb r2,[r3,#1]!; cmp r2,#0xff; beq */
+    uint32_t cmp_at[2] = {0, 0}, blank_at = 0; int cmp_hits = 0, blank_hits = 0;
+    static const uint32_t FN[13] = {0, 0xe5933140u, 0xe3130a02u, 0x120000ffu, 0x01a00800u, 0x01a00820u, 0, 0xe582016cu, 0xe3c330f0u, 0xe38330a1u, 0, 0xe5823140u, 0xe12fff1eu};
+    uint32_t at[4] = {0, 0, 0, 0}, fn = 0; int hits[4] = {0, 0, 0, 0};
+    uint32_t settle[4] = {0, 0, 0, 0}; int settle_hits = 0;
+    for (uint32_t blk = 0; blk < FLASH_SCAN_SIZE; blk += MEETS_GRAN_SIZE) {
+        const uint8_t *m = c->rom[blk >> MEETS_GRAN_SHIFT];
+        if (!m || m == c->rom_ff) continue;
+        for (uint32_t o = 0; o + 16 <= MEETS_GRAN_SIZE; o += 2) {
+            if (m[o] == WAIT[0] && !memcmp(m + o, WAIT, sizeof WAIT)) { at[3] = MEETS_ROM_BASE + blk + o; hits[3]++; }
+            if (o & 2) continue;
+            const uint32_t w = gran_w(m, o), a = MEETS_ROM_BASE + blk + o;
+            if (w == CMP[0] && o + sizeof CMP <= MEETS_GRAN_SIZE && !memcmp(m + o, CMP, sizeof CMP)) { if (cmp_hits < 2) cmp_at[cmp_hits] = a; cmp_hits++; }
+            else if (w == BLANK[0] && o + sizeof BLANK <= MEETS_GRAN_SIZE && !memcmp(m + o, BLANK, sizeof BLANK)) { blank_at = a; blank_hits++; }
+            else if (w == FILL[0] && o + sizeof FILL <= MEETS_GRAN_SIZE && !memcmp(m + o, FILL, sizeof FILL)) { at[1] = a + 8; hits[1]++; }
+            else if (w == DELAY[0] && o + sizeof DELAY <= MEETS_GRAN_SIZE && !memcmp(m + o, DELAY, sizeof DELAY)) { at[2] = a; hits[2]++; }
+            else if (w == 0xe2533001u && o >= 4 && o + 8 <= MEETS_GRAN_SIZE && gran_w(m, o + 4) == 0x1afffffdu && (gran_w(m, o - 4) & 0xFFFFF000u) == 0xe59f3000u) {
+                if (settle_hits < 4) settle[settle_hits] = a;                                   /* ldr r3,=N; subs r3,r3,#1; bne (the subs) */
+                settle_hits++;
+            }
+            else if (w == 0xe3a04901u && o + 44 <= MEETS_GRAN_SIZE && gran_w(m, o + 4) == 0xe3a06000u && (gran_w(m, o + 8) & 0xFFFFF000u) == 0xe59f5000u
+                     && !memcmp(m + o + 12, LCD, sizeof LCD)) {
+                const uint32_t lit = meets_rd32(c, a + 16 + (gran_w(m, o + 8) & 0xFFFu));         /* the function the loop calls: the panel's data-byte write */
+                int ok = (lit >> 24) == 0x20 && !(lit & 3) && (lit & 0xFFFFFFu) < FLASH_SCAN_SIZE;
+                for (int i = 0; ok && i < 13; i++) {
+                    const uint32_t v = meets_rd32(c, lit + 4u * (uint32_t)i);
+                    if (FN[i]) ok = v == FN[i];
+                    else ok = (v & 0xFFFFF000u) == (i ? 0xe59f2000u : 0xe59f3000u) && meets_rd32(c, lit + 4u * (uint32_t)i + 8 + (v & 0xFFFu)) == 0xD0500000u;
+                }
+                if (ok) { at[0] = a + 12; fn = lit; hits[0]++; }
+            }
+        }
+    }
+    if (hits[0] == 1) { f->lp_lcd = at[0]; f->lp_lcd_fn = fn; }
+    if (hits[1] == 1) f->lp_fill = at[1];
+    if (hits[2] == 1) f->lp_delay = at[2];
+    if (hits[3] == 1) f->lp_wait = at[3];
+    if (cmp_hits == 1 || cmp_hits == 2) { f->lp_cmp[0] = cmp_at[0]; f->lp_cmp[1] = cmp_at[1]; }
+    if (blank_hits == 1) f->lp_blank = blank_at;
+    if (settle_hits <= 4) memcpy(f->lp_settle, settle, sizeof settle);
+}
+
+/* The save code's loops, in the routines the firmware copies to SRAM (2026-11-23; done at the toy's pace by meets_core.c native_loop). A
+ * big save (set-up, hatching) stood the game still 2.7 times as long as on the toy: the flash driver's write was native already, the loops
+ * round it were not.
+ *  - the chunk writer (every build): a buffer filled with 0xFF and then with the data, a byte at a time through a counter kept on the
+ *    stack (9 and 11 instructions a byte);
+ *  - the halfword loop (the ten builds from v046 on): one call of write_halfword for every two bytes.
+ * Each counts only if found once, the halfword loop only with write_halfword where it calls it and that function's four constants as read. */
+static uint32_t sram_find(const MeetsCore *c, const void *pat, uint32_t n, uint32_t align)
+{
+    uint32_t at = 0; int hits = 0; const uint8_t first = *(const uint8_t *)pat;
+    for (uint32_t o = 0; o + n <= MEETS_SRAM_SIZE; o += align)
+        if (c->sram[o] == first && !memcmp(c->sram + o, pat, n)) { at = MEETS_SRAM_BASE + o; hits++; }
+    return hits == 1 ? at : 0;
+}
+static void find_save_loops(MeetsCore *c, MeetsFw *f)
+{
+    static const uint32_t FF[9] = {0xe59d3014u, 0xe7c41003u, 0xe59d3014u, 0xe2833001u, 0xe58d3014u, 0xe59d2014u, 0xe59d3004u, 0xe1520003u, 0x3afffff6u};
+    static const uint32_t COPY[11] = {0xe59d3010u, 0xe59d2010u, 0xe7d12002u, 0xe7c42003u, 0xe59d3010u, 0xe2833001u, 0xe58d3010u, 0xe59d2010u, 0xe59d3004u,
+                                      0xe1520003u, 0x3afffff4u};
+    static const uint8_t HW[24] = {0x39, 0x5b, 0x80, 0x22, 0x92, 0x05, 0x20, 0x00, 0xff, 0xf7, 0xa7, 0xff, 0x06, 0x1e, 0x0f, 0xd1, 0x02, 0x34, 0x01, 0x35,
+                                   0xa9, 0x45, 0xf3, 0xd1};
+    static const uint8_t WRAP[46] = {0x00, 0xb5, 0x83, 0xb0, 0x0b, 0x4b, 0x03, 0x40, 0x0b, 0x4a, 0x94, 0x46, 0x63, 0x44, 0x0a, 0x4a, 0x93, 0x42, 0x0b, 0xd8,
+                                     0x01, 0xab, 0x19, 0x70, 0x09, 0x0a, 0x59, 0x70, 0x02, 0x22, 0x19, 0x00, 0x07, 0x4b, 0x00, 0xf0, 0x0e, 0xf8, 0x03, 0xb0,
+                                     0x02, 0xbc, 0x08, 0x47, 0x01, 0x20};
+    f->lp_save_ff = sram_find(c, FF, sizeof FF, 4);
+    f->lp_save_copy = sram_find(c, COPY, sizeof COPY, 4);
+    const uint32_t hw = sram_find(c, HW, sizeof HW, 2), wrap = hw - 0xA6u;      /* (the bl in the loop goes 0xA6 back) */
+    if (hw && wrap - MEETS_SRAM_BASE < MEETS_SRAM_SIZE - 0x48u && !memcmp(c->sram + (wrap - MEETS_SRAM_BASE), WRAP, sizeof WRAP) && f->flash_write
+        && meets_rd32(c, wrap + 0x32) == 0xDFFFFFFFu && meets_rd32(c, wrap + 0x36) == 0xFFA90000u && meets_rd32(c, wrap + 0x3A) == 0x0028FFFFu
+        && meets_rd32(c, wrap + 0x3E) == f->flash_write) {
+        f->lp_save_hw = hw; f->lp_save_hw_ret = (wrap + 0x26u) | 1u;            /* where the flash driver's write returns to in write_halfword */
+    }
+}
+
 void meets_fw_scan_flash(MeetsCore *c)
 {
     MeetsFw *f = &c->fw_found; uint32_t r[P_N];
@@ -158,7 +256,34 @@ void meets_fw_scan_flash(MeetsCore *c)
     f->nat_scan = r[P_NAT_SCAN];
     if (s && b && ids == idb && in_sram(ids)) { f->nat_same_id = s; f->nat_bit = b; f->nat_id = ids; f->nat_jp = sj != 0; }
     find_countdown(c, f);
+    find_loops(c, f);
     f->flash_scanned = 1;
+}
+
+/* The toy's screen timeout (2026-11-28, PC run of the board's core with the owner's save, en v058): the timer interrupt counts the seconds since
+ * the last key in a byte and, above 30, sets the sleep state; the main loop then puts the backlight out and cuts the power, about 31 s after the
+ * key. The interrupt code is copied to SRAM at start-up:
+ *   ldr r2,=base; ldrb r3,[r2,#k]; adds r3,#1; lsls r3,#24; lsrs r3,#24; strb r3,[r2,#k]; ldrb r3,[r2,#k]; cmp r3,#limit; bhi ...;
+ *   b ...; movs r2,#2; ldr r3,=state; strb r2,[r3]
+ * The counter is base + k. The menu's "Always on" keeps it low while the toy's backlight is lit (meets.cpp). Counts only if found once. */
+static void find_idle_timer(MeetsCore *c, MeetsFw *f)
+{
+    uint32_t at = 0; int hits = 0;
+    for (uint32_t a = MEETS_SRAM_BASE; a + 32 <= MEETS_SRAM_BASE + MEETS_SRAM_SIZE; a += 2) {
+        const uint8_t *m = c->sram + (a - MEETS_SRAM_BASE);
+        uint16_t h[13];
+        for (int i = 0; i < 13; i++) h[i] = (uint16_t)(m[2 * i] | m[2 * i + 1] << 8);
+        if ((h[0] & 0xFF00u) != 0x4A00u) continue;                                    /* ldr r2,[pc,#imm] */
+        if ((h[1] & 0xF83Fu) != 0x7813u || h[2] != 0x3301u || h[3] != 0x061Bu || h[4] != 0x0E1Bu) continue;   /* ldrb r3,[r2,#k]; adds; lsls; lsrs */
+        const uint32_t k = (h[1] >> 6) & 31u;
+        if (h[5] != (0x7013u | k << 6) || h[6] != h[1]) continue;                    /* strb r3,[r2,#k]; ldrb r3,[r2,#k] */
+        if ((h[7] & 0xFF00u) != 0x2B00u || (h[8] & 0xFF00u) != 0xD800u) continue;    /* cmp r3,#limit; bhi */
+        if (h[10] != 0x2202u || (h[11] & 0xFF00u) != 0x4B00u || h[12] != 0x701Au) continue;   /* movs r2,#2; ldr r3,=state; strb r2,[r3] */
+        const uint32_t base = literal(c, a);
+        if (!in_sram(base + k)) continue;
+        at = base + k; f->idle_limit = (uint8_t)(h[7] & 0xFFu); hits++;
+    }
+    if (hits == 1 && f->idle_limit >= 10) f->idle_secs = at;
 }
 
 void meets_fw_scan_sram(MeetsCore *c)
@@ -167,6 +292,8 @@ void meets_fw_scan_sram(MeetsCore *c)
     scan(c, 1, r);
     f->flash_write = r[P_FLASH_WRITE];
     f->sram_scanned = 1;
+    find_save_loops(c, f);
+    find_idle_timer(c, f);
     const uint32_t g = r[P_FILL_G], p = r[P_FILL_PAL];
     if (!g || !p) return;
     /* the compositor fill_pal calls: the first RAM address it loads is the object table */
@@ -186,6 +313,23 @@ void meets_fw_scan_sram(MeetsCore *c)
         return;                                                                     /* not the code the native renderer was written for: leave it off */
     f->fill_g = g; f->fill_pal = p; f->fbptr = fb; f->objt = objt;
     f->pal_r = pr; f->pal_g = pg; f->pal_b = pb; f->pal_lo = lo; f->layout = count == 4;
+    /* The third caller of the compositor (meets_hle_fill_b) stands 0x200 after fill_pal in all twelve builds, the same code but for the
+     * offset it adds to its buffer (0x4c, and 0x48 in the builds whose object records are 4 bytes shorter): 76 halfwords, checked by their
+     * hash; its call at +0x4c must go to the compositor fill_pal calls. */
+    f->fill_b = 0; f->fill_b_dst = 0;
+    if ((h1 >> 11) == 30 && (h2 >> 11) == 31) {
+        const uint32_t b = p + 0x200u; uint32_t h = 2166136261u;
+        for (uint32_t i = 0; i < 76; i++) { const uint32_t u = (uint32_t)meets_rd8(c, b + 2 * i) | (uint32_t)meets_rd8(c, b + 2 * i + 1) << 8; h = (h ^ (u & mask_t(u))) * 16777619u; }
+        const uint32_t add = meets_rd8(c, b + 0x36u), buf = literal(c, b + 0x32u);
+        const uint32_t c1 = (uint32_t)meets_rd8(c, b + 0x4Cu) | (uint32_t)meets_rd8(c, b + 0x4Du) << 8, c2 = (uint32_t)meets_rd8(c, b + 0x4Eu) | (uint32_t)meets_rd8(c, b + 0x4Fu) << 8;
+        int32_t boff = (int32_t)(((c1 & 0x7FFu) << 12) | ((c2 & 0x7FFu) << 1)), goff = (int32_t)(((h1 & 0x7FFu) << 12) | ((h2 & 0x7FFu) << 1));
+        if (boff & 0x400000) boff -= 0x800000;
+        if (goff & 0x400000) goff -= 0x800000;
+        const int known = (h == 0x844c1f2fu && add == 0x4Cu && !f->layout) || (h == 0xcd5c3133u && add == 0x48u && f->layout);
+        if (known && (c1 >> 11) == 30 && (c2 >> 11) == 31 && b + 0x4Cu + 4u + (uint32_t)boff == p + FP_G_CALL + 4u + (uint32_t)goff && in_sram(buf) && in_sram(buf + add + 0xFFFFu)) {
+            f->fill_b = b; f->fill_b_dst = buf + add;
+        }
+    }
 }
 
 /* The time-setting screen of a fresh save (see meets_time_prefill in meets_core.h). Its month, day, hour and minute are four words in the stack frame of the
@@ -214,6 +358,7 @@ static uint32_t time_frame(MeetsCore *c)
     }
     return 0;
 }
+int meets_time_screen_open(MeetsCore *c) { return c->fw && time_frame(c) != 0; }
 void meets_time_prefill(MeetsCore *c, int month, int day, int hour, int minute)
 {
     c->time_keys = 0;

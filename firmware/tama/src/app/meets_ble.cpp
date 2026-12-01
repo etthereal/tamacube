@@ -21,6 +21,7 @@
 #include <BLEService.h>
 #undef private
 #include <esp_heap_caps.h>
+#include <esp_timer.h>
 #include <sdkconfig.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -78,11 +79,13 @@ int selfTestLeft = 0, selfTestRounds = 0, selfTestStep = 0;
 uint32_t selfTestAtMs = 0;
 size_t selfTestFirstFree = 0, selfTestFirstLargest = 0;
 
-void toGame(const uint8_t *bytes, size_t length) {  // from any task
+// The Bluetooth task waits up to a second for room: a write from the central is answered only once its data is queued, so a fast
+// central is slowed to the game's pace instead of losing bytes, and a link's end is not lost behind a full queue either.
+void toGame(const uint8_t *bytes, size_t length, uint32_t waitMs = 1000) {  // from any task
   Message m;
   m.length = (uint8_t)length;
   memcpy(m.bytes, bytes, length);
-  if (fromRadio && xQueueSend(fromRadio, &m, 0) != pdTRUE)
+  if (fromRadio && xQueueSend(fromRadio, &m, pdMS_TO_TICKS(waitMs)) != pdTRUE)
     lostForGame = lostForGame + 1;
 }
 
@@ -98,8 +101,30 @@ class ServerEvents : public BLEServerCallbacks {  // the NimBLE forms (the libra
   }
 };
 
+// Write timing (Bluetooth task), summed up every 5 s by meetsBleTick while a central is connected: how far apart the central's writes
+// come (in link intervals too), how long each takes here (its reply waits for that), how full the queues got. A DOWNLOAD took 1:47
+// on the board against about a minute with a real Meets (30 November): these show where the rest goes.
+volatile uint32_t writeCount = 0, writeGapSumUs = 0, writeGapMaxUs = 0, writeGapMinUs = UINT32_MAX, writeTakeSumUs = 0, writeTakeMaxUs = 0;
+volatile uint32_t writeGapsIn[6] = {};  // gaps of 1, 2, 3, 4, 5+ intervals ([0]: less than one)
+volatile uint32_t radioQueueMax = 0, linkIntervalUs = 0;
+int64_t lastWriteUs = 0;
+
 class WriteEvents : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic *characteristic) override {  // what the central wrote: to the game as data, 30 bytes a message at most
+    const int64_t t0 = esp_timer_get_time();
+    if (lastWriteUs && t0 - lastWriteUs < 2000000) {
+      const uint32_t gap = (uint32_t)(t0 - lastWriteUs);
+      writeGapSumUs = writeGapSumUs + gap;
+      if (gap > writeGapMaxUs)
+        writeGapMaxUs = gap;
+      if (gap < writeGapMinUs)
+        writeGapMinUs = gap;
+      if (linkIntervalUs) {
+        uint32_t n = (gap + linkIntervalUs / 2) / linkIntervalUs;
+        writeGapsIn[n > 5 ? 5 : n] = writeGapsIn[n > 5 ? 5 : n] + 1;
+      }
+    }
+    lastWriteUs = t0;
     const uint8_t *data = characteristic->getData();
     size_t left = characteristic->getLength();
     while (data && left) {
@@ -110,6 +135,14 @@ class WriteEvents : public BLECharacteristicCallbacks {
       data += part;
       left -= part;
     }
+    const uint32_t waiting = fromRadio ? (uint32_t)uxQueueMessagesWaiting(fromRadio) : 0;
+    if (waiting > radioQueueMax)
+      radioQueueMax = waiting;
+    const uint32_t took = (uint32_t)(esp_timer_get_time() - t0);
+    writeTakeSumUs = writeTakeSumUs + took;
+    if (took > writeTakeMaxUs)
+      writeTakeMaxUs = took;
+    writeCount = writeCount + 1;
   }
 };
 
@@ -259,6 +292,25 @@ void handleFromGame(const Message &m) {
       advertising = false;
       Serial.println("[meets-ble] advertising off");
     }
+  } else if (b[1] == 0x40 && m.length >= 11) {  // the link's timing: interval min / max (1.25 ms), latency, timeout (10 ms)
+    // The game asks for this right after a central connects (25 40 08: 10-20 ms, latency 0, 6 s). Ignored until 30 November, the
+    // link kept the central's own interval: a DOWNLOAD (43.5 KB in 20-byte writes) took 3 min 36 s at ~10 writes/s, against about a
+    // minute with a real Meets. The central may still say no; meetsBleTick prints what the link runs at.
+    // The fastest end of what the game allows is asked for (min = max): a central already inside the range (Windows kept 18.75 ms of
+    // 10-20) has no reason to change otherwise.
+    if (radioUp && connected) {
+      ble_gap_upd_params params = {};
+      params.itvl_min = (uint16_t)(b[3] | b[4] << 8);
+      params.itvl_max = params.itvl_min;
+      params.latency = (uint16_t)(b[7] | b[8] << 8);
+      params.supervision_timeout = (uint16_t)(b[9] | b[10] << 8);
+      const bool sane = params.itvl_min >= 6 && params.itvl_min <= params.itvl_max && params.itvl_max <= 3200 &&
+                        params.latency <= 499 && params.supervision_timeout >= 10 && params.supervision_timeout <= 3200;
+      const int rc = sane ? ble_gap_update_params(connHandle, &params) : -1;
+      Serial.printf("[meets-ble] link timing asked: interval %.2f-%.2f ms, latency %u, timeout %u ms: %s (%d)\n", params.itvl_min * 1.25f,
+                    params.itvl_max * 1.25f, (unsigned)params.latency, (unsigned)params.supervision_timeout * 10,
+                    rc == 0 ? "requested" : sane ? "NOT requested" : "out of range, ignored", rc);
+    }
   } else if (b[1] == 0x5F) {  // drop the connection
     if (radioUp && connected && server)
       server->disconnect(connHandle);
@@ -375,7 +427,9 @@ void meetsBleTick(uint32_t ms) {
   if (!fromRadio || !modulePtr || !fromGame)
     return;
   Message m;
-  while (xQueueReceive(fromRadio, &m, 0) == pdTRUE) {  // what the radio has for the game
+  // What the radio has for the game, as much as the module's own queue has room for: the rest waits in fromRadio (and a full fromRadio
+  // holds the central's next write back, see toGame) instead of being lost
+  while ((module.qtail + 1) % MEETS_MODULE_QUEUE != module.qhead && xQueueReceive(fromRadio, &m, 0) == pdTRUE) {
     printBytes(m.bytes[0] == 0x22 ? "from central:" : "event:", m.bytes[0] == 0x22 ? m.bytes + 2 : m.bytes, m.bytes[0] == 0x22 ? m.length - 2 : m.length);
     if (m.bytes[0] == 0x26)  // a link began or ended
       linkEndedMs = ms;
@@ -395,6 +449,51 @@ void meetsBleTick(uint32_t ms) {
     return;
   }
   sendPending(ms);
+  // The link's timing (interval, latency) and packet size whenever they change: what the central agreed to
+  static uint16_t shownInterval = 0, shownLatency = 0, shownMtu = 0;
+  static uint32_t linkCheckMs = 0;
+  if (!connected || !radioUp) {
+    shownInterval = shownLatency = shownMtu = 0;
+  } else if (ms - linkCheckMs >= 250) {
+    linkCheckMs = ms;
+    ble_gap_conn_desc desc;
+    const uint16_t mtu = ble_att_mtu(connHandle);
+    if (ble_gap_conn_find(connHandle, &desc) == 0 &&
+        (desc.conn_itvl != shownInterval || desc.conn_latency != shownLatency || mtu != shownMtu)) {
+      shownInterval = desc.conn_itvl;
+      linkIntervalUs = desc.conn_itvl * 1250u;
+      shownLatency = desc.conn_latency;
+      shownMtu = mtu;
+      Serial.printf("[meets-ble] link: interval %.2f ms, latency %u, timeout %u ms, MTU %u\n", desc.conn_itvl * 1.25f,
+                    (unsigned)desc.conn_latency, (unsigned)desc.supervision_timeout * 10, (unsigned)mtu);
+    }
+  }
+  // The write timing summed up (see WriteEvents), and the most messages the game's module queue held
+  static uint32_t moduleQueueMax = 0, timingShownMs = 0;
+  const uint32_t moduleWaiting = (uint32_t)((module.qtail - module.qhead + MEETS_MODULE_QUEUE) % MEETS_MODULE_QUEUE);
+  if (moduleWaiting > moduleQueueMax)
+    moduleQueueMax = moduleWaiting;
+  if (!connected) {
+    timingShownMs = ms;
+    lastWriteUs = 0;
+  } else if (ms - timingShownMs >= 5000) {
+    timingShownMs = ms;
+    const uint32_t n = writeCount;
+    if (n) {
+      const uint32_t gaps = n > 1 ? n - 1 : 1;
+      Serial.printf("[meets-ble] writes %u in 5 s: gap avg %.1f ms (min %.1f, max %.1f), in intervals <1:%u 1:%u 2:%u 3:%u 4:%u 5+:%u; "
+                    "taken here avg %.2f ms (max %.1f); queues at most: radio %u/%d, module %u/%d\n",
+                    (unsigned)n, writeGapSumUs / 1000.0f / gaps, writeGapMinUs == UINT32_MAX ? 0 : writeGapMinUs / 1000.0f,
+                    writeGapMaxUs / 1000.0f, (unsigned)writeGapsIn[0], (unsigned)writeGapsIn[1], (unsigned)writeGapsIn[2],
+                    (unsigned)writeGapsIn[3], (unsigned)writeGapsIn[4], (unsigned)writeGapsIn[5], writeTakeSumUs / 1000.0f / n,
+                    writeTakeMaxUs / 1000.0f, (unsigned)radioQueueMax, RADIO_QUEUE, (unsigned)moduleQueueMax, MEETS_MODULE_QUEUE - 1);
+    }
+    writeCount = writeGapSumUs = writeGapMaxUs = writeTakeSumUs = writeTakeMaxUs = radioQueueMax = 0;
+    writeGapMinUs = UINT32_MAX;
+    for (int i = 0; i < 6; i++)
+      writeGapsIn[i] = 0;
+    moduleQueueMax = 0;
+  }
   if (lostForGame) {
     Serial.printf("[meets-ble] %u messages for the game LOST (queue full)\n", (unsigned)lostForGame);
     lostForGame = 0;

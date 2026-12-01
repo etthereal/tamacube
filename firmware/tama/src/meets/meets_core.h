@@ -24,6 +24,9 @@ typedef struct MeetsCore MeetsCore;
 
 /* Where the loaded firmware build keeps the things the emulator hooks into and reads: found in its code when it is loaded (meets_fw.c), 0 = not found
  * (that shortcut stays off and the firmware runs its own code). */
+#define MEETS_HOOK_BITS 12
+#define MEETS_HOOK_IX(pc) (((pc) >> 1) & ((1u << MEETS_HOOK_BITS) - 1u))
+
 typedef struct MeetsFw {
     uint32_t fill_g, fill_pal;                       /* SRAM: the two entry points of the firmware's rectangle compositor (replaced by the native renderer) */
     uint32_t gate_main, gate_wait, gate_tick;        /* flash: the idle gates (main-loop pass, key-combo wait, get_tick) */
@@ -40,7 +43,18 @@ typedef struct MeetsFw {
                                                       * run on choosing DOWNLOAD in the connection list: about a minute on the board, so it is
                                                       * finished at once (meets_core.c); 0 = not in this build */
     uint8_t countdown_reg;                           /* the register it counts in */
+    uint32_t lp_save_ff, lp_save_copy, lp_save_hw, lp_save_hw_ret, lp_cmp[2], lp_blank;   /* SRAM: the save code's loops (chunk writer's fill and copy, the halfword loop
+                                                      * and where the flash write returns to under it); flash: the compare loop (twice) and the erased-check's loop */
+    uint32_t lp_lcd, lp_lcd_fn, lp_fill, lp_delay, lp_wait;   /* flash: four plain loops done at the toy's pace (meets_fw.c find_loops): the LCD clear's head and the
+                                                      * function it calls, the halfword fill's store, the delay function's entry, the 65535-pass wait's head */
+    uint32_t lp_settle[4];                           /* flash: the clock change's settling waits (ldr r3,=5000; subs r3,#1; bne): their subs (meets_fw.c find_loops) */
+    uint32_t idle_secs;                              /* SRAM: the byte that counts the seconds since the last key; above idle_limit the toy goes to sleep
+                                                      * (its timer interrupt sets the sleep state). 0 = not found (meets_fw.c find_idle_timer) */
+    uint8_t idle_limit;                              /* 30 in every build seen: asleep about 31 s after the last key */
+    uint8_t nat_scanned;                             /* the timer waits and the slow timer have been searched for (meets_core.c native_find) */
     uint8_t flash_scanned, sram_scanned;             /* the two searches have run (the flash one at load, the SRAM one once the firmware has copied its routines there) */
+    uint32_t fill_b, fill_b_dst;                     /* SRAM: the compositor's third entry point (a rectangle captured as bytes, meets_hle_fill_b) and where
+                                                      * its pixels go (its buffer plus the offset the routine adds); 0 = not found */
 } MeetsFw;
 void meets_fw_scan_flash(MeetsCore *c);
 void meets_fw_scan_sram(MeetsCore *c);
@@ -54,7 +68,8 @@ struct MeetsCore {
     uint64_t instr;               /* instructions executed (a Thumb BL pair counts as two) */
     int      stop;                /* set by hooks to end meets_run early */
     int      inval;               /* a flash granule was replaced: drop the cached instruction window */
-    uint8_t  hookmask[256];       /* low byte of the program counters that need a closer look (native renderer entries, idle gates) */
+    uint8_t  hookmask[1 << MEETS_HOOK_BITS];   /* program counters that need a closer look (native renderer entries, idle gates), by MEETS_HOOK_IX: 12 bits of
+                                   * the address (it was the low byte: with 20 sites one instruction in ten left the fast loop for nothing) */
     /* ---- memory ---- */
     uint8_t *rom[MEETS_NGRAN];    /* 64 KB granules of the flash image (NULL = erased) ; shared 0xFF page for untouched erased granules */
     uint8_t *rom_ff;              /* the shared erased page (may be NULL: then NULL entries read as 0xFF) */
@@ -69,7 +84,9 @@ struct MeetsCore {
     uint32_t tmr_ctr;
     uint8_t  pending[16]; int pend_n;   /* interrupt sources waiting for the ISR's D0100028 reads */
     uint8_t  keys;                /* value read at C0000020 (bit5 A, bit6 B, bit7 C: high = pressed) */
-    int      tick_n;              /* ticks offered */
+    int      tick_n;              /* ticks offered (not reset when the toy wakes: the host's timings count in it) */
+    uint32_t ext_ms;              /* the clock chip's own milliseconds within its second (not the SoC clock's: that one restarts when it is set) */
+    uint32_t key_reads;           /* reads of the key register (the host's key buffer: has the firmware looked at the keys yet?) */
     int      irq_n;               /* ticks that really entered the IRQ (every third also raises the display source) */
     int      disp_div;            /* the display (frame sync) source is raised every disp_div-th tick (0 = 3) */
     int      ch2_div, ch2_cnt;    /* ch2 (sound tick) expires every ch2_div ticks */
@@ -85,6 +102,10 @@ struct MeetsCore {
     int      idle_passes;         /* 0 = off: end a run after this many passes through the main-loop gate */
     int      idle_count;
     uint32_t ipt;                 /* real-CPU speed model: instructions the toy's CPU executes per ms (0 = off) */
+    uint8_t  clock_model;         /* 1: ipt is the toy's pace at its normal 24 MHz, and the core follows the CPU clock the firmware sets (its PLL
+                                   * and divider, D000005C / D00000AC): the hatching and an evolution run at 96 MHz (meets_core.c ipt_now).
+                                   * 0 (as before 2026-11-25): ipt whatever the clock */
+    uint32_t cpu_mhz;             /* the CPU clock the firmware has set (0 = not set since the last reset: 24 MHz) */
     int      in_busy; uint32_t lost_ticks[2];   /* ticks lost to masked interrupts (normal / busy) */
     int      at_gate;             /* the last run ended at an idle gate */
     int      spin_off;            /* 1 = don't end a tick at a wait loop (see meets_run; for comparing runs) */
@@ -111,12 +132,17 @@ struct MeetsCore {
     uint8_t  ext[256];            /* the battery-backed clock chip on the I2C bus (C0090000): its registers */
     uint32_t ext_time, ext_alarm; /* its seconds count (registers 0x10-0x15 set it, 0x30-0x35 read it) and alarm (0x21-0x25) */
     int      ext_alarm_set;       /* an alarm was written and has not fired yet */
+    uint32_t ext_sets;            /* times the firmware has set the chip's count (meets_clockkeep.h tells the firmware's own sets from the player's) */
     int      ext_irq;             /* its alarm fired while the CPU was running: interrupt source 3 is waiting */
     int      powered_off;         /* the firmware cut its own power (D0000078 bit 0 = 0) to sleep; a key or the alarm restarts it */
     uint32_t wakes;               /* statistics: restarts out of sleep */
     uint32_t hle_cost;            /* instructions a natively done routine stands for (counted against the tick) */
     uint32_t flash_writes;        /* statistics: flash driver writes done natively */
     uint32_t countdowns;          /* statistics: DOWNLOAD countdowns finished at once (fw.countdown) */
+    uint32_t loop_passes[10];     /* statistics: passes of the plain loops done at once (LCD clear, fill, delay, wait, save fill, save copy,
+                                   * save halfwords, compare, erased check, clock settling) */
+    uint8_t  loops_off;           /* 1: the plain loops are interpreted (tests); 2: only what 2026-11-25 added (the clock settling waits, the
+                                   * save's halfword pass across a tick's end) */
     uintptr_t win_base; uint32_t win_lo, win_len;   /* meets_run's fetch window for its small loop: host address = win_base + pc, valid while pc - win_lo < win_len */
     uint8_t  time_st, time_step, time_keys;   /* the time-setting screen's prefill (meets_time_prefill): state, step, keys it presses (pin bits, OR them into keys) */
     uint32_t time_next, time_w[4];            /* the tick of its next step; the month, day, hour and minute it wrote */
@@ -146,7 +172,30 @@ struct MeetsCore {
     uint8_t (*on_module)(MeetsCore *c, void *user, uint8_t out);   /* the module's answer to a byte; NULL = no module: every byte comes back 0, at once */
     int      mod_rx;              /* a received byte is waiting */
     void   (*on_module_reset)(MeetsCore *c, void *user);   /* the firmware let the module's reset line go (GPIO 0x2C, C0000044 bit 12, 0 -> 1): it starts afresh */
+    /* ---- flash granules held page by page (see meets_rom_page below) ---- */
+    uint8_t **rom_sub[MEETS_NGRAN];  /* such a granule's sixteen 4 KB pages (NULL = an erased page); rom[g] is NULL for it */
+    uint32_t rom_paged_from;      /* granules from this one up get their memory a page at a time when they are first written (0 = never: a whole granule, as before) */
+    uint32_t rom_pages_held;      /* pages held that way now */
+    /* ---- granules that are not in memory of their own but read in place from somewhere that cannot be written (the board keeps a
+     * big game's pictures in its own flash chip, mapped: app/romcard.cpp). A granule whose pointer lies in [rom_ro_lo, rom_ro_hi) is
+     * read like any other; the first write to it copies it into memory first (meets_rom_wptr). ---- */
+    const uint8_t *rom_ro_lo, *rom_ro_hi;
+    uint32_t rom_ro_copied;       /* statistics: such granules copied into memory because the firmware wrote to them */
 };
+
+/* The toy's flash chip is 8 MB and all there; here it is held in memory, and only where it is not blank. Its top 2.3 MB are the game's
+ * save area: records of a few 4 KB pages each at places 64 KB or more apart. Held in 64 KB granules, each record took a whole granule
+ * for its few pages (the On Wonder Garden, 27 November 2026: 14 granules, 896 KB, for a few dozen pages, and the board's settings menu
+ * no longer had room for its kept panel). So a granule may be held page by page instead: rom[g] is NULL (which every reader already
+ * takes as "erased") and rom_sub[g] has its pages. The program and its pictures stay in whole granules: nothing changes for the
+ * instruction fetch or the code searches, which only look at whole granules (rom_paged_from is never below their reach, 3 MB).
+ * meets_rom_page: the page of a page-held granule that holds flash offset `off`, or NULL (erased, or not such a granule). */
+uint32_t meets_rom_rd_pages(const MeetsCore *c, uint32_t off, int size);   /* `size` bytes (little-endian) where rom[g] is NULL: 0xFF for what is erased */
+static inline const uint8_t *meets_rom_page(const MeetsCore *c, uint32_t off)
+{
+    uint8_t **const s = c->rom_sub[(off >> MEETS_GRAN_SHIFT) & (MEETS_NGRAN - 1)];
+    return s ? s[(off >> 12) & 15] : (const uint8_t *)0;
+}
 
 /* setup: the caller provides the SRAM (256 KB, zeroed) and loads rom[] granules; then meets_reset() */
 void meets_reset(MeetsCore *c);
@@ -155,7 +204,8 @@ void meets_tick(MeetsCore *c);
 uint32_t meets_budget(MeetsCore *c);                       /* instructions the CPU may run this tick after the owed redraw time is paid (0 = busy all tick) */
 void meets_tick_busy(MeetsCore *c);                        /* a tick while the CPU is busy with owed work: only the interrupt handler runs */                             /* 1 ms OS tick: timers expire, IRQ entered (if enabled) */
 uint32_t meets_rd32(MeetsCore *c, uint32_t a);             /* debugger style reads (no device side effects for ROM/SRAM) */
-void meets_bench_step(MeetsCore *c, uint32_t pc, uint32_t op, int thumb, uint32_t n);   /* speed test: one instruction stepped n times, no run loop */
+void meets_bench_step(MeetsCore *c, uint32_t pc, uint32_t op, int thumb, uint32_t n);
+int meets_time_screen_open(MeetsCore *c);   /* the time-setting screen (a new game's, the one meets_time_prefill fills in) is open now */   /* speed test: one instruction stepped n times, no run loop */
 uint8_t  meets_rd8(MeetsCore *c, uint32_t a);
 void     meets_wr32(MeetsCore *c, uint32_t a, uint32_t v);
 /* The time-setting screen of a fresh save shows 1/1 12:00 AM. Call this every few ms with the real month, day, hour and minute: once the screen is
@@ -172,6 +222,7 @@ uint32_t meets_picture_addr(MeetsCore *c);                 /* in on_flush: where
 /* native renderer entry points (meets_hle.c) */
 void meets_hle_fill_g(MeetsCore *c, uint32_t y0, uint32_t y1, uint32_t x0, uint32_t x1);
 void meets_hle_fill_pal(MeetsCore *c, uint32_t y0, uint32_t y1, uint32_t x0, uint32_t x1);
+void meets_hle_fill_b(MeetsCore *c, uint32_t y0, uint32_t y1, uint32_t x0, uint32_t x1, uint32_t base);
 #ifdef __cplusplus
 }
 #endif

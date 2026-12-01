@@ -6,6 +6,10 @@
 // something else painted over the strip. Hides the meter while the handheld's screen is off.
 void batteryMeterTick();
 
+// The meter as last read, painted now: for display.cpp, which paints the whole screen out of sight when it comes on and then shows it
+// at once. Nothing is read here (it runs on the panel task).
+void batteryMeterPaint();
+
 // The strip was painted over (a menu closed, the frame was redrawn): draw it again at the next tick.
 void batteryMeterInvalidate();
 

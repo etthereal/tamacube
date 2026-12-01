@@ -1,5 +1,7 @@
 #include "console.h"
 
+#include "usbdrive.h"
+
 #include <SD.h>
 #include <esp_rom_crc.h>
 #include <esp_heap_caps.h>
@@ -29,7 +31,10 @@
 #include "boardtime.h"
 #include "../e0c6/e0c6_glue.h"
 #include "spinwait.h"
+#include "shake.h"
+#include "cardlabel.h"
 #include <TamaBoard.h>
+#include <board_games.h>
 #include "version.h"
 
 constexpr uint8_t BRIDGE_FRAME_START = 0xA5;  // a link record from the PC bridge: A5 5A + 16 bytes
@@ -140,17 +145,73 @@ static void cmdDelete(int) {
   cardDeleteFile();
   keepWebSession();
 }
+static void cmdCardList(int) {
+  cardListAll();
+  keepWebSession();
+}
+static void cmdCardMove(int) {
+  cardMoveFile();
+  keepWebSession();
+}
+// A line of a list, sent only once the USB buffer has room for it. The port never waits (tama.ino: TX timeout 0, so a game is not held
+// up with no monitor attached) and drops what does not fit: the game list's lines, printed in one burst, lost three to five in ten on
+// the way to the web page, which then showed only some of the card's games (30 November). Nobody reading: given up after 0.2 s.
+static void listLine(const char *format, ...) {
+  char line[200];
+  va_list args;
+  va_start(args, format);
+  const int n = vsnprintf(line, sizeof line, format, args);
+  va_end(args);
+  const size_t size = n < 0 ? 0 : min<size_t>((size_t)n, sizeof line - 1);
+  for (size_t o = 0; o < size; o += 64) {
+    const size_t chunk = min<size_t>(64, size - o);
+    const uint32_t since = millis();
+    while ((size_t)Serial.availableForWrite() < chunk && millis() - since < 200)
+      delay(1);
+    Serial.write((const uint8_t *)line + o, chunk);
+  }
+}
+
+// The folder of /roms a game belongs in (TamaBoard's ROM_FOLDERS: one for each family, and for the Tama-Go and the Friends), or null.
+static const char *familyFolderOf(const CardRom &r) {
+  if (r.group != BOARD_GROUP_NONE)
+    return boardGroupName(r.group);
+  const char *title = ROM_PROFILES[r.profile].title;
+  return !strcmp(title, "Tama-Go") || !strcmp(title, "Friends") ? title : nullptr;
+}
+
 static void cmdRomList(int) {
   Serial.printf("[roms] now playing %s\n", gameName());
+  Serial.printf("[roms] playing file %s\n", game.path);  // the name above is cut at 23 characters: tools match the file by this
   cardScan();
   Serial.printf("[roms] microSD: %d .bin file(s)\n", cardRomCount);
   for (int i = 0; i < cardRomCount; i++) {
-    Serial.printf("[roms]   %s -> %s\n", cardRoms[i].path,
-                  cardRoms[i].profile >= 0 ? ROM_PROFILES[cardRoms[i].profile].title : "not a ROM I know");
+    // the title is for people; "[device]" says what the ROM is (the emulator profile its content matched), for tools: the web page decides
+    // by it which pretend Tamagotchi can link (a title like "iD L E" was turned away as not an iD L, 23 November)
+    if (cardRoms[i].profile >= 0)
+      listLine("[roms]   %s -> %s [%s]\n", cardRoms[i].path, ROM_PROFILES[cardRoms[i].profile].title, ROM_PROFILES[cardRoms[i].profile].device);
+    else
+      listLine("[roms]   %s -> not a ROM I know\n", cardRoms[i].path);
+  }
+  // Which folder of /roms each belongs in (the web page files a new game there; a Meets and an On are told apart here, not by title).
+  // Lines of their own, after the list: a page from before 30 November reads the list as it always did.
+  for (int i = 0; i < cardRomCount; i++) {
+    const char *folder = cardRoms[i].profile >= 0 ? familyFolderOf(cardRoms[i]) : nullptr;
+    if (folder)
+      listLine("[family] %s = %s\n", cardRoms[i].path, folder);
   }
   cardPrintFiles();
 }
 static void cmdVersion(int) {
+  Serial.printf("[mem] internal RAM free %u, lowest since start %u%c", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), 10);
+#ifndef TAMA_APP_MEETS
+  usbDriveBootReport();  // after a "Load files via USB" session: what the drive took
+  if (prefs.isKey("usbend")) {  // how the last session ended ("running": it never did on its own)
+    Serial.printf("[usb] last drive session ended: %s%c", prefs.getString("usbend", "").c_str(), 10);
+    prefs.remove("usbend");
+  }
+#endif
   Serial.printf("[mem] PSRAM free %u, largest block %u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
   Serial.printf("[tama] Tama-emu32 %s, built %s %s, game %s (%s)\n", TAMA_EMU32_VERSION, __DATE__, __TIME__, gameName(),
@@ -168,6 +229,10 @@ static void cmdTouchCalibration(int) {
 // The picture as the handheld drew it, 128x128 RGB565 (plus the petting hearts for Plus Color).
 static void cmdScreenshot(int) {
   static uint16_t *image = nullptr;
+  // In PSRAM: it is kept for the next capture, and 42 KB of internal memory taken for good left the Meets' Bluetooth radio too little
+  // to start (COM6, 30 November: 69 KB free after a few captures, the radio refused)
+  if (!image)
+    image = (uint16_t *)heap_caps_malloc(GRAM_W * GRAM_H * 2, MALLOC_CAP_SPIRAM);
   if (!image)
     image = (uint16_t *)heap_caps_malloc(GRAM_W * GRAM_H * 2, MALLOC_CAP_8BIT);
   int w = 0, h = 0;
@@ -228,6 +293,7 @@ static void cmdBoardTime(int) {  // t: show the board clock; t<year> <month> <da
   }
   Serial.setTimeout(1000);
   boardRtcDump();
+  Serial.printf("[time] program clock time() %ld%c", (long)time(nullptr), 10);
   BoardTime now;
   if (boardRtcRead(&now))
     Serial.printf("[time] %04d-%02d-%02d %02d:%02d:%02d  valid %d  epoch %u  follow %d\n", now.year, now.month, now.day, now.hour, now.minute, now.second,
@@ -468,6 +534,9 @@ static const struct Command {
 } COMMANDS[] = {
     {'h', ANY, cmdHelp, "this list"},
     {'v', ANY, cmdVersion, "version, build time and the running game"},
+    {'e', ANY, [](int) { shakeTest(); }, "motion sensor: its id and one reading (shake for a screenshot)"},
+    {'i', ANY, [](int) { cardLabelCheck(false); }, "the card's name for a PC, and where it is kept (reads only)"},
+    {'o', ANY, [](int) { shakeShootNow(); }, "screenshot to the card now, as if shaken (/screenshots)"},  // (not n: f's 'next piece')
     {'a', ANY, cmdInjectKey, "press key A (also b, c)"},
     {'b', ANY, cmdInjectKey, ""},
     {'c', ANY, cmdInjectKey, ""},
@@ -480,14 +549,22 @@ static const struct Command {
     {'@', EPSON, cmdWebSession, "@1 / @0: the web manager is connected / gone (a notice on the screen)"},
     {'f', ANY, cmdDownload, "f/path: send a file from the card (web page: web/)"},
     {'r', ANY, cmdSwitchRom, "r/path: switch to another ROM on the card"},
-    {'E', ANY, cmdDelete, "E/path: delete a file from the card (not the running ROM)"},
+    {'E', ANY, cmdDelete, "E/path: delete a file or an empty folder from the card (not the running ROM)"},
+    {'l', ANY, cmdCardList, "l: every file and folder on the card: [ls] <bytes> <path>, [ls] dir <path>, [ls] end: ..."},
+    {'m', ANY, cmdCardMove, "m/from,/to: rename or move a file or folder on the card"},
     {'T', ANY, cmdToneLog, "log every tone event"},
     {'K', ANY, cmdTouchCalibration, "print the touch calibration"},
     {'V', EPSON, [](int) { batteryMeterPrintStatus(); }, "battery and power chip status"},
     {'U', EPSON, cmdBatteryPretend, "U<n>: pretend battery for 10 min (0-100 discharging, 101-201 charging)"},
     {'u', EPSON, [](int) { powerPrintLog(); }, "totals kept while on battery"},
     {'j', EPSON, [](int) { powerAllowSleepOnUsb(); }, "allow light sleep for 40 s even on USB"},
-    {'=', ANY, [](int) { powerTestArm(Serial.readStringUntil('\n').startsWith("1")); }, "=1 / =0: arm / cancel the automatic power test (unplug to start)"},
+    {'=', ANY, [](int) {
+       const String arg = Serial.readStringUntil('\n');
+       if (arg.startsWith("L"))
+         powerTestLogSet(arg.startsWith("L1"));
+       else
+         powerTestArm(arg.startsWith("1"));
+     }, "=1 / =0: arm / cancel the automatic power test (unplug to start); =L1 / =L0: the /power.csv log on battery on / off"},
     {'t', ANY, cmdBoardTime, "t: the board clock (RTC); t<Y> <M> <D> <h> <m> <s> sets it"},
     {'S', MONO, [](int) { game.isTamago ? tamagoSave() : e0c6Save(); }, "Tama-Go / classic: save the game to its .sav now"},
     {'q', MONO, [](int) {
@@ -515,7 +592,7 @@ static const struct Command {
     {'P', EPSON, [](int) { eventLogPrint(); }, "tone and key event log"},
     {'X', EPSON, cmdSpinToggle, "polling-loop skipping on / off"},
     {'H', EPSON, cmdHleToggle, "native renderer on / off"},
-    {'E', EPSON, [](int) { emulationCycleRecordSearch(); }, "4U: record search native / verify / off"},
+    {'E', EPSON, [](int) { emulationCycleRecordSearch(); }, "P's / 4U: record search native / verify / off"},
     {'@', EPSON, [](int) { emulationCycleFlashWrites(); }, "iD / iD L / P's / 4U: flash writes native / verify / off"},
     {'%', EPSON, cmdRedrawCost, "%<percent>: native redraw cost"},
     {'p', EPSON, cmdPokeOrCall, "p AAAAAA=VV: poke a byte"},
@@ -614,12 +691,58 @@ void consolePoll() {
   }
 }
 
+// A menu is open (it reads the keys itself): the web app's commands are answered all the same, so connecting, the games and the borders
+// work with a menu on the screen (they went unanswered: the owner, 26 November). Not S or anything that touches the running game.
+bool consoleServeFromMenu(int key) {
+  switch (key) {
+    case 'F':
+      cardReceiveFile();
+      break;
+    case 'f':
+      cardSendFile();
+      break;
+    case 'E':
+      cardDeleteFile();
+      break;
+    case 'l':
+      cardListAll();
+      break;
+    case 'm':
+      cardMoveFile();
+      break;
+    case 'J':
+      cmdRomList(0);
+      break;
+    case 'v':
+      if (game.profile < 0)  // no game (no card, or no ROM on it)
+        Serial.printf("[tama] Tama-emu32 %s, built %s %s, waiting for a ROM\n", TAMA_EMU32_VERSION, __DATE__, __TIME__);
+      else
+        cmdVersion(0);
+      break;
+    default:
+      return false;
+  }
+  lastInputMs = millis();
+  return true;
+}
+
+bool consoleUsedLately() {
+  return lastInputMs && millis() - lastInputMs < 10000;
+}
+
 void consolePollWhileWaitingForRom() {
   while (Serial.available()) {
     const int key = Serial.read();
     lastInputMs = millis();
-    if (key == 'F')
+    if (key == 'F') {
       cardReceiveFile();
+      lastInputMs = millis();  // a long file: from its end
+    } else if (key == 'l')
+      cardListAll();
+    else if (key == 'm')
+      cardMoveFile();
+    else if (key == 'a' || key == 'b' || key == 'c')
+      cmdInjectKey(key);
     else if (key == 'f')
       cardSendFile();
     else if (key == 'E')

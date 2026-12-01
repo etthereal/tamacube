@@ -15,26 +15,23 @@ extern "C" {
 #include "lifecycle.h"
 #include "menus.h"
 #include "ui.h"
+#include <board_menu_look.h>
 
-constexpr int TITLE_Y = 108, FOOTER_Y = 430, NOTE_Y = 404, HINT_Y = 388;
-constexpr int ROW_X = 48, ROW_W = 384, ROW_TEXT_X = 76, ROW_VALUE_X = 412, ROW_H = 34, ROW_BOX_H = 30, ROW_BASELINE = 22;
-constexpr int LIST_TOP = 138, LIST_ROWS = 7;      // categories and installed items: the whole panel
+// The positions, colours and pieces are TamaBoard's board_menu_look.h, as in the menu these lists open from.
+constexpr int ROW_H = MENU_LIST_ROW_H;
+constexpr int LIST_TOP = MENU_ROW_TOP, LIST_ROWS = MENU_LIST_ROWS;  // categories and installed items: the whole sheet
 struct ItemLayout {
   int pictureY, pictureScale, listTop, rowH, rows;  // items: below the picture
 };
-constexpr ItemLayout ITEM_LAYOUT = {120, 1, 212, ROW_H, 5};  // room for a 32 x 30 picture at three times its size
-constexpr ItemLayout BIG_PICTURE_LAYOUT = {120, 3, 338, 31, 2};  // the picture is the point: the panel's whole width, and room for only two names
-constexpr int THUMB_MAX_W = 128, THUMB_MAX_H = 72, THUMB_CENTRE_X = 240, SMALL_THUMB = 32, SMALL_THUMB_SCALE = 3;
+constexpr ItemLayout ITEM_LAYOUT = {112, 1, 216, ROW_H, 4};  // room for a 32 x 30 picture at three times its size
+constexpr ItemLayout BIG_PICTURE_LAYOUT = {104, 3, 320, ROW_H, 1};  // the picture is the point: the sheet's whole width, and under it the one name
+constexpr int THUMB_MAX_W = 128, THUMB_MAX_H = 72, SMALL_THUMB = 32, SMALL_THUMB_SCALE = 3;
 constexpr int MEDIUM_THUMB = 46, MEDIUM_THUMB_SCALE = 2;  // the 4U's taller characters, in the room above the list
 constexpr size_t JPEG_WORK_BYTES = 3100;
 constexpr int NAME_CHARS = 56;
 constexpr int MAX_ITEMS = 512;
 constexpr uint32_t PICTURE_AFTER_MS = 160;                       // the picture loads once the list has stopped moving
 constexpr uint32_t NOTE_SHOWN_MS = 2200;
-constexpr uint16_t COLOUR_SELECTION = uiRgb(110, 84, 214);
-constexpr uint16_t COLOUR_VALUE = uiRgb(150, 230, 160);
-constexpr uint16_t COLOUR_WARNING = uiRgb(255, 150, 150);
-constexpr uint16_t COLOUR_NOTE = uiRgb(255, 140, 150);
 
 // The Download screen shares its picture with every other STANDBY screen of the game; only where its code waits differs. That address is
 // this ROM's own, so the bytes around it are checked first: another ROM simply gets no automatic menu, and still has the hold-C row.
@@ -154,39 +151,9 @@ void dlcMakeFolders() {
 
 // ---- drawing -----------------------------------------------------------------------------------------------------------------
 
-// Cuts the text to fit the width, with "..." when it had to.
-static void fitted(UiFontId font, const char *text, int width, char *out, size_t size) {
-  strlcpy(out, text, size);
-  if (uiTextWidth(font, out) <= width)
-    return;
-  for (size_t n = strlen(out); n > 0; n--) {
-    out[n - 1] = 0;
-    char with[NAME_CHARS + 4];
-    snprintf(with, sizeof with, "%s...", out);
-    if (uiTextWidth(font, with) <= width) {
-      strlcpy(out, with, size);
-      return;
-    }
-  }
-}
-
-static void drawRow(int top, bool selected, const char *label, const char *value, uint16_t valueColour) {
-  if (selected)
-    uiFillRound(ROW_X, top, ROW_W, ROW_BOX_H, 12, COLOUR_SELECTION, 16);
-  const int valueWidth = value && value[0] ? uiTextWidth(UI_FONT_BODY, value) + 16 : 0;
-  char text[NAME_CHARS + 4];
-  fitted(UI_FONT_BODY, label, ROW_VALUE_X - ROW_TEXT_X - valueWidth, text, sizeof text);
-  uiText(UI_FONT_BODY, ROW_TEXT_X, top + ROW_BASELINE, text, UI_WHITE);
-  if (value && value[0])
-    uiTextRight(UI_FONT_BODY, ROW_VALUE_X, top + ROW_BASELINE, value, valueColour);
-}
-
 static void moveSelection(int *selected, int *scroll, int count, int rows, uint8_t events) {  // one row down or up (menuStep)
   *selected = menuStep(*selected, events, count);
-  if (*selected < *scroll)
-    *scroll = *selected;
-  if (*selected >= *scroll + rows)
-    *scroll = *selected - rows + 1;
+  *scroll = menuLookScroll(*selected, rows, count);  // the selection in the middle row, as in every list
 }
 
 // ---- the picture in a download -----------------------------------------------------------------------------------------------
@@ -326,8 +293,10 @@ static void drawThumb(uint16_t *canvas, const ItemLayout &layout) {
   const int scale = thumbW <= SMALL_THUMB && thumbH <= SMALL_THUMB ? SMALL_THUMB_SCALE
                     : thumbW <= MEDIUM_THUMB && thumbH <= MEDIUM_THUMB ? MEDIUM_THUMB_SCALE
                                                                        : layout.pictureScale;
-  const int x0 = THUMB_CENTRE_X - thumbW * scale / 2;
+  const int x0 = thumbW * scale > MENU_RIGHT - MENU_LEFT ? MENU_SHEET_X + (MENU_SHEET_W - thumbW * scale) / 2 : MENU_LEFT;
   for (int y = 0; y < thumbH * scale; y++) {
+    if (layout.pictureY + y < uiClipTop() || layout.pictureY + y >= uiClipBottom())
+      continue;  // (only the rows being drawn: ui.h)
     uint16_t *row = canvas + (size_t)(layout.pictureY + y) * UI_W + x0;
     const uint16_t *src = thumb + (size_t)(y / scale) * THUMB_MAX_W;
     for (int x = 0; x < thumbW * scale; x++)
@@ -422,30 +391,39 @@ static void usageText(const Category &category, char *out, size_t size) {
 }
 
 static void drawItems(uint16_t *canvas, const Category &category, int selected, int scroll, bool installed, const char *note, bool full) {
+  UiDrawScope again([&category, selected, scroll, installed, note, full](uint16_t *c) { drawItems(c, category, selected, scroll, installed, note, full); });
   uiSetTarget(canvas);
   menuDrawPanel(canvas, full);
-  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, category.label, UI_WHITE);
+  menuLookTitle(category.label);
   const ItemLayout &layout = *category.layout;
+  if (!itemCount && !note) {  // nothing to install: where this type's files go
+    char where[NAME_CHARS + 24];
+    snprintf(where, sizeof where, "Put them in %s", category.folder);
+    menuLookEmpty("No items on the card", where, "on the microSD card.");
+    menuLookHints(nullptr, false);
+    return;
+  }
   drawThumb(canvas, layout);
+  menuLookScrollBar(layout.listTop, layout.rows * layout.rowH, layout.rows, itemCount, scroll);
   for (int r = 0; r < layout.rows && scroll + r < itemCount; r++) {
     const int i = scroll + r;
-    drawRow(layout.listTop + r * layout.rowH, i == selected, itemNames[i], i == selected && installed ? "installed" : "", COLOUR_VALUE);
+    menuLookRow(layout.listTop + r * layout.rowH, layout.rowH, i == selected, itemNames[i], i == selected && installed ? "installed" : "");
   }
-  if (note) {
-    uiTextCentered(UI_FONT_BODY, 240, NOTE_Y + 8, note, COLOUR_NOTE);
+  char status[64];
+  if (note) {  // what installing it came to, or that the card is being read
+    menuLookFit(UI_FONT_SMALL, note, MENU_RIGHT - MENU_LEFT, status, sizeof status);
+    uiText(UI_FONT_SMALL, MENU_LEFT, MENU_HELP_Y, status, MENU_TEXT);
   } else {
-    char status[48], usage[24];
-    usageText(category, usage, sizeof usage);
-    snprintf(status, sizeof status, "%d / %d      in the game %s", selected + 1, itemCount, usage);
-    uiTextCentered(UI_FONT_SMALL, 240, NOTE_Y + 8, status, UI_DIM);
+    usageText(category, status, sizeof status);  // how many of this type are in the game, of how many fit: the count alone
+    menuLookHelp(status);
   }
-  menuKeysHint(FOOTER_Y, "install");
+  menuLookHints(itemCount ? MENU_CHOOSE_WORD : nullptr, itemCount > 0);
 }
 
 static void runCategory(uint16_t *canvas, const Category &category) {
   itemCount = 0;
   thumbW = thumbH = 0;
-  drawItems(canvas, category, 0, 0, false, "Loading...", true);  // a big folder takes the card a few seconds to list
+  drawItems(canvas, category, 0, 0, false, "Reading the card...", true);  // a big folder takes the card a few seconds to list
   menuPushPanel(canvas, true);
   const uint32_t t0 = millis();
   static uint16_t lastCounts[32];  // each category's last count of entries: how far along the bar is
@@ -462,8 +440,6 @@ static void runCategory(uint16_t *canvas, const Category &category) {
   const char *noteText = NULL;
   static char note[48];
   uint32_t movedAt = millis(), noteAt = 0;
-  if (!itemCount)
-    noteText = "No items on the card";
   MenuKeys keys;
   menuKeysBegin(&keys);
   for (;;) {
@@ -511,6 +487,9 @@ static void runCategory(uint16_t *canvas, const Category &category) {
 }
 
 // ---- removing what is installed ------------------------------------------------------------------------------------------------
+// By type, as installing is (the owner, 23 November: one list of everything in the game, up to 101 items on a 4U, in the order of the
+// stores' numbers, was hard to find anything in): first the types that have something installed, in the order the first screen lists
+// its categories, then that type's items by name.
 
 struct InstalledItem {
   int8_t store, slot;
@@ -521,59 +500,99 @@ static InstalledItem *installedItems = NULL;
 static int installedCount = 0;
 constexpr int MAX_INSTALLED = 110;  // the 4U's stores hold 101
 
-static void scanInstalled() {
-  installedCount = 0;
-  for (int store = 0; store < DLC_STORE_COUNT; store++) {
-    for (int slot = 0; slot < dlcStoreSlots(store) && installedCount < MAX_INSTALLED; slot++) {
-      if (!dlcSlotUsed(store, slot))
-        continue;
-      InstalledItem &item = installedItems[installedCount++];
-      item.store = (int8_t)store;
-      item.slot = (int8_t)slot;
-      item.fromCard = dlcSlotName(store, slot, item.name, sizeof item.name);
-    }
-  }
+static int compareInstalled(const void *a, const void *b) {
+  return strcasecmp(((const InstalledItem *)a)->name, ((const InstalledItem *)b)->name);
 }
 
-static void drawInstalled(uint16_t *canvas, int selected, int scroll, bool armed, bool full) {
+// The items of one store, by name.
+static void scanInstalled(int store) {
+  installedCount = 0;
+  for (int slot = 0; slot < dlcStoreSlots(store) && installedCount < MAX_INSTALLED; slot++) {
+    if (!dlcSlotUsed(store, slot))
+      continue;
+    InstalledItem &item = installedItems[installedCount++];
+    item.store = (int8_t)store;
+    item.slot = (int8_t)slot;
+    item.fromCard = dlcSlotName(store, slot, item.name, sizeof item.name);
+  }
+  qsort(installedItems, installedCount, sizeof(InstalledItem), compareInstalled);
+}
+
+// The stores that hold something, in the first screen's order (a category can fill two: a pierce's destination and its recipes), then
+// any store no category of this game lists.
+static int8_t removeTypes[DLC_STORE_COUNT];
+static int removeTypeCount = 0;
+static void addRemoveType(int store) {
+  if (store < 0 || store >= DLC_STORE_COUNT || dlcStoreUsed(store) <= 0)
+    return;
+  for (int i = 0; i < removeTypeCount; i++) {
+    if (removeTypes[i] == store)
+      return;
+  }
+  removeTypes[removeTypeCount++] = (int8_t)store;
+}
+static void scanRemoveTypes() {
+  removeTypeCount = 0;
+  for (int c = 0; c < categoryCount; c++) {
+    addRemoveType(categories[c].store);
+    addRemoveType(categories[c].secondStore);
+  }
+  for (int store = 0; store < DLC_STORE_COUNT; store++)
+    addRemoveType(store);
+}
+
+static void drawRemoveTypes(uint16_t *canvas, int selected, int scroll, bool full) {
+  UiDrawScope again([=](uint16_t *c) { drawRemoveTypes(c, selected, scroll, full); });
   uiSetTarget(canvas);
   menuDrawPanel(canvas, full);
-  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, "Remove items", UI_WHITE);
-  if (!installedCount)
-    uiTextCentered(UI_FONT_BODY, 240, 220, "Nothing is installed", UI_DIM);
-  for (int r = 0; r < LIST_ROWS - 1 && scroll + r < installedCount; r++) {
-    const int i = scroll + r;
-    const bool isSelected = i == selected;
-    drawRow(LIST_TOP + r * ROW_H, isSelected, installedItems[i].name, isSelected && armed ? "B to confirm" : dlcStoreName(installedItems[i].store),
-            isSelected && armed ? COLOUR_WARNING : UI_DIM);
+  menuLookTitle("Remove items");
+  if (!removeTypeCount) {
+    menuLookEmpty("Nothing installed", nullptr);
+    menuLookHints(nullptr, false);
+    return;
   }
-  if (installedCount && !installedItems[selected].fromCard)
-    uiTextCentered(UI_FONT_SMALL, 240, NOTE_Y, "Not from the card: you can't put it back from here.", COLOUR_WARNING);
-  else if (installedCount)
-    uiTextCentered(UI_FONT_SMALL, 240, NOTE_Y, "Removes it from the game. You can install it again.", UI_DIM);
-  menuKeysHint(FOOTER_Y, "remove");
+  menuLookScrollBar(LIST_TOP, LIST_ROWS * ROW_H, LIST_ROWS, removeTypeCount, scroll);
+  for (int r = 0; r < LIST_ROWS && scroll + r < removeTypeCount; r++) {
+    const int i = scroll + r, store = removeTypes[i];
+    char count[24];
+    snprintf(count, sizeof count, "%d", dlcStoreUsed(store));
+    menuLookRow(LIST_TOP + r * ROW_H, ROW_H, i == selected, dlcStoreName(store), count);
+  }
+  menuLookHints(MENU_CHOOSE_WORD);
 }
 
-static void runRemove(uint16_t *canvas) {
-  installedItems = (InstalledItem *)heap_caps_malloc(MAX_INSTALLED * sizeof(InstalledItem), MALLOC_CAP_SPIRAM);
-  if (!installedItems)
-    return;
-  scanInstalled();
+static void drawInstalled(uint16_t *canvas, int store, int selected, int scroll, bool armed, bool full) {
+  UiDrawScope again([=](uint16_t *c) { drawInstalled(c, store, selected, scroll, armed, full); });
+  uiSetTarget(canvas);
+  menuDrawPanel(canvas, full);
+  menuLookTitle(dlcStoreName(store));
+  menuLookScrollBar(LIST_TOP, LIST_ROWS * ROW_H, LIST_ROWS, installedCount, scroll);
+  for (int r = 0; r < LIST_ROWS && scroll + r < installedCount; r++) {
+    const int i = scroll + r;
+    const bool asking = i == selected && armed;  // the first press asks, in red; the second removes
+    menuLookRow(LIST_TOP + r * ROW_H, ROW_H, i == selected, installedItems[i].name, asking ? "Press B again" : "", asking);
+  }
+  menuLookHints(MENU_CHOOSE_WORD);
+}
+
+// One type's items. Returns when the owner goes back, or when the last of them has been removed.
+static void runRemoveType(uint16_t *canvas, int store) {
+  scanInstalled(store);
   int selected = 0, scroll = 0;
   bool armed = false, redraw = true, full = true;
   MenuKeys keys;
   menuKeysBegin(&keys);
-  for (;;) {
+  while (installedCount) {
     menuServiceSerial(canvas);
     const uint8_t pressed = menuKeysPoll(&keys);
     if (pressed & MENU_BACK)
       break;
-    if (installedCount && (pressed & (MENU_DOWN | MENU_UP))) {
-      moveSelection(&selected, &scroll, installedCount, LIST_ROWS - 1, pressed);
+    if (pressed & (MENU_DOWN | MENU_UP)) {
+      moveSelection(&selected, &scroll, installedCount, LIST_ROWS, pressed);
       armed = false;
       redraw = true;
     }
-    if (installedCount && (pressed & MENU_CHOOSE)) {
+    if (pressed & MENU_CHOOSE) {
       if (!armed) {
         armed = true;  // the first press asks, the second erases
       } else {
@@ -581,16 +600,51 @@ static void runRemove(uint16_t *canvas) {
         const bool ok = dlcRemoveSlot(item.store, item.slot);
         Serial.printf("[dlc] removed %s from %s slot %d: %s\n", item.name, dlcStoreName(item.store), item.slot, ok ? "ok" : "FAILED");
         armed = false;
-        scanInstalled();
+        scanInstalled(store);
         if (selected >= installedCount)
           selected = max(installedCount - 1, 0);
-        if (scroll > selected)
-          scroll = selected;
+        scroll = menuLookScroll(selected, LIST_ROWS, installedCount);
       }
       redraw = true;
     }
+    if (redraw && installedCount) {
+      drawInstalled(canvas, store, selected, scroll, armed, full);
+      menuPushPanel(canvas, full);
+      full = redraw = false;
+    }
+    delay(6);
+  }
+}
+
+static void runRemove(uint16_t *canvas) {
+  installedItems = (InstalledItem *)heap_caps_malloc(MAX_INSTALLED * sizeof(InstalledItem), MALLOC_CAP_SPIRAM);
+  if (!installedItems)
+    return;
+  scanRemoveTypes();
+  int selected = 0, scroll = 0;
+  bool redraw = true, full = true;
+  MenuKeys keys;
+  menuKeysBegin(&keys);
+  for (;;) {
+    menuServiceSerial(canvas);
+    const uint8_t pressed = menuKeysPoll(&keys);
+    if (pressed & MENU_BACK)
+      break;
+    if (removeTypeCount && (pressed & (MENU_DOWN | MENU_UP))) {
+      moveSelection(&selected, &scroll, removeTypeCount, LIST_ROWS, pressed);
+      redraw = true;
+    }
+    if (removeTypeCount && (pressed & MENU_CHOOSE)) {
+      runRemoveType(canvas, removeTypes[selected]);
+      scanRemoveTypes();  // a type that was emptied is gone from the list
+      if (selected >= removeTypeCount)
+        selected = max(removeTypeCount - 1, 0);
+      scroll = menuLookScroll(selected, LIST_ROWS, removeTypeCount);
+      menuKeysBegin(&keys);
+      redraw = full = true;
+    }
     if (redraw) {
-      drawInstalled(canvas, selected, scroll, armed, full);
+      drawRemoveTypes(canvas, selected, scroll, full);
       menuPushPanel(canvas, full);
       full = redraw = false;
     }
@@ -604,19 +658,20 @@ static void runRemove(uint16_t *canvas) {
 // ---- the first screen ----------------------------------------------------------------------------------------------------------
 
 static void drawMain(uint16_t *canvas, int selected, int scroll, bool full) {
+  UiDrawScope again([=](uint16_t *c) { drawMain(c, selected, scroll, full); });
   const int rowRemove = categoryCount, mainRows = categoryCount + 1;
   uiSetTarget(canvas);
   menuDrawPanel(canvas, full);
-  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, "Downloads", UI_WHITE);
+  menuLookTitle("Downloads");
+  menuLookScrollBar(LIST_TOP, LIST_ROWS * ROW_H, LIST_ROWS, mainRows, scroll);
   for (int r = 0; r < LIST_ROWS && scroll + r < mainRows; r++) {
     const int i = scroll + r;
     char usage[24] = "";
     if (i != rowRemove)
       usageText(categories[i], usage, sizeof usage);
-    drawRow(LIST_TOP + r * ROW_H, i == selected, i == rowRemove ? "Remove items" : categories[i].label, usage, COLOUR_VALUE);
+    menuLookRow(LIST_TOP + r * ROW_H, ROW_H, i == selected, i == rowRemove ? "Remove items" : categories[i].label, usage);
   }
-  uiTextCentered(UI_FONT_SMALL, 240, NOTE_Y, "In the game now / how many fit", UI_DIM);
-  menuKeysHint(FOOTER_Y, "choose");
+  menuLookHints(MENU_CHOOSE_WORD);
 }
 
 void dlcMenuRun(uint16_t *given) {
@@ -624,7 +679,7 @@ void dlcMenuRun(uint16_t *given) {
   const bool ownCache = menuCacheAcquire();
   itemNames = (char (*)[NAME_CHARS])heap_caps_malloc((size_t)MAX_ITEMS * NAME_CHARS, MALLOC_CAP_SPIRAM);
   thumb = (uint16_t *)heap_caps_malloc((size_t)THUMB_MAX_W * THUMB_MAX_H * 2, MALLOC_CAP_SPIRAM);
-  if (!canvas || !menuCacheReady() || !itemNames || !thumb) {
+  if (!canvas || !itemNames || !thumb) {
     Serial.println("[dlc] no memory for the menu");
   } else {
     audioSilence();

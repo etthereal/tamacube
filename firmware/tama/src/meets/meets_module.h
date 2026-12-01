@@ -15,7 +15,21 @@
  *   0xA0 | n, then n bytes              a message for the module (n = 0 stands for 32)
  *   0x60 | n, then n bytes back         n bytes of the message that waits (the driver's buffer overflows above 36: never more than 32)
  * Messages from the firmware:
- *   25 38 01 00, then 55 01 00 00 <address> <value> four times     start-up: the status goes from 0x8040 to 0x8400 after the fourth
+ *   25 38 01 00, then 55 01 00 00 <address> <value> four times     start-up: 00608048 = FFFB, 00201F14 = 0, 00201E9C = 0, 00200384 = 1.
+ *                                       The status goes from 0x8040 to 0x8400 when 00200384 is written. The two oldest builds (Meets
+ *                                       Fairy v030, Magic v031) send no 25 38 first and write only the first and the last word:
+ *                                       counting four writes, as this did until 24 November, left them waiting, and they gave up
+ *                                       after four tries of 7 s without ever advertising (found with the owner's Meets Fairy save
+ *                                       on the PC; with the address rule all 12 builds name the module and switch advertising on)
+ *   55 <w> 00 00 <address> <w words>    in general: w 32-bit words into the module's memory. More than one frame long when w is
+ *                                       above 6: the frames that follow are the rest of the block, not messages.
+ *   the CAMERA item (and whatever else uses the game's second driver, 2019f84c in the On Wonder Garden v063; found 2026-11-28):
+ *                                       after a reset it loads a program into the module instead: 00201F14 = 0, 00201E9C = 0, 0x900
+ *                                       bytes to 00200500 in blocks of 16 words, 00201F80 = 00200500 (run it), waits up to 2 s for
+ *                                       status 0x8000; then 0x1500 bytes to 00200500, 00701018 = 0, 00201F80 = 0, waits for status
+ *                                       0x8400. With no answer it printed "BLE Initial Fail" and waited for ever (the game hung at
+ *                                       READY?). After that it only listens: 01 1D 20 01 25 (receiver test, channel 37) for 10 s,
+ *                                       01 1F 20 00 (test end); nothing is answered here, and the game takes its picture.
  *   25 31 <n> <name>                    the name to advertise ("TMGC_meets")
  *   25 3E 01 <0/1>                      advertising off / on          25 5F 00    drop the connection
  *   25 35 .. / 25 30 .. / 25 40 ..      settings (advertising interval, connection parameters): taken and ignored here
@@ -40,6 +54,7 @@ typedef struct MeetsModule {
     uint8_t  msg[MEETS_MODULE_MAX];
     uint16_t status, regval;
     int      mem_writes;                 /* start-up: memory writes seen */
+    int      block_left;                 /* bytes of a memory block (55 ...) that still come in further frames */
     uint8_t  q[MEETS_MODULE_QUEUE][MEETS_MODULE_MAX], qlen[MEETS_MODULE_QUEUE];   /* messages waiting for the firmware */
     int      qhead, qtail, qpos;
     uint32_t bytes;                      /* bytes exchanged so far (it stands still once the firmware has switched the module off) */
@@ -51,7 +66,7 @@ typedef struct MeetsModule {
 static inline void meets_module_reset(MeetsModule *m)
 {
     m->pos = m->kind = m->n = 0;
-    m->status = 0x8040; m->mem_writes = 0;
+    m->status = 0x8040; m->mem_writes = 0; m->block_left = 0;
     m->qhead = m->qtail = m->qpos = 0;
 }
 
@@ -99,8 +114,26 @@ static inline uint8_t meets_module_byte(MeetsModule *m, uint8_t out)
     } else if (m->kind == 2) {
         m->msg[m->pos - 1] = out;
         if (m->pos == m->n) {
-            if (m->msg[0] == 0x55 && (m->status & ~0x0004) == 0x8040 && ++m->mem_writes >= 4) m->status = (uint16_t)(0x8400 | (m->status & 0x0004));
-            if (m->on_message) m->on_message(m, m->user, m->msg, m->n);
+            if (m->block_left > 0) {                               /* more of a memory block: data, whatever it looks like */
+                m->block_left = m->block_left > m->n ? m->block_left - m->n : 0;
+            } else {
+                if (m->msg[0] == 0x55 && m->n >= 8) {
+                    const uint32_t addr = m->msg[4] | (uint32_t)m->msg[5] << 8 | (uint32_t)m->msg[6] << 16 | (uint32_t)m->msg[7] << 24;
+                    const uint16_t state = (uint16_t)(m->status & ~0x0004), link = (uint16_t)(m->status & 0x0004);
+                    const int whole = 8 + 4 * m->msg[1];
+                    if (whole > m->n) m->block_left = whole - m->n;
+                    if (m->msg[1] != 0x01) {
+                        /* a block of a program: nothing to answer */
+                    } else if (addr == 0x00201F80u) {              /* run what was loaded: first the loader (0x8000), then the program (0x8400) */
+                        if (state == 0x8040) m->status = (uint16_t)(0x8000 | link);
+                        else if (state == 0x8000) m->status = (uint16_t)(0x8400 | link);
+                    } else if (state == 0x8040) {
+                        /* running once the word at 0x00200384 is written, the last write of every start-up seen (or after four writes, as before) */
+                        if (addr == 0x00200384u || ++m->mem_writes >= 4) m->status = (uint16_t)(0x8400 | link);
+                    }
+                }
+                if (m->on_message) m->on_message(m, m->user, m->msg, m->n);
+            }
         }
     } else if (m->kind == 3) {
         if (m->qhead != m->qtail) {

@@ -6,6 +6,8 @@
 #include "../core/idle.h"
 #include "../core/linkff.h"
 #include "../core/psspin.h"
+#include "../core/nfcspin.h"
+#include "../core/recsearch.h"
 #include "audio.h"
 #include "battery_meter.h"
 #include "boardtime.h"
@@ -24,6 +26,7 @@
 #include "e0c6.h"
 #include "tamago.h"
 #include "spinwait.h"
+#include "storepoint.h"
 
 static void applyBoardTime();
 static bool calendarOffBoardTime();
@@ -248,6 +251,42 @@ static bool linkShouldHold() {
   return false;
 }
 
+// ---- Screen "always on": the game's own idle timer ---------------------------------------------------------------------------------
+// Clearing the device row's sleep flag every tick (below) keeps the 4U, 4U+, Plus Color and Hexagontchi awake, but not the iD, iD
+// Melody, iD L, 15th, Spacey and P's: there the flag is the sleep STATE, and by the tick it is cleared the game has already gone on to
+// switch its LCD off (PC run of the board's core, 23 November: LCD off 40 to 48 s after the last key with the setting on, and the panel,
+// kept lit by the setting, showed a still picture until a key). What sends them to sleep is the same few instructions in every one of
+// these firmwares, run once a second: a byte counts up, and above 30 the sleep state is set (cmp %r4,30 / jrule / ld.w %r5,2 / ld.b
+// [flag],%r5 ... add %r4,1 / ld.b [timer],%r4; the flag it writes is the device row's sleep_flag in all ten ROMs). Holding that byte at
+// 0, as a key press does, keeps the game awake: ten minutes on the PC for each, the room animating on. The addresses were read from
+// that code in each ROM and are listed by reset vector, so a build that is not listed keeps the old behaviour and nothing is written
+// to an address that was not checked. (The iD v43 dump was not at hand.)
+struct IdleTimer {
+  uint32_t resetVector, address;
+};
+static const IdleTimer IDLE_TIMERS[] = {
+    {0x024FDFE6u, 0x00001455u},  // P's
+    {0x024CAA72u, 0x000840E1u},  // iD L E
+    {0x024CA8FEu, 0x000840E1u},  // iD L (Japanese): the same check at the same addresses; on the PC only seen on its clock-set screen
+    {0x024BD18Au, 0x000840E1u},  // iD L 15th
+    {0x024C14F6u, 0x000840E1u},  // Spacey
+    {0x00C907FAu, 0x0008406Du},  // iD
+    {0x00C939EAu, 0x0008406Du},  // iD Melody
+};
+static uint32_t idleTimerAddress() {
+  static int forProfile = -2;
+  static uint32_t address = 0;
+  if (forProfile != game.profile) {
+    forProfile = game.profile;
+    address = 0;
+    for (const IdleTimer &t : IDLE_TIMERS) {
+      if (game.profile >= 0 && ROM_PROFILES[game.profile].resetVector == t.resetVector)
+        address = t.address;
+    }
+  }
+  return address;
+}
+
 // One peripheral tick: timers, RTC, keys, idle detection, polling-loop skipping.
 static void tickPeripherals(bool *hold) {
   const uint64_t t = esp_timer_get_time();
@@ -259,6 +298,8 @@ static void tickPeripherals(bool *hold) {
   // Screen "always on": the firmware never gets to its idle sleep (like the desktop emulator's --stay-awake).
   if (E->stay_awake && E->dev.has_sleep_flag)
     E->a0ram[E->dev.sleep_flag - E->dev.a0ram_base] = 0;
+  if (E->stay_awake && idleTimerAddress())
+    mem_write8(E, idleTimerAddress(), 0);
   if (!(game.isIdlFamily && idleDetector.mode))
     spinwaitSkip(lw.fast);
   if (linkShouldHold())
@@ -266,135 +307,37 @@ static void tickPeripherals(bool *hold) {
   tickUs += esp_timer_get_time() - t;
 }
 
-// On its TOUCH screens the 4U polls its NFC chip non-stop at 30 MHz, about 60 times what can be interpreted: they ran at 2% of real time. Each
-// instruction of that driver counts for more emulated time instead: they now run at about 15%, and a bingo touch completes. The chip's answers
-// take fewer emulated cycles than one such instruction, so the driver still gets them long before its timeouts.
-constexpr uint32_t NFC_DRIVER_4UP = 0x0252C400, NFC_DRIVER_4U = 0x024F4250, NFC_DRIVER_BYTES = 0x2000;
-constexpr uint32_t NFC_DRIVER_EXTRA_CYCLES = 63;  // more doesn't help: 400 stayed under 20%, and the driver's own delay loops kept its start-up after a boot that slow for over 10 s
-constexpr double NFC_DRIVER_QUIET_SECONDS = 0.25;
-static uint32_t nfcDriverLo = 0xFFFFFFFF;  // nothing but the 4U family has it (checked by value: E->pc - 0xFFFFFFFF is E->pc + 1, so every pc below 0x1FFF matched it)
+// While its reader listens (a TOUCH screen, a bingo or gashapon card, a store point) the 4U polls its NFC chip non-stop at 30 MHz: 23 million
+// instructions a second on the toy, about 60 times what can be interpreted here. Until 24 November each instruction of that driver counted
+// for 63 more cycles of emulated time, which got those screens from 2% to about 15% of real time but made every call into the driver last 45
+// times as long as on the toy (and had to be left off while a sound played). Now the driver runs in its own time and what it spins in is
+// skipped: the wait for each answer of the chip, the polling rounds that change nothing, and its delay loops (core/nfcspin.h).
+constexpr uint32_t NFC_DRIVER_4UP = 0x0252C400, NFC_DRIVER_4U = 0x024F4250;
+static void *nfcSpinMemory = nullptr;
 
-// Each wake-up restarts the NFC chip through plain delay loops ("nop ; add r4,1 ; cmp r4,rN ; jrule back", up to 50,000 rounds): milliseconds at 30 MHz,
-// seconds here, with the note that was playing held all that time (the attention call). They jump ahead with the same emulated time; the last rounds run.
-constexpr uint32_t NFC_DELAY_MAX_CYCLES = 1000;  // per step: under a tick, so interrupts stay on time
-constexpr uint32_t NFC_DELAY_MAX_ROUND_CYCLES = 40;  // more than this and something else (an interrupt) ran in that round
-
-static void skipNfcDelay(bool charged) {
-  static uint32_t head = 0;
-  static uint64_t cyclesAtHead = 0;
-  const uint32_t pc = E->pc;
-  if (mem_read16(E, pc) != 0 || mem_read16(E, pc + 2) != 0x6014)
-    return;
-  const uint16_t compare = mem_read16(E, pc + 4), branch = mem_read16(E, pc + 6);
-  if ((compare & 0xFF0F) != 0x2A04 || (branch != 0x16FD && branch != 0x17FD && branch != 0x0EFD))
-    return;
-  const uint64_t round = E->cycles - cyclesAtHead;
-  const bool measured = head == pc;
-  head = pc;
-  cyclesAtHead = E->cycles;
-  if (!measured || (E->pending_irq && E->f_ie))
-    return;
-  const uint32_t extra = charged ? 4 * NFC_DRIVER_EXTRA_CYCLES : 0;  // four steps a round: a delayed branch and its slot are one
-  if (round <= extra || round - extra > NFC_DELAY_MAX_ROUND_CYCLES)
-    return;
-  const uint32_t cost = (uint32_t)(round - extra);
-  const uint32_t limit = E->r[(compare >> 4) & 15];
-  if (limit > 0x100000 || E->r[4] + 1 >= limit)
-    return;
-  const uint32_t rounds = min(limit - 1 - E->r[4], NFC_DELAY_MAX_CYCLES / cost);
-  E->r[4] += rounds;
-  E->cycles += rounds * cost;
-  cyclesAtHead = E->cycles;
-}
-
-// The 4U's record search: up to 100 entries of 100 bytes, about 18 instructions each, called all the time. It was three quarters of what ran during an
-// attention call, which then played 30% slow: the toy is about 5 times this interpreter, and no time was left. It only reads, and is done here in one go.
-constexpr uint16_t RECORD_SEARCH_CODE[] = {
-    0x3084, 0x2A64, 0x1903, 0x6806, 0x0A25, 0xC004, 0x3084, 0x6814, 0x190F, 0x6814, 0x0906, 0x6824, 0x6804, 0x1807, 0x1F15, 0x2E74,
-    0x190A, 0x2E74, 0x1F12, 0x7014, 0x2E74, 0x1F06, 0x7024, 0x2E74, 0x1F03, 0x7084, 0x7044, 0x6804, 0x190B, 0x2A95, 0x1908, 0x6809,
-    0x0C06, 0x1F06, 0x6015, 0x7014, 0x6804, 0x1802, 0x6C00, 0x6800, 0x1806, 0x6413, 0xC001, 0x6648, 0x6803, 0x0AD3};
-constexpr uint32_t RECORD_SEARCH_DONE = sizeof RECORD_SEARCH_CODE;  // the "cmp r0,0" after the loop
-constexpr uint32_t RECORD_ENTRY_CYCLES = 25;  // measured in verify mode
-constexpr uint32_t RECORD_MAX_INDEX = 99;
-static uint32_t recordSearchPc = 1;  // an address no code runs from until the search is found
-static int recordSearchMode = 1;     // 0 off, 1 on, 2 verify: the real code runs and is compared
-static uint32_t recordCalls = 0, recordEntries = 0, recordOk = 0, recordBad = 0;
-static uint64_t recordVerifyCycles = 0, recordVerifyEntries = 0;
-static struct { bool active; uint32_t sp, r0, r3, r5, r8, entries; uint64_t cycles; } recordVerify;
+// The record search of the P's and the 4U: 150 / 100 records of 100 bytes in the flash, about 18 instructions each, looked through all the
+// time (the P's 20 times a second in its room, 137 times a second with an egg waiting). It was three quarters of what ran during the 4U's
+// attention call, which then played 30% slow, and 75% of the P's egg screen. The P's attention call played 1.6 times slow for the same
+// reason (30 November: the game wakes itself for the call and searches 0.47 M instructions a second for over a second, the board
+// manages 0.3, and the sound follows the game's clock). The records that change nothing are passed natively, cycle for cycle what the
+// game's code takes (core/recsearch.h).
+constexpr uint32_t RECORD_SEARCH_LO = 0x02400000, RECORD_SEARCH_HI = 0x02430000;  // where both games have it
 
 static void findRecordSearch() {
-  const int words = sizeof RECORD_SEARCH_CODE / sizeof RECORD_SEARCH_CODE[0];
-  recordSearchPc = 1;
-  recordVerify.active = false;
-  for (uint32_t a = 0x02400000; a < 0x02430000; a += 2) {
-    int k = 0;
-    while (k < words && mem_read16(E, a + 2 * k) == RECORD_SEARCH_CODE[k])
-      k++;
-    if (k == words) {
-      recordSearchPc = a;
-      Serial.printf("[emu] record search at %08x\n", (unsigned)a);
-      return;
-    }
-  }
-}
-
-static void stepRecordSearch() {
-  if (recordVerify.active && E->pc == recordSearchPc + RECORD_SEARCH_DONE && E->sp == recordVerify.sp) {
-    const bool same = E->r[0] == recordVerify.r0 && E->r[3] == recordVerify.r3 && E->r[5] == recordVerify.r5 && E->r[8] == recordVerify.r8;
-    same ? recordOk++ : recordBad++;
-    recordVerifyCycles += E->cycles - recordVerify.cycles;
-    recordVerifyEntries += recordVerify.entries;
-    recordVerify.active = false;
-    return;
-  }
-  if (E->pc != recordSearchPc || !recordSearchMode || recordVerify.active || (E->pending_irq && E->f_ie) || E->r[3] > RECORD_MAX_INDEX)
-    return;
-  const uint32_t r6 = E->r[6], r7 = E->r[7], r9 = E->r[9];
-  uint32_t r0 = 0xFFFFFFFF, r3 = E->r[3], r5 = E->r[5], r8 = E->r[8], entries = 0;
-  for (;;) {
-    entries++;
-    if (mem_read32(E, r8) == r6 || (int32_t)r6 < 0) {
-      const int32_t kind = (int32_t)mem_read32(E, r8 + 4);
-      if (kind == 0 || kind == 1 || kind == 2) {
-        if (r7 & (kind == 0 ? 2 : kind == 1 ? 8 : 4)) {
-          if (r5 == r9 || (int32_t)r9 < 0)
-            r0 = 0;
-          else
-            r5++;
-        }
-      } else if (r7 & 1) {
-        r0 = 0;
-      }
-      if (r0 == 0)
-        break;
-    }
-    r3--;
-    r8 -= 0x64;
-    if ((int32_t)r3 < 0)
-      break;
-  }
-  if (r0 == 0 || r5 != E->r[5])
-    return;  // something matched (rare, and never seen in verify): the real code handles it
-  recordCalls++;
-  recordEntries += entries;
-  if (recordSearchMode == 2) {
-    recordVerify = {true, E->sp, r0, r3, r5, r8, entries, E->cycles};
-    return;
-  }
-  E->r[0] = r0;
-  E->r[3] = r3;
-  E->r[5] = r5;
-  E->r[8] = r8;
-  E->pc = recordSearchPc + RECORD_SEARCH_DONE;
-  E->cycles += entries * RECORD_ENTRY_CYCLES;
+  const bool oneCycleTiming = GAME_CONFIGS[game.configRow].timing[0] == 0;
+  if (E->dev.rom_base <= RECORD_SEARCH_LO && RECORD_SEARCH_HI <= E->dev.rom_base + E->dev.rom_size &&
+      recsearch_init(E, RECORD_SEARCH_LO, RECORD_SEARCH_HI, oneCycleTiming))
+    Serial.printf("[emu] record search at %08x (r%d, r%d, r%d)\n", (unsigned)recsearch.pc, recsearch.ptr, recsearch.res, recsearch.idx);
+  else
+    recsearch.pc = 1;  // an address no code runs from
 }
 
 void emulationCycleRecordSearch() {
-  recordSearchMode = recordSearchMode == 1 ? 2 : recordSearchMode == 2 ? 0 : 1;
-  recordVerify.active = false;
-  recordOk = recordBad = 0;
-  recordVerifyCycles = recordVerifyEntries = 0;
-  Serial.printf("[emu] record search: %s\n", recordSearchMode == 1 ? "native" : recordSearchMode == 2 ? "verify" : "off");
+  recsearch.mode = recsearch.mode == 1 ? 2 : recsearch.mode == 2 ? 0 : 1;
+  recsearch.verify.active = 0;
+  recsearch.ok = recsearch.bad = recsearch.cycles_off = 0;
+  recsearch.verify_cycles = recsearch.verify_entries = 0;
+  Serial.printf("[emu] record search: %s\n", recsearch.mode == 1 ? "native" : recsearch.mode == 2 ? "verify" : "off");
 }
 
 // ---- the firmware's flash writes, done in one step -------------------------------------------------------------------------------
@@ -778,6 +721,8 @@ static void stepOnce(bool traced) {
   }
   if (psspin_step(E, 1024))  // the English P's link wait loops: the rest of the tick passes (core/psspin.h)
     return;
+  if (nfcspin_step(E, TICK_CYCLES))  // the 4U's NFC polling loop went round and changed nothing: the rest of the tick passes (core/nfcspin.h)
+    return;
   if (game.isIdlFamily && idleDetector.armed && E->pc == idleDetector.cand_pc)
     idle_visit(E, &idleDetector);
   if (traced) {
@@ -794,15 +739,9 @@ static void stepOnce(bool traced) {
     if (lw.fast && linkff_step(E))
       fastForwards++;
   }
-  // Not while a sound plays: the game steps its sound between calls to this driver, and the extra time stretched a 135 ms chime into a slow tune.
-  if (nfcDriverLo != 0xFFFFFFFF && E->pc - nfcDriverLo < NFC_DRIVER_BYTES) {  // (the Plus Color's IR code in RAM at 0x00-0x5c ran 63 cycles an instruction slow: links failed, 2026-11-20)
-    const bool charged = E->emu_secs - E->tone_ev[(E->tone_ev_w - 1) % TONE_EV_N].t > NFC_DRIVER_QUIET_SECONDS;
-    if (charged)
-      E->cycles += NFC_DRIVER_EXTRA_CYCLES;
-    skipNfcDelay(charged);
-  }
-  if (E->pc == recordSearchPc || recordVerify.active)
-    stepRecordSearch();
+  nfcspin_delay(E);
+  if (E->pc == recsearch.pc || recsearch.verify.active)
+    recsearch_step(E, lw.fast ? TICK_CYCLES_LINK : TICK_CYCLES);
   if (E->pc == flashOnePc || E->pc == flashBlockPc || flashVerify.active)
     stepFlashRoutines();
   if (loopCount && atFlashLoop())
@@ -872,6 +811,51 @@ static void wakeScreenOnAttentionCall() {
   }
 }
 
+// The game's own BRIGHTNESS setting (the P's: Settings > DISPLAY, a bar of 1 to 7). The toy's backlight is 16-bit timer 2 as a PWM: its
+// period is compare B (0x300792) and it is dark for compare A (0x300790) of that. The firmware sets A = period x (9 - level) / 10, so the
+// backlight is lit for (level + 1) tenths: 80 % at 7 bars, 50 % at the default 4, 20 % at 1 bar (the P's, period 150: A = 30, 75, 120; on
+// its BRIGHTNESS screen A makes it dimmer, B brighter). Nothing listened to it, so the setting did nothing on the board. The panel follows
+// it as it follows the Meets / On's CONTRAST: the brightest step is the board's own Brightness setting, the others in proportion to how
+// long the toy's backlight is lit (4 bars 62 %, 1 bar 25 %). The game stops the timer when its screen sleeps: the level is left as it was.
+// The iD, iD Melody, iD L, 15th, Spacey, 4U and 4U+ have the same routine, the same default of 4 and the same seven-bar screen (read from
+// their code on 28 November; the 4U's period is 244): they are followed too. Not the Plus Color and what is built on it: its own toy has
+// no brightness setting (the owner), so the board's Brightness setting alone stays its brightness.
+static void followGameBacklight() {
+  if (!game.isIdlFamily)
+    return;
+  const uint8_t *io = E->ioram + (0x300790 - E->dev.io_base);
+  const uint32_t dark = io[0] | (uint32_t)io[1] << 8, period = io[2] | (uint32_t)io[3] << 8;
+  if ((io[6] & 0x05) != 0x05 || period < 2 || dark >= period)  // not running with its output on
+    return;
+  constexpr uint32_t BRIGHTEST_LIT_TENTHS = 8;  // 7 bars: lit for 8 tenths of the period
+  const uint32_t level = (period - dark) * 2550u / (period * BRIGHTEST_LIT_TENTHS);
+  static uint32_t told = 0;
+  if (level != told) {
+    told = level;
+    Serial.printf("[game] backlight lit %u of %u: panel at %u of 255 of the Brightness setting\n", (unsigned)(period - dark), (unsigned)period,
+                  (unsigned)constrain(level, 1u, 255u));
+  }
+  const uint8_t scale = (uint8_t)constrain(level, 1u, 255u);
+  displayFollowGameBacklight(scale);
+  // Kept for the game's next start (game.cpp gameApplyConfig), once it has stood for two seconds: a bar moved through several steps on
+  // the BRIGHTNESS screen is written once, at the step it ends on.
+  static uint32_t keptFor = 0, standingSince = 0;
+  static uint8_t kept = 0, standing = 0;
+  if (keptFor != game.hash) {
+    keptFor = game.hash;
+    kept = gameSavedBacklight();
+    standing = kept;
+  }
+  if (scale != standing) {
+    standing = scale;
+    standingSince = millis();
+  } else if (scale != kept && millis() - standingSince > 2000) {
+    kept = scale;
+    gameSaveSetting("gbl", scale);
+    Serial.printf("[game] backlight level %u kept for the next start\n", (unsigned)scale);
+  }
+}
+
 static void pollKeys(uint64_t nowUs) {
   uint8_t pressed;
   if (buttonsPoll(&pressed)) {
@@ -921,11 +905,17 @@ static void printStats(uint32_t ms, uint64_t nowUs) {
   Serial.printf("   idle visits=%u hits=%u idleticks=%u\n", (unsigned)idleDetector.visits, (unsigned)idleDetector.hits,
                 (unsigned)idleDetector.ticks_idle);
   idleDetector.visits = idleDetector.hits = idleDetector.ticks_idle = 0;
-  if (recordCalls) {
-    Serial.printf("   record search mode %d calls %u entries %u ok %u bad %u cycles/entry %.1f\n", recordSearchMode, (unsigned)recordCalls,
-                  (unsigned)recordEntries, (unsigned)recordOk, (unsigned)recordBad,
-                  recordVerifyEntries ? (double)recordVerifyCycles / recordVerifyEntries : 0.0);
-    recordCalls = recordEntries = 0;
+  if (recsearch.calls) {
+    Serial.printf("   record search mode %d passes %u records %u ok %u bad %u cycles off %u cycles/record %.1f\n", recsearch.mode,
+                  (unsigned)recsearch.calls, (unsigned)recsearch.entries, (unsigned)recsearch.ok, (unsigned)recsearch.bad,
+                  (unsigned)recsearch.cycles_off,
+                  recsearch.verify_entries ? (double)recsearch.verify_cycles / recsearch.verify_entries : 0.0);
+    recsearch.calls = recsearch.entries = 0;
+  }
+  if (nfcspin.wait_skips || nfcspin.ticks_skipped || nfcspin.delay_skips) {
+    Serial.printf("   nfc spin: ticks passed %u, loops stilled %u (compared %u), answer waits %u, delays %u\n", (unsigned)nfcspin.ticks_skipped,
+                  (unsigned)nfcspin.arms, (unsigned)nfcspin.shots, (unsigned)nfcspin.wait_skips, (unsigned)nfcspin.delay_skips);
+    nfcspin.ticks_skipped = nfcspin.arms = nfcspin.shots = nfcspin.wait_skips = nfcspin.delay_skips = 0;
   }
   if (flashCalls) {
     Serial.printf("   flash writes mode %d calls %u words %u ok %u bad %u\n", flashMode, (unsigned)flashCalls, (unsigned)flashWords,
@@ -1043,8 +1033,10 @@ void emulationLoop() {
       applyBoardTime();
   }
   wakeScreenOnAttentionCall();
+  followGameBacklight();
   displayUpdateWakePolicy();
   pettingPoll();
+  storePointPoll();
   const uint32_t ms = millis();
   saveWhenDue(ms);
   printStats(ms, nowUs);
@@ -1143,9 +1135,15 @@ void emulationBegin() {
   linkff_init(E);
   gameApplyConfig();
   if (E->dev.nfc_pn512) {
-    nfcDriverLo = !strcmp(E->dev.name, "4u") ? NFC_DRIVER_4UP : NFC_DRIVER_4U;
-    findRecordSearch();
+    if (!nfcSpinMemory)
+      nfcSpinMemory = heap_caps_malloc(sizeof(NfcSpinShot), MALLOC_CAP_SPIRAM);
+    const int loops = nfcspin_init(E, !strcmp(E->dev.name, "4u") ? NFC_DRIVER_4UP : NFC_DRIVER_4U, nfcSpinMemory);
+    Serial.printf("[spin] NFC driver: %s, answer wait at %08x, %d polling loops\n", nfcspin.enabled ? "found" : "NOT FOUND (it runs as it is)",
+                  (unsigned)nfcspin.wait_pc, loops);
+  } else {
+    nfcspin.enabled = 0;
   }
+  findRecordSearch();
   hle_big_cyc = 0;
   if (!irlog)
     irlog = (uint16_t *)heap_caps_calloc(2048, 2, MALLOC_CAP_SPIRAM);  // IR pulse log, serial 'R'
@@ -1171,6 +1169,11 @@ bool emulationCallPending() {
 void emulationPsSpinToggle() {  // with the generic spin switch (serial 's'): the P's link loops run like the game wrote them again
   psspin_enabled = !psspin_enabled && psspin_init(E);
   Serial.println(psspin_enabled ? "[spin] P's link loops on" : "[spin] P's link loops off");
+  if (E->dev.nfc_pn512 && nfcspin.wait_pc) {  // the 4U's NFC loops too: off, they run like the game wrote them (very slowly)
+    nfcspin.enabled = !nfcspin.enabled;
+    nfcspin.at = nfcspin.armed = nfcspin.in_irq = 0;
+    Serial.println(nfcspin.enabled ? "[spin] 4U NFC loops skipped" : "[spin] 4U NFC loops run as they are");
+  }
 }
 
 void emulationToggleLinkTrace() {

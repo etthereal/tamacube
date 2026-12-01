@@ -1,4 +1,4 @@
-// The menu (hold C for 2 s): Game selection on top, then the per-game settings. Opens over the paused game.
+// The menu (hold C for 1.5 s): Game selection on top, then the per-game settings. Opens over the paused game.
 #pragma once
 #include <board_menu.h>
 
@@ -12,7 +12,15 @@ bool menuRun(SwitchRequest *request);
 // openedFromSmart / openedFromPix: that app is shown as the game being played, and is where the list starts.
 bool menuRunGameList(SwitchRequest *request, bool openedFromSmart = false, bool openedFromPix = false);
 
-// The dimmed game and the panel, for other menus (the download menu). `full` draws it anew, else the part below the title is restored
+// The screen while there is no game to play (no card, or no ROM on it), instead of a dead end: an empty game list, from which B or holding C
+// opens the menu. Returns after a few seconds so that the card is looked at again; true when another app's game was picked in the menu.
+bool menuRunNoGame(SwitchRequest *request, bool cardReadable);
+
+// "Load files via USB" chosen in the Meets / On, Smart or Pix app's menu (BOARD_USB_FROM_*, TamaBoard's board_games.h): this app runs
+// the drive for it, before any game is loaded, and restarts into that app when it ends. Returns only when that app is not on the chip.
+void menuRunUsbFor(uint8_t from);
+
+// The dimmed game and the sheet over it, for other menus (the download menu). `full` draws it anew, else the part below the title is restored
 // from a copy kept in PSRAM. menuCacheAcquire makes that copy if there is none: true if it did, which then goes to menuCacheRelease.
 bool menuCacheAcquire();
 bool menuCacheReady();
@@ -31,9 +39,8 @@ void menuServiceSerial(const uint16_t *canvas);  // serial a / b / c press that 
 // The keys of every list in the menus, the same in all three apps: TamaBoard's board_menu.h. These read this app's buttons.
 void menuKeysBegin(MenuKeys *k);
 uint8_t menuKeysPoll(MenuKeys *k);  // MENU_* bits: what the keys ask for on this pass
-// The line under a list; `choose` is what B does there ("choose", "change", "install" ...).
-void menuKeysHint(int y, const char *choose, const char *back = "back");
-
-// Call every pass of the main loop: opens the menu once C has been held alone for 2 seconds. If the owner picks another
+// Call every pass of the main loop: opens the menu once C has been held alone for 1.5 seconds. If the owner picks another
 // game this saves and restarts into it (and does not return); otherwise it resumes the game. True if the menu was shown.
 bool menuCheckHold();
+// The Menu colour saved in Settings (board_menu_look.h): call once at the start, before anything draws a menu.
+void menuLoadLook();

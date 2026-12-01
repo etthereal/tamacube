@@ -6,7 +6,7 @@
 // its RAM comes from a block of PSRAM (src/app/toyram); the camera sees a picture from /pix_camera (src/app/camera).
 //
 // On the board: the 128 x 128 picture 3x in the middle of the panel; the touch screen is the toy's three buttons A B C (left, middle,
-// right thirds), keys A and B are A and B too, key C is the shutter; hold C alone 2 s for the menu (src/app/input.h, menu.h).
+// right thirds), keys A and B are A and B too, key C is the shutter; hold C alone 1.5 s for the menu (src/app/input.h, menu.h).
 // The toy switches itself off about 25 s after the last press: the panel goes dark and any key or touch wakes it, or its clock chip does.
 //
 // Tasks, as in the Smart app: the core runs in the loop task (core 1), one toy frame per 1/75 s while it keeps up; the renderer, which
@@ -32,11 +32,13 @@
 #include <Preferences.h>
 #include <SD.h>
 #include <TamaBoard.h>
+#include <board_games.h>
 #include <driver/gpio.h>
 #include <esp_sleep.h>
 #include <sys/time.h>
 
 #include <esp_rom_crc.h>
+#include "hal/usb_serial_jtag_ll.h"
 #include "src/app/batlog.h"
 #include "src/app/survey.h"
 #include "src/app/camera.h"
@@ -142,18 +144,12 @@ void clocksSave() {
   prefs.putLong64(gameKey("pxwall"), boardNowUs());
 }
 
-// The board's time since clocksSave(), in toy ticks; 0 when it cannot be known (a power cut since, or nothing saved).
+// The time to move the toy's clock on by at the start, in toy ticks: none. It was the board's time since clocksSave() where the board
+// knew it (an app switch, a restart, the menu's power off on USB: the system time runs on across those), so the time away was made up.
+// The owner, 24 November: "while a game is not running, its time should stand still", for every game: the toy comes back at the
+// time it was left at, as it already did after a power cut and as the Smart does.
 static int64_t ticksSinceSave() {
-  const esp_reset_reason_t why = esp_reset_reason();
-  const bool timeRanOn = why == ESP_RST_SW || why == ESP_RST_DEEPSLEEP || why == ESP_RST_PANIC || why == ESP_RST_INT_WDT ||
-                         why == ESP_RST_TASK_WDT || why == ESP_RST_WDT;
-  const int64_t saved = prefs.getLong64(gameKey("pxwall"), 0), now = boardNowUs();
-  if (!timeRanOn || saved <= 0 || now < saved) {
-    Serial.printf("[pix] time since the last run: not known (reset reason %d)\n", (int)why);
-    return 0;
-  }
-  Serial.printf("[pix] time since the last run: %lld s\n", (long long)((now - saved) / 1000000));
-  return (now - saved) * (int64_t)PIX_TICKS_PER_SECOND / 1000000;
+  return 0;
 }
 
 // ---- stopping with a message ----------------------------------------------------------------------------------------------------
@@ -170,6 +166,39 @@ static void stopWithMessage(const char *line1, const char *line2) {
   screenMessage(line1, 210);
   if (line2)
     screenMessage(line2, 240);
+  screenMessage("Hold C: game list", 290);  // (stoppedCheckLeave)
+}
+
+// A stop screen used to have no way out: the keys were not read any more, and after a power cycle the board starts this app again (found
+// reading the code, 23 November). Holding C alone, as for the menu, now opens the Tamagotchi app's game list, the one "Game selection"
+// shows. Nothing is saved on the way: no toy is running, and the card may be why it stopped.
+static void stoppedCheckLeave() {
+  static uint32_t heldSince = 0;
+  const RawKeys keys = inputKeys();
+  if (!keys.c || keys.a || keys.b) {
+    heldSince = 0;
+    return;
+  }
+  if (!heldSince) {
+    heldSince = millis() | 1;
+    return;
+  }
+  if (millis() - heldSince <= INPUT_MENU_HOLD_MS)
+    return;
+  heldSince = 0;
+  Serial.println("[pix] stopped, C held: to the Tamagotchi app's game list");
+  static BoardGame g;  // (zeroed; too big for this task's stack to be worth it)
+  g.app = BOARD_APP_TAMA;
+  strlcpy(g.path, prefs.getString("sdpath", "").c_str(), sizeof g.path);  // the game that app played last goes on if it is picked
+  if (!boardGamesStart(g, prefs)) {
+    screenMessage("The Tamagotchi app is not installed", 320);
+    return;
+  }
+  prefs.putBool("pickgame", true);  // its list first (tama.ino), with the Pix as the game it was opened from
+  prefs.putBool("frompix", true);
+  boardAudioOff();
+  delay(100);
+  ESP.restart();
 }
 
 // ---- start-up ---------------------------------------------------------------------------------------------------------------------
@@ -254,6 +283,10 @@ static const char *startCore() {
 }
 
 void setup() {
+  // The chip's one USB PHY belongs to the serial / JTAG port: "Load files via USB" lends it to the Tamagotchi app's USB drive, and whose
+  // it is survives a restart of the program. That app gives it back before it restarts into this one; this is for a restart that did
+  // not come that way (a crash while the drive ran). Harmless when it is already there.
+  usb_serial_jtag_ll_phy_enable_external(false);
   Serial.setRxBufferSize(4096);  // the F command takes a file in 4 KB pieces (the default, 256 bytes, loses most of a piece)
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);  // never block the emulation when no serial monitor is attached
@@ -1276,7 +1309,12 @@ static void console() {
     } else if (c == 'F' && running) {
       receivePicture(Serial.readStringUntil('\n'));
     } else if (c == 'L' && running) {
-      batlogPrint();
+      delay(20);  // L1 / L0 switch the battery log; L alone prints it
+      const int next = Serial.peek();
+      if (next == '1' || next == '0')
+        batlogSet(Serial.read() == '1');
+      else
+        batlogPrint();
     } else if (c == 'G' && running) {
       menuPrintGames();
     } else if (c == 'i' && running) {
@@ -1382,6 +1420,8 @@ void loop() {
   profilerPoll();
   if (!running || stopped || cardHold) {
     static uint32_t saidMs = 0;
+    if (stopped)
+      stoppedCheckLeave();
     if (cardHold && millis() - lastSerialMs > CARD_HOLD_MS) {
       cardHold = false;
       Serial.println("[card] hold ended: nothing came over serial for 15 minutes");

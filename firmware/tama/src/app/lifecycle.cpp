@@ -12,11 +12,13 @@
 #include "display.h"
 #include "emulation.h"
 #include "game.h"
+#include "meets.h"
 #include "preview.h"
 #include "romcard.h"
 #include "snapshot.h"
 #include "e0c6.h"
 #include "tamago.h"
+#include "usbdrive.h"
 
 constexpr uint32_t SAVE_TIMEOUT_MS = 6000;
 constexpr uint8_t ESP_IMAGE_MAGIC = 0xE9;  // first byte of an app image
@@ -95,6 +97,8 @@ static bool isOtherApp(SwitchKind kind) {
 
 // Saves the running game: the state snapshot (not for the Meets, which has none) and every changed ROM page.
 static void saveGame(bool withSnapshot) {
+  if (!romIsOpen())  // no game (no card): a snapshot now would be of nothing, over a real one
+    return;
   previewSave();  // its picture in the game list: as it was left
   if (withSnapshot && game.isTamago)
     tamagoSave();  // the Tama-Go keeps its state next to the ROM on the card
@@ -102,6 +106,8 @@ static void saveGame(bool withSnapshot) {
     e0c6Save();    // so do the first-generation handhelds
   else if (withSnapshot && !game.isMeets)
     snapshotSaveBlocking(SAVE_TIMEOUT_MS);
+  if (game.isMeets)
+    meetsSaveClock();  // its clock chip goes on counting while it is away
   while (emulationPersistStep()) {}
 }
 
@@ -183,6 +189,63 @@ void lifecycleSwitch(const SwitchRequest &request) {
     delay(1000);
 }
 
+#ifndef TAMA_APP_MEETS  // (the Meets / On app has no USB drive: it hands over to this one, below)
+// The app the drive runs for: none (this app's own menu, its game is saved here), or the Meets / On, Smart or Pix app, which saved its
+// own game before it restarted into this one (TamaBoard's board_games.h); no game is loaded here then.
+static uint8_t driveFor = BOARD_USB_FROM_NONE;
+
+bool lifecycleDriveFor(uint8_t from) {
+  // From here on the app that asked is what the chip starts, whatever ends the session: C, the PC's eject, a crash, the power cut.
+  if (!boardUsbHandBack(from))
+    return false;
+  driveFor = from;
+  return true;
+}
+
+bool lifecycleDriveBegin() {
+  if (!usbDriveCardPresent())
+    return false;
+  if (driveFor == BOARD_USB_FROM_NONE) {
+    audioSilence();
+    saveGame(true);  // the snapshot and every changed ROM page, as for a switch
+    romClose();      // the card file is complete: the PC gets the card as it is
+  }
+  prefs.putString("usbend", "running");  // still this at the next start: the session never ended on its own (a crash, the power cut)
+  return usbDriveStart();
+}
+
+void lifecycleDriveEnd(const char *why) {
+  Serial.println("[usb] leaving: the board restarts");
+  prefs.putString("usbend", why);  // (the serial port is the drive's: the next start says it)
+  if (driveFor == BOARD_USB_FROM_NONE) {
+    prefs.putString("sdpath", game.path);  // the same game, resumed as it was (no reset-button press)
+    prefs.putBool("rst", false);
+  }
+  boardAudioOff();
+  usbDriveStop();  // before the restart: the port's owner survives it (usbdrive.h)
+  delay(300);
+  ESP.restart();
+  for (;;)
+    delay(1000);
+}
+#else
+// The Meets / On app: the Tamagotchi app runs the drive (it is told who asked) and restarts into this app afterwards, which loads
+// the same game again (the NVS key "sdpath" still names it).
+void lifecycleDriveHandOver() {
+  if (!boardUsbHandOver(prefs, BOARD_USB_FROM_MEETS))
+    return;  // the Tamagotchi app is not on the chip: nothing changed
+  Serial.println("[usb] Load files via USB: saving, then the Tamagotchi app runs the drive");
+  audioSilence();
+  saveGame(true);
+  romClose();  // the card file is complete before the restart
+  boardAudioOff();
+  delay(100);
+  ESP.restart();
+  for (;;)
+    delay(1000);
+}
+#endif
+
 void lifecycleBootPick(const SwitchRequest &request) {
   if (isOtherApp(request.kind)) {
     Serial.printf("[swap] back to the %s app\n", otherAppName(request.kind));
@@ -207,7 +270,9 @@ void lifecycleBootPick(const SwitchRequest &request) {
 
 void lifecycleResume() {
   buttonsClear();
-  buttonsSwallowUntilReleased(KEY_C);  // the game comes back at once; C still held from closing the menu counts again once let go
+  // The game comes back at once; a key still held from closing the menu counts again once let go. C closes it by its hold, B by the
+  // menu's Back row or by picking the running game in the list (24 November: only C was held back, and that B pressed B in the game).
+  buttonsSwallowUntilReleased(KEY_A | KEY_B | KEY_C);
   gfx->fillScreen(RGB565_BLACK);
   bezelDirty = true;
   emuReanchorClock();

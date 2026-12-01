@@ -28,6 +28,8 @@ void powerTestLogTick();
 // For a game with its own loop (the Meets), on every pass: 80 MHz while the toy sleeps, 240 the moment it wakes. With `rest` (ahead of its
 // clock) it also stands in for the loop's delay(1), and on battery light-sleeps in 50 ms slices with the panel and the speaker amplifier off.
 void powerIdleStep(bool toyAsleep, bool rest);
+// The sound chip is in its standby (the toy asleep): a sound queued now has to wait for it to be set up again.
+bool powerSoundChipDown();
 
 // For the Tama-Go, Friends and first-generation loops, in place of their delay(1): with the screen dark (`dark`, from the screen timer)
 // the panel sleeps, the CPU goes to 80 MHz when it is mostly idle, and on battery it light-sleeps in 50 ms slices. `caughtUp` false (the
@@ -39,4 +41,6 @@ void powerTestNote(const char *note);
 
 // Serial =1 / =0: arm or cancel the automatic power test (runs once unplugged; see power.cpp). Call powerTestAutoTick every loop pass.
 void powerTestArm(bool on);
+// Serial =L1 / =L0: the power log to /power.csv on battery, always / only while the automatic test is armed (off by default).
+void powerTestLogSet(bool on);
 void powerTestAutoTick();

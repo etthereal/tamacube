@@ -22,10 +22,13 @@ bool meetsPersistStep();
 bool meetsConsole(int command);
 // The 128x128 picture as the firmware drew it (for the 'L' capture).
 void meetsCopyPicture(uint16_t *image128);
+// The game is about to be left (another game, power off): its clock chip's record is stored as it is now (meets/meets_clockkeep.h).
+void meetsSaveClock();
 #else  // the Tamagotchi app: the Meets / On has its own app (flavor.h); a Meets ROM never gets as far as these
 static inline void meetsStart() {}
 static inline void meetsLoop() {}
 static inline bool meetsPersistStep() { return false; }
 static inline bool meetsConsole(int) { return false; }
 static inline void meetsCopyPicture(uint16_t *) {}
+static inline void meetsSaveClock() {}
 #endif

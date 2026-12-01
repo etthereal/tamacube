@@ -57,8 +57,18 @@ milliseconds of the other's ("elastic clock"), and the radio is only on from the
 
 **Touch is switched off for now** (`TOUCH_FEATURE = false` in `src/app/app.h`): no petting, no taps in the menus, no calibration step, and the chip is put to sleep at boot. The description below is what comes back when the flag is set to true. The Smart app still uses the screen as its input.
 
-On a board with no stored touch calibration (and no "setup done" flag) the app starts a two-step wizard before it loads any ROM
-(`src/app/setup_wizard.cpp`): 1. *Screen direction* — an arrow that must point up; B turns the picture 180 degrees
-(CO5300 MADCTL 0x60 or 0xA0, stored as NVS `rotflip`; A and C swap places with it), A or C accepts. 2. *Touch calibration* — four crosses, a
-least-squares fit stored as `touchaff`, then a "draw to check" screen. Cancelling with C keeps the old values; either way the wizard is marked done.
-*Menu -> Screen & touch setup* runs it again. Menus work by touch as well as keys; both apps read the stored direction and calibration.
+On a board with no stored touch calibration (and no "setup done" flag) the app starts a setup wizard before it loads any ROM
+(`src/app/setup_wizard.cpp`), on the menus' sheet, each step saying it can be changed later in Settings: 1. *Screen direction* — "Is this the
+right way up?"; A or C turns the picture 180 degrees (CO5300 MADCTL 0x60 or 0xA0, stored as NVS `rotflip`; A and C swap places with it),
+B accepts. 2. *Menu colour* — the seven colours of Settings -> Menu colour as swatches; A the next one, B keeps it (NVS `mcol`).
+3. *Touch calibration* — four crosses, a least-squares fit stored as `touchaff`, then a "draw to check" screen. Cancelling with C keeps the
+old values; either way the wizard is marked done. Settings has a row for each step (*Screen direction*, *Touch calibration* under it).
+Menus work by touch as well as keys; both apps read the stored direction and calibration.
+
+After the setup comes a six-page tour (`src/app/tutorial.cpp`, once: NVS `tutdone`, so a board updated from before it sees it once too;
+*Settings -> Tutorial* shows it again): the menu (holding C fills the C key for the 1.5 s it takes), the menus' keys, games and DLC on the
+SD card, saving and power. B next, C back, C held skips it.
+
+On every list of rows in every app the word over B is "select", whatever the row does. In every menu of every app, holding C for "back" shows "hold: back" in a box on the key hints' own line (level with "down" and "select") that fills from the left over the 1.2 s hold and empties
+slowly after an early let-go; it shows only after C has been down 150 ms, so a tap for "up" never shows it (TamaBoard `board_menu.cpp`
+keeps the level, `board_menu_look.h` draws it, each app's `ui.cpp` `menuHoldRedraw` redraws that corner).

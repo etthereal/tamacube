@@ -32,3 +32,9 @@ __pycache__/
 # Local run state of the tools.
 /tools/.dlc_card*_done.json
 *.npz
+
+# The web app's character pictures are Bandai's art: the page makes them in the browser from the game file it copies from your board
+# (webapp/js/character-art.js), so they are not hosted here. Older copies made on the PC (tools/make_art.mjs) stay out too.
+/webapp/img/
+# ... and so is the web app's copy of it (tools/webapp_release.py puts it there for your own copy of the page only).
+/webapp/firmware/smart.bin

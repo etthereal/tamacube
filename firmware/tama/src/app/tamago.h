@@ -42,12 +42,27 @@ void tamagoDrawDimmed(uint16_t *canvas480);  // the picture dimmed, for behind a
 void tamagoCopyPicture(uint16_t *image128);  // 128 x 128 RGB565, for the screenshot command
 
 // ---- the ten icons, as on the toy: 0-4 in a row above the picture, 5-9 below it (in the 384 x 384 square: 48 px each, 76 px apart) ----
-constexpr int TAMAGO_ICONS = 10, TAMAGO_ICONS_PER_ROW = 5, TAMAGO_ICON_ART = 24, TAMAGO_ICON_SCALE = 2;
+constexpr int TAMAGO_ICONS = 10, TAMAGO_ICONS_PER_ROW = 5, TAMAGO_ICON_ART = 48, TAMAGO_ICON_SCALE = 1;  // the art is the size it is drawn
 constexpr int TAMAGO_ICON_PX = TAMAGO_ICON_ART * TAMAGO_ICON_SCALE, TAMAGO_ICON_PITCH = 76;
 constexpr int TAMAGO_ICON_LEFT = (384 - (TAMAGO_ICONS_PER_ROW - 1) * TAMAGO_ICON_PITCH - TAMAGO_ICON_PX) / 2;
 constexpr int TAMAGO_ICON_TOP = 10, TAMAGO_ICON_BOTTOM = 384 - 68 + 10;  // centred in the 68 px bands above and below the picture
 void tamagoIcons(uint8_t *shades);              // 10 bytes, 0 (off) .. 3 (on)
-uint32_t tamagoIconRow(int icon, int row);      // one row of icon `icon`'s 24 x 24 art (the Tama-Go's or the Friends' set), bit 23 = leftmost pixel
+// One row of icon `icon`'s 48 x 48 art (the Tama-Go's or the Friends' set): 12 bytes, two bits a pixel, see iconArtPixel.
+const uint8_t *tamagoIconRow(int icon, int row);
+// One pixel of a row of icon art (the Tama-Go's, the Friends' and the first-generation toys'): 0 nothing, 3 full, 1 and 2 the soft edge.
+static inline int iconArtPixel(const uint8_t *row, int x) {
+  return (row[x >> 2] >> (6 - 2 * (x & 3))) & 3;
+}
+// How much of a 4 x 4 block of an icon is ink, 0 .. 48: for the small pictures of the game list, where an icon is 12 x 12.
+static inline int iconArtQuarter(const uint8_t *(*rowOf)(int icon, int row), int icon, int x, int y) {
+  int sum = 0;
+  for (int r = 0; r < 4; r++) {
+    const uint8_t *row = rowOf(icon, y * 4 + r);
+    for (int k = 0; k < 4; k++)
+      sum += iconArtPixel(row, x * 4 + k);
+  }
+  return sum;
+}
 
 // ---- figures ----
 // Figures found on the card, sorted by name. `progress`, if given, is called for every file and folder passed.

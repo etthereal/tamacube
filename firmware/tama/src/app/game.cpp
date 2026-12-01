@@ -5,6 +5,7 @@
 #include "core_exports.h"
 #include "display.h"
 #include "romcard.h"
+#include <board_loading.h>
 
 // Plus Color: native redraws are charged 175% of their counted cycles, measured against the full timing model
 // (core/inc/cpu.h tm_set) and a real unit on 2026-10-17.
@@ -80,6 +81,13 @@ void gameSaveSetting(const char *name, uint8_t value) {
   prefs.putUChar(settingKey(name), value);
 }
 
+// The game's own backlight level as it was last seen running ("gbl<hash>", emulation.cpp followGameBacklight keeps it): 255 for a game
+// that has none, or whose level has not been seen yet.
+uint8_t gameSavedBacklight() {
+  const uint8_t level = prefs.getUChar(settingKey("gbl"), 255);
+  return level ? level : 255;
+}
+
 // The border ("bez") and its brightness ("bzl") are kept per game, or, with "bzall" set (Settings > Border for: All games), once for the
 // whole board under the bare names.
 bool gameBorderShared() {
@@ -94,9 +102,17 @@ void gameSaveBorder(const char *name, uint8_t value) {
 }
 
 // Switching keeps what is on screen: the border shown now becomes the shared one, or this game's own.
+void gameSaveBorderName(const char *name) {
+  if (gameBorderShared())
+    prefs.putString("bzf", name);
+  else
+    prefs.putString(settingKey("bzf"), name);
+}
+
 void gameSetBorderShared(bool shared) {
   prefs.putUChar("bzall", shared ? 1 : 0);
   gameSaveBorder("bez", bezelTheme);
+  gameSaveBorderName(bezelCardName());
   gameSaveBorder("bzl", bezelLevel);
 }
 
@@ -120,8 +136,18 @@ void gameApplyConfig() {
   E->stay_awake = gameSettings.screenMode == SCREEN_ALWAYS_ON;
   const bool borderShared = gameBorderShared();
   bezelTheme = prefs.getUChar(borderShared ? "bez" : settingKey("bez"), 0);
-  if (bezelTheme >= BEZEL_COUNT)
+  if (bezelTheme == BEZEL_CARD) {  // a border from the card: by its name (it may have been taken off the card since)
+    const String name = prefs.getString(borderShared ? "bzf" : settingKey("bzf"), "");
+    if (!bezelLoadCard(name.c_str()))
+      bezelTheme = 0;
+  } else if (bezelTheme) {  // one the firmware drew itself until 26 November: the card file of that name, from now on
+    const char *name = bezelBuiltInName(bezelTheme);
     bezelTheme = 0;
+    if (bezelLoadCard(name)) {
+      gameSaveBorder("bez", BEZEL_CARD);
+      gameSaveBorderName(name);
+    }
+  }
   bezelDirty = true;
   // "bzl": index into the five levels (20..100%). The older "bzd" counted from 60% (60, 80, 100): taken over as it was.
   const uint8_t oldLevel = prefs.getUChar(settingKey("bzd"), 1);  // (settingKey's text is overwritten by its next call)
@@ -131,7 +157,14 @@ void gameApplyConfig() {
   gameSettings.brightness = prefs.getUChar(settingKey("brt"), 3);
   if (gameSettings.brightness < BRIGHTNESS_MIN || gameSettings.brightness > BRIGHTNESS_MAX)
     gameSettings.brightness = 3;
-  gfx->setBrightness((uint8_t)(gameSettings.brightness * 51));
+  gameSettings.touchOff = prefs.getUChar(settingKey("tch"), 0);  // the 4U and 4U+: "Disable touch screen"
+  // The game's own backlight level: what it was when the game last ran, so the screen comes on at the brightness it will have. Assumed
+  // full until the game was seen setting it, every start showed the picture at 100 % of the Brightness setting and dropped to the game's
+  // level a moment later (the owner, 30 November). The Meets / On says its level itself once it runs (meets.cpp) and is never saved: 255.
+  displaySetGameBacklight(gameSavedBacklight());
+  boardLoadingPanelTake();  // at the start the loading screen's task is still drawing its bar: one at a time on the panel
+  gfx->setBrightness(displayBrightnessFull());
+  boardLoadingPanelGive();
   // "mts" = Manually select time (1: the firmware never touches the game's clock). Games that had the older "tft" (follow) switched off stay manual.
   const uint8_t legacyFollow = prefs.getUChar(settingKey("tft"), 1);
   gameSettings.followTime = prefs.getUChar(settingKey("mts"), legacyFollow ? 0 : 1) ? 0 : 1;
@@ -141,8 +174,57 @@ void gameApplyConfig() {
                 gameSettings.screenMode ? "always on" : "timer");
 }
 
+// The P's unlinks a Deco Pierce that has not been plugged in for 12 hours, and here none ever is (nor a virtual one: it would have to be
+// installed again every 12 hours). This is the change the DP-PATCH download makes (Mr.Blinky, 2014): the one instruction that counts those
+// hours down, sub %r4,1, becomes a nop. Like that download it first checks eight instructions of the routine, in either of the two
+// firmware versions it knows, and only replaces the word it expects. In the ROM overlay at every start, never on the card.
+static void psKeepPiercesLinked() {
+  static const struct {
+    uint32_t target, checks[8];
+    uint16_t words[8];
+  } VERSIONS[2] = {
+      {0x509B18, {0x528602, 0x528614, 0x528624, 0x528636, 0x528660, 0x528672, 0x528696, 0x5286A8},
+       {0x6C59, 0x6C69, 0x6C19, 0x6C29, 0x6C19, 0x6C19, 0x2E19, 0x6C39}},
+      {0x509E52, {0x528972, 0x528984, 0x528994, 0x5289A6, 0x5289D0, 0x5289E2, 0x528A06, 0x528A18},
+       {0x6C59, 0x6C69, 0x6C19, 0x6C39, 0x2E19, 0x6C19, 0x2E19, 0x6C69}},
+  };
+  constexpr uint16_t COUNT_DOWN = 0x6414;  // sub %r4,1
+  const auto word = [](uint32_t offset) { return (uint16_t)(rom_ptr(E, offset)[0] | rom_ptr(E, offset + 1)[0] << 8); };
+  for (const auto &v : VERSIONS) {
+    bool known = true;
+    for (int i = 0; i < 8 && known; i++)
+      known = word(v.checks[i]) == v.words[i];
+    if (!known)
+      continue;
+    const uint16_t now = word(v.target);
+    if (now == 0) {
+      Serial.println("[rom] P's: Deco Pierces stay linked (this ROM already has the DP patch)");
+    } else if (now == COUNT_DOWN) {
+      const bool wasDirty = E->ovl_dirty[v.target >> ROM_GRAN_SHIFT];
+      const uint16_t pagesBefore = E->ovl_pages[v.target >> ROM_GRAN_SHIFT];
+      uint8_t *p = rom_wptr(E, v.target);
+      if (!p) {
+        Serial.println("[rom] P's Deco Pierce patch: no memory");
+        return;
+      }
+      p[0] = p[1] = 0;
+      E->ovl_dirty[v.target >> ROM_GRAN_SHIFT] = wasDirty;  // (rom_wptr marks the page for writing back: not wanted for this)
+      E->ovl_pages[v.target >> ROM_GRAN_SHIFT] = pagesBefore;
+      Serial.println("[rom] P's: Deco Pierces stay linked (DP patch applied in memory)");
+    } else {
+      Serial.printf("[rom] P's Deco Pierce patch: unexpected instruction %04x, left alone\n", now);
+    }
+    return;
+  }
+  Serial.println("[rom] P's Deco Pierce patch: not a firmware version it knows, left alone");
+}
+
 // Plus Color's clock "Please wait" bubble (see core/pc_waitfix.h) is patched in the ROM overlay at boot, never on the card.
 void gameApplyRomPatches() {
+  if (strcmp(E->dev.name, "ps") == 0) {
+    psKeepPiercesLinked();
+    return;
+  }
   if (strcmp(E->dev.name, "plus-color") != 0)
     return;
   if (memcmp(rom_ptr(E, PCWF_STUB_OFF), pcwf_orig, sizeof pcwf_orig) != 0)

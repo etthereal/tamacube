@@ -1,4 +1,4 @@
-// The menu (hold C alone for 2 s), laid out like the Tamagotchi and Smart apps' menus: Game selection (the Tamagotchi app's list of
+// The menu (hold C alone for 1.5 s), laid out like the Tamagotchi and Smart apps' menus: Game selection (the Tamagotchi app's list of
 // games, shown here; another game chosen there saves this one and restarts into it), Pix version, Camera picture, Brightness,
 // Volume, Power off. A next, B change / choose, C back.
 #pragma once

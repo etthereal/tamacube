@@ -320,7 +320,10 @@ static void generate_interrupt(int_slot_t slot, u8_t bit)
 
 void cpu_set_input_pin(pin_t pin, pin_state_t state)
 {
-	u4_t old_state = (inputs[pin & 0x4].states >> (pin & 0x3)) & 0x1;
+	/* inputs[0] is K00-K03, inputs[1] K10-K13. TamaLIB indexed it with (pin & 0x4), so a K1x pin went to inputs[4], past the
+	 * array, and K10-K13 always read 0: every pad shorted. Mothra and Genjintchi read that as their test pads and ran a debug mode
+	 * (C held raced the clock forward; 27 November). */
+	u4_t old_state = (inputs[(pin & 0x4) >> 2].states >> (pin & 0x3)) & 0x1;
 
 	/* Trigger the interrupt if the state changed */
 	if (state != old_state) {
@@ -342,7 +345,7 @@ void cpu_set_input_pin(pin_t pin, pin_state_t state)
 	}
 
 	/* Set the I/O */
-	inputs[pin & 0x4].states = (inputs[pin & 0x4].states & ~(0x1 << (pin & 0x3))) | (state << (pin & 0x3));
+	inputs[(pin & 0x4) >> 2].states = (inputs[(pin & 0x4) >> 2].states & ~(0x1 << (pin & 0x3))) | (state << (pin & 0x3));
 }
 
 void cpu_sync_ref_timestamp(void)
@@ -646,7 +649,7 @@ static void set_io(u12_t n, u4_t v)
 
 		case REG_PROG_TIMER_CLK_SEL:
 			/* Prog timer clock selection */
-			/* Assume 256Hz, output disabled */
+			/* Kept in the I/O memory and followed where the timer counts; output disabled */
 			break;
 
 		default:
@@ -1910,16 +1913,26 @@ static void handle_timers(void)
 		SET_IO_MEMORY(memory, REG_CLOCK_TIMER_DATA_1, GET_IO_MEMORY(memory, REG_CLOCK_TIMER_DATA_1) ^ (0x1 << 0));
 	}
 
-	if (prog_timer_enabled && tick_counter - prog_timer_timestamp >= TIMER_256HZ_PERIOD) {
-		do {
-			prog_timer_timestamp += TIMER_256HZ_PERIOD;
-			prog_timer_data--;
+	/* The programmable timer counts at the clock the game chose (PTC0-2 in REG_PROG_TIMER_CLK_SEL): 2 = 256 Hz, 3 = 512 Hz ... 7 =
+	 * 8192 Hz; 0 and 1 are the K03 input, which nothing here feeds, and stay at 256 Hz. It was always 256 Hz: the P1 family and Umino
+	 * choose that, but Tamaotch, Genjintchi and the Digimon choose 512 Hz. Tamaotch runs its whole game from this timer and read its keys
+	 * half as often (a quick tap was missed more often than not, and C would not confirm its clock); in the other two it times the
+	 * notes of the tunes, which played at half tempo (26 November). The choice is in the I/O memory, so saved games carry it. */
+	{
+		const u8_t ptc = GET_IO_MEMORY(memory, REG_PROG_TIMER_CLK_SEL) & 0x7;
+		const u32_t period = ptc < 2 ? TIMER_256HZ_PERIOD : (TIMER_256HZ_PERIOD >> (ptc - 2));
 
-			if (prog_timer_data == 0) {
-				prog_timer_data = prog_timer_rld;
-				generate_interrupt(INT_PROG_TIMER_SLOT, 0);
-			}
-		} while (tick_counter - prog_timer_timestamp >= TIMER_256HZ_PERIOD);
+		if (prog_timer_enabled && tick_counter - prog_timer_timestamp >= period) {
+			do {
+				prog_timer_timestamp += period;
+				prog_timer_data--;
+
+				if (prog_timer_data == 0) {
+					prog_timer_data = prog_timer_rld;
+					generate_interrupt(INT_PROG_TIMER_SLOT, 0);
+				}
+			} while (tick_counter - prog_timer_timestamp >= period);
+		}
 	}
 }
 

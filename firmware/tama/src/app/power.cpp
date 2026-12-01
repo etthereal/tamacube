@@ -15,6 +15,7 @@
 #include "game.h"
 #include "lifecycle.h"
 #include "link.h"
+#include "shake.h"
 
 constexpr uint32_t SLOW_CPU_MHZ = 80, FAST_CPU_MHZ = 240;
 constexpr double GO_SLOW_BELOW_LOAD = 0.20, GO_FAST_ABOVE_LOAD = 0.55;  // busy fraction of the last second
@@ -29,7 +30,7 @@ constexpr uint32_t LIGHT_SLEEP_US = 50000;
 constexpr uint32_t FORCED_SLEEP_MS = 40000;
 constexpr uint64_t WINDOW_US = 1000000;
 constexpr uint64_t REPORT_US = 5000000;
-constexpr uint32_t LOG_SAVE_INTERVAL_MS = 55000;
+constexpr uint32_t LOG_SAVE_INTERVAL_MS = 600000;  // the on-battery totals (serial u) to NVS: every 10 minutes (was 55 s: a flash write a minute for a report)
 constexpr uint32_t DIM_AFTER_MS = 60000;  // on battery, a lit screen nobody has pressed a key for goes dim
 constexpr int DIM_PERCENT = 35, DIM_FLOOR = 20;  // of the chosen brightness (never below this panel level, 0-255)
 constexpr uint32_t BATTERY_LOG_MS = 600000;      // one battery reading every 10 minutes while on battery
@@ -102,6 +103,7 @@ void powerPrintLog() {
 // The speaker amplifier is switched off while napping in light sleep (its input floats when the I2S clock stops: a
 // ~33 Hz hum), and the AMOLED driver goes display-off + sleep-in (about 240 ms).
 static bool amplifierOff = false;
+static bool soundChipDown = false;  // the sound chip in standby (soundChipStep below): the amplifier stays off whoever asks
 static void setAmplifier(bool on) {
 #ifdef PA  // the breadboard test unit has no amplifier
   digitalWrite(PA, on ? HIGH : LOW);
@@ -114,7 +116,7 @@ static void setSleepHardware(bool sleeping, bool panelOff) {
   if (sleeping && !amplifierOff) {
     setAmplifier(false);
     amplifierOff = true;
-  } else if (!sleeping && amplifierOff) {
+  } else if (!sleeping && amplifierOff && !soundChipDown) {
     setAmplifier(true);
     amplifierOff = false;
   }
@@ -122,7 +124,7 @@ static void setSleepHardware(bool sleeping, bool panelOff) {
     gfx->displayOff();
     panelAsleep = true;
   } else if (!panelOff && panelAsleep) {  // back on: repaint everything (writes while it slept are lost)
-    gfx->displayOn();
+    displayPanelWake();
     panelAsleep = false;
     bezelDirty = true;
     batteryMeterInvalidate();
@@ -131,6 +133,49 @@ static void setSleepHardware(bool sleeping, bool panelOff) {
 }
 static void setSleepHardware(bool sleeping) {
   setSleepHardware(sleeping, sleeping);
+}
+
+// ---- the sound chip's standby -----------------------------------------------------------------------------------------------------
+// The codec left on draws about 12 mA whether it plays or not (measured in the Pix app, which puts it in standby while its toy is off).
+// A night on the cell with the screen off took 2.2 % an hour in this app (Spacey, On Wonder Garden: 22 and 23 November) against 0.3 to
+// 0.6 in the Pix app, and that part was more than half of it. So while nothing will be heard the chip goes into standby and the
+// amplifier off, and both come back when a sound is queued, a key is pressed or the screen is shown. Setting the chip up again takes 5 to
+// 10 ms (measured on the board) and the amplifier follows AMP_AFTER_SOUND_CHIP_MS later: the Epson and mono games play 400 ms behind
+// their clock while their screen is dark (audio.cpp syncClock), and the Meets queues a burst that finds the chip down a little later
+// (app/meets.cpp, powerSoundChipDown), so no note loses its start.
+constexpr uint32_t AMP_AFTER_SOUND_CHIP_MS = 30;   // as the Pix app
+constexpr uint32_t SOUND_CHIP_REST_MS = 3000;      // dark and silent this long (the games whose program runs on with the screen off)
+bool powerSoundChipDown() {
+  return soundChipDown;
+}
+// `rest`: nothing will be heard for now. `wanted`: a sound is due, a key was pressed or the screen is shown (wins over rest); `why` goes
+// into the log. Returns true while the amplifier has to stay off: the chip is down, or set up again less than the settling time ago.
+static bool soundChipStep(bool rest, bool wanted, const char *why) {
+#ifndef TAMA_BOARD_DEVKIT  // (no sound chip there)
+  static uint32_t ampAtMs = 0;
+  if (!soundChipDown && rest && !wanted) {
+    setAmplifier(false);
+    amplifierOff = true;
+    const bool ok = boardAudioStandby();
+    soundChipDown = true;
+    Serial.printf("[pwr] sound chip in standby%s\n", ok ? "" : " (a write to it failed)");
+  } else if (soundChipDown && wanted) {
+    const uint32_t t0 = millis();
+    const bool ok = boardAudioResume();
+    soundChipDown = false;
+    ampAtMs = millis() + AMP_AFTER_SOUND_CHIP_MS;
+    Serial.printf("[pwr] sound chip back from standby in %lu ms%s (%s)\n", (unsigned long)(millis() - t0), ok ? "" : ", a write to it FAILED", why);
+  }
+  const bool held = soundChipDown || (ampAtMs && (int32_t)(millis() - ampAtMs) < 0);
+  if (!held)
+    ampAtMs = 0;
+  return held;
+#else
+  (void)rest;
+  (void)wanted;
+  (void)why;
+  return false;
+#endif
 }
 
 void powerWakePanel() {
@@ -143,13 +188,16 @@ void powerWakePanel() {
 static void updateDimming(bool onBattery, uint32_t ms) {
   static bool dimmed = false, wasLit = false;
   static uint32_t litSince = 0;
+  if (displayPaintHidden())  // the screen is being painted out of sight: its brightness is not this function's for the moment
+    return;
   const bool lit = panelOn();
   if (lit && !wasLit)
     litSince = ms;
   const uint32_t lastActive = max(buttonsLastActivityMs(), litSince);
   const bool wantDim = onBattery && lit && ms - lastActive > DIM_AFTER_MS;
-  const int full = gameSettings.brightness * 51;
-  if (lit && (!wasLit || wantDim != dimmed)) {
+  const int full = displayBrightnessFull();
+  const bool levelChanged = displayBacklightChanged();  // the game moved its own backlight (the Meets / On's CONTRAST, its fade at a wake-up)
+  if (lit && (!wasLit || wantDim != dimmed || levelChanged)) {
     gfx->setBrightness((uint8_t)(wantDim ? max(DIM_FLOOR, full * DIM_PERCENT / 100) : full));
     if (wantDim != dimmed)
       Serial.println(wantDim ? "[pwr] no key for a minute on battery: screen dimmed" : "[pwr] screen back to full brightness");
@@ -159,6 +207,7 @@ static void updateDimming(bool onBattery, uint32_t ms) {
 }
 
 void powerSaveTick() {
+  shakeStep(millis());  // shake for a screenshot (shake.cpp): every game loop passes through one of the three power steps
   static uint32_t bootMs = millis(), batteryCheckedAt = 0, lowLoadSince = 0, naps = 0, sleeps = 0, lastLogSave = 0, lastBatteryLog = 0;
   static bool slow = false, onBattery = false;
   static uint64_t totalIdleUs = 0, napUs = 0, sleepUs = 0, reportStart = 0, windowStart = 0, windowIdleStart = 0;
@@ -172,7 +221,18 @@ void powerSaveTick() {
   // A sound is due: the speaker amplifier must be on NOW. The sleep logic below only runs once the emulator has caught up with real
   // time, and an attention call (the screen waking, a heavy redraw at 80 MHz) keeps it behind for a while: the first notes of the
   // call played into a switched-off amplifier and only the last few were heard.
-  if (amplifierOff && audioBusy()) {
+  // The sound chip rests once the screen has been dark and nothing has sounded for SOUND_CHIP_REST_MS (soundChipStep above).
+  static uint32_t silentSince = 0;
+  const uint32_t keyMsForSound = buttonsLastActivityMs();
+  const bool keyForSound = keyMsForSound && ms - keyMsForSound < KEY_KEEPS_FAST_MS;
+  const bool soundWanted = audioBusy() || keyForSound || panelOn();
+  if (soundWanted || linkBusy || displayWebSession() || ms - bootMs < NO_SLEEP_AFTER_BOOT_MS)
+    silentSince = 0;
+  else if (!silentSince)
+    silentSince = ms ? ms : 1;
+  const bool ampHeld = soundChipStep(silentSince && ms - silentSince > SOUND_CHIP_REST_MS, soundWanted,
+                                     audioBusy() ? "a sound is due" : keyForSound ? "key" : "screen shown");
+  if (amplifierOff && audioBusy() && !ampHeld) {
     setAmplifier(true);
     amplifierOff = false;
   }
@@ -212,7 +272,7 @@ void powerSaveTick() {
         lowLoadSince && ms - lowLoadSince > LOW_LOAD_BEFORE_SLEEP_MS && !panelOn() && !displayWebSession() && !audioBusy() && buttonsIdle() &&
         !buttonsInjecting() && ms - bootMs > NO_SLEEP_AFTER_BOOT_MS && (onBattery || ms < forceSleepUntilMs) &&
         ms - consoleLastInputMs() > NO_SLEEP_AFTER_SERIAL_MS && digitalRead(PIN_BTN_A) && digitalRead(PIN_BTN_C);
-    setSleepHardware(canSleep);
+    setSleepHardware(canSleep || ampHeld, canSleep);
     const uint64_t before = esp_timer_get_time();
     uint64_t after;
     if (canSleep) {
@@ -295,7 +355,23 @@ void powerSaveTick() {
 // was doing (game, CPU clock, share of the time the screen was lit, keys pressed, share of the time in light sleep). A heavier load pulls
 // the voltage down at once (the cell's internal resistance) and makes it fall faster. Lines are kept in RAM and written once a minute,
 // and straight away when USB power comes back.
+// Off unless asked for (28 November: it had been left running since the battery tests, reading the cell every second and writing the card
+// every minute on battery): on while the automatic test is armed (serial =1), or always with serial =L1 (=L0 off again; kept in NVS).
 static String powerTestPending;
+static int csvLog = -1;  // -1 = not looked up yet
+static bool powerTestLogWanted() {
+  if (csvLog < 0) {
+    uint8_t t[3] = {0, 0, 0};
+    prefs.getBytes("ptest", t, sizeof t);
+    csvLog = (t[0] || prefs.getBool("pwrcsv", false)) ? 1 : 0;
+  }
+  return csvLog == 1;
+}
+void powerTestLogSet(bool on) {
+  prefs.putBool("pwrcsv", on);
+  csvLog = -1;
+  Serial.printf("[ptest] power log to /power.csv: %s\n", on ? "on (every 15 s on battery)" : "off (unless the automatic test is armed)");
+}
 static const char *powerTestPhase = "-";  // what the automatic test is doing (serial =1)
 static bool logOnBattery = false;
 
@@ -317,6 +393,8 @@ void powerTestLogTick() {
   static uint16_t lo = 0xFFFF, hi = 0;
   static uint64_t sleepAtLineStart = 0;
   static bool wasOnBattery = false, booted = false;
+  if (!powerTestLogWanted())
+    return;
   const uint32_t ms = millis();
   if (!booted) {  // a crash or watchdog restart on battery shows up as this line with its reason (esp_reset_reason_t)
     booted = true;
@@ -389,7 +467,12 @@ void powerTestNote(const char *note) {
 // due) the CPU runs at 80 MHz; on battery it also light-sleeps in 50 ms slices with the panel and the speaker amplifier off. The loop's
 // tick catch-up allows 300 ms of lag, so the ticks missed while asleep are run on waking and the toy's clock does not lose time. The clock
 // is checked on every pass, not only when resting: an awake toy at 80 MHz is never ahead, so it stayed slow (85 % busy, 900 ticks/s).
+// The toy asleep this long: the slow clock, the sound chip's standby and (on battery) light sleep. Short: the toy wakes itself once a minute
+// and is asleep again within a second, and with the 2 s the other loops wait, the board spent 3 s of every minute awake at 240 MHz.
+constexpr uint32_t MEETS_SETTLE_MS = 300;
+
 void powerIdleStep(bool toyAsleep, bool rest) {
+  shakeStep(millis());
   static uint32_t bootMs = millis(), batteryCheckedAt = 0, asleepSince = 0;
   static bool slow = false, onBattery = false;
   const uint32_t ms = millis();
@@ -399,10 +482,6 @@ void powerIdleStep(bool toyAsleep, bool rest) {
     onBattery = (status & 0x08) && !(status & 0x20);
     updateDimming(onBattery, ms);
   }
-  if (amplifierOff && audioBusy()) {
-    setAmplifier(true);
-    amplifierOff = false;
-  }
   const uint32_t lastKeyMs = buttonsLastActivityMs();
   const bool keyRecent = lastKeyMs && ms - lastKeyMs < KEY_KEEPS_FAST_MS;
   const bool quiet = toyAsleep && !keyRecent && !audioBusy() && !linkRadioUp() && ms - bootMs > NO_SLEEP_AFTER_BOOT_MS;
@@ -410,7 +489,15 @@ void powerIdleStep(bool toyAsleep, bool rest) {
     asleepSince = 0;
   else if (!asleepSince)
     asleepSince = ms ? ms : 1;
-  const bool settled = asleepSince && ms - asleepSince > LOW_LOAD_BEFORE_SLEEP_MS;
+  const bool settled = asleepSince && ms - asleepSince > MEETS_SETTLE_MS;
+  // The sound chip rests while the toy sleeps (soundChipStep above has the why). The toy's own dark wake-ups, one a minute, leave it
+  // resting; one that beeps brings it back as its first note is queued.
+  const bool ampHeld = soundChipStep(settled, audioBusy() || keyRecent || (!toyAsleep && panelOn()),
+                                     audioBusy() ? "a sound is due" : keyRecent ? "key" : "screen shown");
+  if (amplifierOff && audioBusy() && !ampHeld) {
+    setAmplifier(true);
+    amplifierOff = false;
+  }
   if (settled && !slow) {
     setCpuFrequencyMhz(SLOW_CPU_MHZ);
     slow = true;
@@ -422,7 +509,7 @@ void powerIdleStep(bool toyAsleep, bool rest) {
                         ms - consoleLastInputMs() > NO_SLEEP_AFTER_SERIAL_MS && digitalRead(PIN_BTN_A) && digitalRead(PIN_BTN_C);
   // The toy also wakes by itself every few minutes (its clock chip's alarm) with its screen dark: on battery the panel stays off then too.
   const bool dark = onBattery && !panelOn() && !displayWebSession() && buttonsIdle();
-  setSleepHardware(canSleep, canSleep || dark);
+  setSleepHardware(canSleep || ampHeld, canSleep || dark);
   if (!rest)
     return;
   if (!canSleep) {
@@ -449,6 +536,7 @@ void powerIdleStep(bool toyAsleep, bool rest) {
 // screen coming on or a pass that fell behind), and on battery the board light-sleeps in 50 ms slices with the speaker amplifier off. The loops make up up to 100 ms
 // of toy time per pass, so nothing is lost. With the screen on nothing changes: 240 MHz and delay(1), as before.
 void powerMonoStep(bool dark, bool caughtUp) {
+  shakeStep(millis());
   static uint32_t bootMs = millis(), batteryCheckedAt = 0, darkSince = 0, behindAt = 0;
   static bool slow = false, onBattery = false;
   static uint64_t windowStart = 0, windowIdleUs = 0;
@@ -460,12 +548,21 @@ void powerMonoStep(bool dark, bool caughtUp) {
     onBattery = (status & 0x08) && !(status & 0x20);
     updateDimming(onBattery, ms);
   }
-  if (amplifierOff && audioBusy()) {
+  const uint32_t lastKeyMs = buttonsLastActivityMs();
+  const bool keyRecent = lastKeyMs && ms - lastKeyMs < KEY_KEEPS_FAST_MS;
+  // The sound chip rests once the screen has been dark and nothing has sounded for SOUND_CHIP_REST_MS (soundChipStep above).
+  static uint32_t silentSince = 0;
+  const bool soundWanted = audioBusy() || keyRecent || !dark;
+  if (soundWanted || linkRadioUp() || displayWebSession() || ms - bootMs < NO_SLEEP_AFTER_BOOT_MS)
+    silentSince = 0;
+  else if (!silentSince)
+    silentSince = ms ? ms : 1;
+  const bool ampHeld = soundChipStep(silentSince && ms - silentSince > SOUND_CHIP_REST_MS, soundWanted,
+                                     audioBusy() ? "a sound is due" : keyRecent ? "key" : "screen shown");
+  if (amplifierOff && audioBusy() && !ampHeld) {
     setAmplifier(true);
     amplifierOff = false;
   }
-  const uint32_t lastKeyMs = buttonsLastActivityMs();
-  const bool keyRecent = lastKeyMs && ms - lastKeyMs < KEY_KEEPS_FAST_MS;
   // Behind: full speed at once, and for a few seconds, so no toy time is lost. The Tama-Go stays at 240 MHz this way: awake, its core
   // only just keeps up there (1.04x real) and at 80 MHz it ran at 0.6x and lost time (20 November). Light sleep is still allowed.
   if (!caughtUp)
@@ -499,7 +596,7 @@ void powerMonoStep(bool dark, bool caughtUp) {
   }
   const bool canSleep = settled && caughtUp && onBattery && buttonsIdle() && !buttonsInjecting() && ms - consoleLastInputMs() > NO_SLEEP_AFTER_SERIAL_MS &&
                         digitalRead(PIN_BTN_A) && digitalRead(PIN_BTN_C);
-  setSleepHardware(canSleep, dark && !displayWebSession());
+  setSleepHardware(canSleep || ampHeld, dark && !displayWebSession());
   const uint64_t before = esp_timer_get_time();
   if (canSleep) {
     esp_sleep_enable_timer_wakeup(LIGHT_SLEEP_US);
@@ -537,6 +634,7 @@ void powerTestArm(bool on) {
   if (on)
     SD.remove("/power.csv");  // the file holds this test only
   prefs.putBytes("ptest", &t, sizeof t);
+  csvLog = -1;  // the log goes with it
   Serial.println(on ? "[ptest] armed: unplug the board; it runs P's, iD L and Meets idle + play (about 45 min), logging to /power.csv"
                     : "[ptest] off");
 }

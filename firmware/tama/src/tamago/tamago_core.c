@@ -705,8 +705,13 @@ void tg_reset(TamaGo *t) {
 
 static void wake_event(TamaGo *t, uint8_t bit) { t->wake_req |= bit; }
 
+/* A key going down wakes the sleeping toy, and so does a key let go: the chip wakes on any change of the key pins. Only presses woke it
+ * until 26 November 2026, and the Friends then swallowed quick presses: it sleeps about 70 ms after a press, still remembering the key
+ * as down ($52); the release went unnoticed, and at the next press its wake-up code ($CF46: compare the pins with $52, the same = back
+ * to sleep) saw "no change" and dropped it. A second A only counted once the half-second timer had woken the toy (up to 0.5 s; eight
+ * presses 350 ms apart moved the icon three times). With the release waking it too, every press counts (PC, the owner's own save). */
 void tg_set_keys(TamaGo *t, uint8_t keys) {
-    if ((keys & ~t->keys) & (TG_KEY_A | TG_KEY_B | TG_KEY_C)) wake_event(t, 1);
+    if ((keys ^ t->keys) & (TG_KEY_A | TG_KEY_B | TG_KEY_C)) wake_event(t, 1);
     t->keys = keys;
 }
 

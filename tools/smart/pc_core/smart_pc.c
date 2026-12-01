@@ -58,6 +58,18 @@ static uint64_t half_next = 24000000, half_n = 0; static int shake_on = 0; stati
 #define SM_NOWSEC(c) ((double)(c)->cycles / cpu_hz)      /* the chip clock follows emulated time (the ESP32 build follows the wall clock instead) */
 #endif
 static uint64_t tb_next = 0, tb_period = 0, last_cycles = 0;
+/* The microphone: the pet's SPEAK mode (0x090e70) has timer 0x7a20 start a conversion 8,000 times a second (reload 0x7a25 = -6000 counts of
+ * 48 MHz, 0x7a21 bit 13 = running) and takes each sample in IRQ1 (0x9060: 0x78a1 bit 0, the sample from 0x79b4, the flag in 0x79b3 bit 15
+ * written back to clear it; bit 14 = interrupt on). Without that interrupt the mode never ended: not by the button, not by waiting. There
+ * is no microphone here, so every sample is 0, which is silence (the game calls a sample loud above 0x3fff either way from 0). Not in the
+ * saved state: adc_set() works it out from the registers again. (Not inlined: io_write is in the board's instruction RAM, which is full.) */
+static uint64_t adc_period = 0, adc_next = 0;
+static __attribute__((noinline)) void adc_set(void)
+{
+    uint64_t p = ((io[0xa21] & 0x2000) && (io[0x9b3] & 0x4000)) ? (uint64_t)(cpu_hz * (double)(0x10000u - io[0xa25]) / 48e6) : 0;
+    if (p && p < 1000) p = 1000;
+    if (p != adc_period) { adc_period = p; adc_next = last_cycles + p; }
+}
 /* I2C master at 0x78c0..0x78c6 talking to the real-time clock chip (7-bit slave 0x30). The firmware: write session = [reg pointer][data...], read session = bytes from the pointer, auto-increment.
  * The time lives in regs 0x28..0x2d as six nibbles of a 24-bit seconds counter (reg 0x28 high nibble = bits 0-3, reg 0x29 low nibble = bits 4-7, 0x2a high = bits 8-11, 0x2b low = 12-15, 0x2c high = 16-19, 0x2d low = 20-23); reg 0x27 reads xF (clock valid). */
 static struct { int arm, started, mode, nb; uint8_t reg; uint8_t regs[256]; } i2c;
@@ -180,9 +192,14 @@ static UNSP_HOT uint16_t io_read(UnspCore *c, uint32_t a)
     case 0x7ac9: { int ch = ((io[0xac1] >> 4) & 0xf) - 8; int on = ch >= 0 && ch < 4 && (touch_now(cur_instr) >> ch & 1); v = on ? 14 : 1; break; }       /* capacitive touch scan: sample count of the selected channel (idle 1, finger down 14) */
     case 0x786e: if (touch_now(cur_instr) & 16) v &= ~4u; else v |= 4u; break;        /* the same button as 0x7868: going to sleep, the game waits here (0x3f832) for it to be let go, then halts */
     case 0x7868: if (touch_now(cur_instr) & 16) v &= ~4u; else v |= 4u; break;        /* the one real button (middle, under the screen): bit 2, active low (TOUCHES mask 16) */
-    case 0x78a1: v = (uint16_t)((v & ~0x402) | ((io[0xb2] & 0x8000) ? 0x400 : 0) | ((sbus_reg[0x40] & 0x0f) ? 0x02 : 0)); break;
+    case 0x78a1: v = (uint16_t)((v & ~0x403) | ((io[0xb2] & 0x8000) ? 0x400 : 0) | ((sbus_reg[0x40] & 0x0f) ? 0x02 : 0) | ((io[0x9b3] & 0x8000) ? 0x01 : 0)); break;
+    case 0x79b4: v = 0; break;                             /* the microphone's sample: silence */
     case 0x78c3: if (i2c.started && i2c.mode == 2) { v = rtc_read_reg(c, i2c.reg++); io[i] = v; } break;
-    case 0x78ec: v = (uint16_t)(c->cycles / 8); break;      /* free-running timer counter (the firmware's delay loops wait for it to change) */
+    case 0x78b2: v = io[0xb2]; break;                      /* TimeBase C with its bit-15 tick flag (kept in io[0xb2]): the interrupt routine at 0x911c reads it here */
+    case 0x78ec: v = (io[0x8e8] & 7) ? (uint16_t)(c->cycles / 8) : (uint16_t)(uint64_t)((double)c->cycles * (48e6 / cpu_hz)); break;
+        /* free-running timer counter (the firmware's delay loops wait for it to change). With clock source 0 (0x78e8 = 0xa060) it counts the
+         * chip's 48 MHz: before Connect > SPEAK / LISTEN the game times it against the TimeBase C ticks (0x074012: 384 ticks, each 43,124 to
+         * 50,624 counts apart) and, at any other rate or without the flag above, waited there for ever on a black screen */
     case 0x79a1: v = (v | 0x8000) & ~0x30; break;          /* SPI flash controller: command done, no error */
     }
     { static int init; static uint32_t lo, hi; static uint64_t from; if (!init) { init = 1; const char *e = getenv("IORLOG"); if (e) { sscanf(e, "%x-%x:%llu", &lo, &hi, (unsigned long long *)&from); } } if (hi && a >= lo && a <= hi && cur_instr >= from) fprintf(stderr, "  IORD %04x = %04x pc %06x instr %llu\n", a, v, last_pc, (unsigned long long)cur_instr); }
@@ -200,6 +217,8 @@ static UNSP_HOT void io_write(UnspCore *c, uint32_t a, uint16_t v)
 
     if (a == 0x7a00 || a == 0x7a08 || a == 0x7a10 || a == 0x7a18) { io[a & 0xfff] = (uint16_t)(((io[a & 0xfff] & 0x8000) & ~v) | (v & 0x7fff)); }
     else if (a == 0x78b2) { io[0xb2] = v & 0x7fff; tb_period = (v & 0x2000) ? (uint64_t)(cpu_hz / (double)(128u << (v & 3))) : 0; tb_next = last_cycles + tb_period; }        /* TimeBase C: bit 13 enable, bits 1:0 = 128/256/512/1024 Hz, any write clears the bit-15 flag */
+    else if (a == 0x79b3) { io[0x9b3] = (uint16_t)(((io[0x9b3] & 0x8000) & ~v) | (v & 0x7fff)); adc_set(); unsp_irq_line(c, 2, (io[0x9b3] & 0xc000) == 0xc000); }   /* the microphone: bit 15 = a sample is ready, write 1 to clear */
+    else if (a == 0x7a21 || a == 0x7a25) { io[a & 0xfff] = v; adc_set(); }
     else if (a == 0x78a0 || a == 0x78a1 || a == 0x78a2 || a == 0x78ab) io[a & 0xfff] &= ~v;                /* interrupt status: write 1 to clear */
     else if (a == 0x781f) io[0x81f] = (uint16_t)((v & ~0x80u) | (io[0x81f] & 0x80u & ~v));  /* bit 7: the button woke the chip; write 1 to clear */
     else if (a == 0x780d && v == 0x500a && (io[0x86f] & 4)) { halted = 1; c->stop = 1; }    /* the chip stops until the button or the motion sensor wakes it (bit 2 of 0x786f: the button may) */

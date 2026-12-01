@@ -1,0 +1,8 @@
+{
+  "update": {
+    "mode": "github",
+    "repo": "maragotchi/tamacube",
+    "branch": "main",
+    "path": "webapp/firmware"
+  }
+}

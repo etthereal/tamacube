@@ -2,6 +2,8 @@
 
 #include <Preferences.h>
 #include <Wire.h>
+#include <sys/time.h>
+#include <time.h>
 
 #include "board_pins.h"
 
@@ -89,6 +91,7 @@ bool boardRtcWrite(const BoardTime &t) {
   if (!writeRegs(REG_SECONDS, r, 7))
     return false;
   setMarker();
+  boardSetSystemClock();  // the time was just set: the files written from now on get it
   return true;
 }
 
@@ -162,4 +165,15 @@ void boardTimeFromEpoch(uint32_t epoch, BoardTime *t) {
 uint32_t boardTimeEpoch() {
   BoardTime t;
   return boardRtcValid() && boardRtcRead(&t) && boardTimeFieldsOk(t) ? boardTimeToEpoch(t) : 0;
+}
+
+void boardSetSystemClock() {
+  const uint32_t epoch = boardTimeEpoch();
+  if (!epoch)
+    return;  // no board time yet (never set, or no clock chip): the files keep the card's 1980 date, as before
+  setenv("TZ", "UTC0", 1);  // the board time is local time as entered: the program's clock counts it as it is
+  tzset();
+  const struct timeval now = {(time_t)epoch, 0};
+  const int result = settimeofday(&now, nullptr);
+  Serial.printf("[time] program clock set to %u: %s, time() now %ld%c", (unsigned)epoch, result == 0 ? "ok" : "FAILED", (long)time(nullptr), 10);
 }

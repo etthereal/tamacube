@@ -13,7 +13,7 @@ to build if they differ, and takes each app's offset and slot size from it):
 | otadata | 0x300000 | 8 KB | which app boots next |
 | app1 | 0x310000 | 3 MB | **Tamagotchi Smart app** (`firmware/smart`) |
 | app3 | 0x610000 | 3 MB | **Meets / On app**: the Tamagotchi app's sketch built a second time with `-DTAMA_APP_MEETS` (`firmware/tama/src/flavor.h`): the Meets core and its Bluetooth module; the Tamagotchi app has neither |
-| (unused) | 0x910000 | 2 MB | not in the table. Until 21 November 2026 `rom` (4 MB at 0x410000: one ROM and its saves in the chip's flash) and `smartrom` (6 MB at 0x810000: the Smart's ROM, packed) were in this part of the flash, for a board without a card |
+| (pictures of a big Meets / On game) | 0x910000 | 2 MB | not in the table, and no installer writes it. The Meets / On app keeps the pictures of a game that would leave too little PSRAM here (3 MB to 5 MB of its flash image, 32 granules) and reads them in place, mapped; each start compares them with the card's file and writes what differs (`romcard.cpp`, `spareHold`). Nothing else may use this stretch. Until 21 November 2026 `rom` (4 MB at 0x410000: one ROM and its saves in the chip's flash) and `smartrom` (6 MB at 0x810000: the Smart's ROM, packed) were in this part of the flash, for a board without a card |
 | app2 | 0xB10000 | 2.94 MB | **Tamagotchi Pix app** (`firmware/pix`): the Pix's ARM core and its board program; plays the Pix Party (`/pix_party.bin`) and the earlier Pix (`/pix_v3.bin`) |
 | state | 0xE00000 | 2 MB | snapshots of the running games |
 
@@ -23,8 +23,8 @@ where it is, and app2 is the last 0x2F0000 of what was `smartrom`. app3 is new: 
 have a program of their own, because one program with every core had too little internal RAM left for the On's Bluetooth module
 (`firmware/tama/src/flavor.h`); a ROM picked in the app that does not play it restarts into the one that does (`lifecycleHandOver`). `nvs`, `otadata` and `state` have never moved. The apps are found by subtype (ota_0, ota_1, ota_2), not by address.
 
-Switching is `esp_ota_set_boot_partition()` + restart: the Tamagotchi app's game list has a "smart" row (when app1 holds an image) and a
-"pix" row (when app2 holds one), and the Smart's and the Pix's menus have "Game selection", which restarts into that list (NVS `pickgame`,
+Switching is `esp_ota_set_boot_partition()` + restart: the Tamagotchi app's game list has a "smart" row (when app1 holds an image and the card has `/smart.bin`) and a
+row for each Pix game (when app2 holds one and the card has `/pix_party.bin` or `/pix_v3.bin`: no ROM, no row, as for every other game), and the Smart's and the Pix's menus have "Game selection", which restarts into that list (NVS `pickgame`,
 with `fromsmart` / `frompix` saying which app is marked "playing" and where C goes back to). Every app saves before it switches. All share
 the library `firmware/libraries/TamaBoard`. With `otadata` erased (the installer does that) the bootloader starts app0.
 
@@ -49,7 +49,7 @@ no such partition (the breadboard test unit keeps its own built-in ROM in raw fl
 | `emulation` | the main loop for the Epson cores: pacing against wall time, running the CPU, peripherals, link window, saving, statistics |
 | `spinwait` | fast-forwarding the firmware's busy-wait loops |
 | `meets` | the Meets' own loop, picture copy and sound scheduling around `src/meets/` |
-| `e0c6` | the first-generation handhelds (P1, P2, Digimon, Yasashii ...): loop, picture, keys, sound and saved game around `src/e0c6/` |
+| `e0c6` | the first-generation handhelds (P1, P2, Yasashii ...; not the Digimon, which go to the Digicube): loop, picture, keys, sound and saved game around `src/e0c6/` |
 | `audio` | the piezo emulation: tone events -> 48 kHz stream -> piezo-like high-pass -> ES8311; also the app's jingles |
 | `link` | the board-to-board link: IR records over ESP-NOW (or USB serial to a PC bridge) |
 | `petting` | Plus Color touch petting: hearts, the "tap -> comes up to the glass" scene, strokes, win fanfare |
@@ -87,6 +87,8 @@ microseconds for the frame, sound, picture, hand-over and write-back, the worst 
 2. `E` (the emulator state, ~300 KB) is allocated in PSRAM first, then the display's DMA band (9 KB of internal RAM).
 3. `loadRom()`: the last ROM played (`sdpath` in NVS), else Plus Color, else the first ROM on the card; a missing card or an empty card shows a
    message and keeps answering file uploads. The ROM is read as 64 KB granules into PSRAM; an erased granule (all 0xFF) points at one shared page.
+   A Meets / On game's save area (from 3 MB up) is held in 4 KB pages where a granule is not full, and a big one's pictures are read from
+   the chip's own flash (the table above): both in `romcard.cpp`, read through `rom_sub` and `rom_ro_lo` / `rom_ro_hi` of the Meets core.
 4. The ROM's reset vector selects its `ROM_PROFILES` row, which selects the core's device profile and the `GAME_CONFIGS` row.
 5. The emulator is started from its newest snapshot, or from reset. After a ROM switch the snapshot is restored and the reset button is pressed,
    so the firmware shows its own Load / Reset menu.
@@ -101,7 +103,7 @@ microseconds for the frame, sound, picture, hand-over and write-back, the worst 
    IR traffic switches the tick from 1024 to 256 cycles and enables the fast paths in `core/linkff.h`.
 3. **Run the CPU** for at most 8 ms: `cpu_step()`, a peripheral tick every 1024 cycles (timers, RTC, keys), idle-loop detection and
    busy-wait skipping, so a halted or waiting game costs almost nothing.
-4. **Input.** Every 12 ms the keys are read; hold C for 2 s opens the menu.
+4. **Input.** Every 12 ms the keys are read; hold C for 1.5 s opens the menu (MENU_OPEN_HOLD_MS, the same in every app).
 5. **Petting**, then **render** every 33 ms.
 6. **Save.** Changed ROM pages go to the card after the game's flash writes have been quiet for 2 s; a snapshot every 5 minutes.
 7. After the pass: serial commands, then the power saver (nap, 80 MHz, light sleep).
@@ -127,7 +129,7 @@ What each family does with it (only when `Manually select time` is off and the c
   the game's clock fields 0.6 s after the game starts and again every minute until the first key is pressed or the game is seen counting, so its clock-setting screen
   opens already showing the real time and the player only confirms (checked on the PC harness for all six ROMs). Once the game is counting, its clock is compared with the board
   time every 5 s and rewritten when more than a few seconds off. Only the clock nibbles are written.
-* **Tama-Go / Friends, Digimon, Umino, Yasashii, Tamaotch:** not followed (clock fields not found, or not a time of day; see the notes in `e0c6_glue.c`).
+* **Tama-Go / Friends, Umino, Yasashii, Tamaotch:** not followed (clock fields not found, or not a time of day; see the notes in `e0c6_glue.c`).
 
 ## Memory (what limits the design)
 
@@ -153,7 +155,7 @@ The Epson games draw with a software sprite engine that the handheld copies to R
 manual and measured against a real unit); iD L runs one cycle per instruction. Both are selected by the game's `GAME_CONFIGS` row.
 The measurements behind it are in the author's development notes, which are not part of the repository.
 
-## E0C6 games (P1, P2, Digimon, Yasashii ...)
+## E0C6 games (P1, P2, Yasashii ...)
 
 The first-generation handhelds run on a 4-bit Epson E0C6S46 / E0C6S48 with a 12-bit ROM (12 or 16 KB), a 32 x 16 dot LCD, eight icons and a buzzer.
 `src/e0c6` holds the core: TamaLIB by Jean-Christophe Rona (GPL-2.0-or-later, `src/e0c6/LICENSE`), adapted here (names prefixed so they cannot clash with
@@ -162,9 +164,9 @@ the only C face the app sees. `app/e0c6.cpp` mimics `tamago.cpp`: the card scan 
 big-endian 16-bit word having a zero top nibble (`e0c6LooksLikeRom`), the ROM is read into internal RAM as 12-bit words, the clock of the core (32768
 ticks per second) follows the wall clock, keys A / B / C are the left / middle / right buttons, the buzzer goes through the same tone events as the
 Tama-Go, and the state (CPU, RAM, timers, 645 bytes) is written to `<rom>.sav` next to the ROM every minute and on every switch. The picture is drawn
-12x with the icons above and below (`renderE0c6`); the icon art is the Tama-Go's plus a light bulb, so Digimon's printed icons are only approximated.
+12x with the icons above and below (`renderE0c6`); the icon art is the Tama-Go's plus a light bulb.
 The LCD segment map is the P1's for every ROM; only the icon wiring differs: the P1 family lights an icon over four commons, Umino and Tamaotch from one
-common (`hw_select_device` in `hw.c` picks it from the ROM's first words). Thirteen dumps are checked on the PC (P1 x2, P2, Digimon V1-V3, Yasashii, Angel,
+common (`hw_select_device` in `hw.c` picks it from the ROM's first words). Thirteen dumps are checked on the PC (P1 x2, P2, Yasashii, Angel,
 Morino, Genjintchi, Mothra, Umino, Tamaotch): `tools/e0c6-test/fw/` has a play, a soak and a regression harness that build against these sources. Umino reads
 FD0 and Tamaotch FE6-FE9, registers the core does not have (they read 0 and the games run). Because the core is GPL, a build that contains it (this one does) must not be put on the public web page without the
 source; `tools/build.py` publishes to `web/firmware/`, so check before running it.

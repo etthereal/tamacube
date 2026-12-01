@@ -53,11 +53,14 @@ struct GameSettings {
   uint8_t screenMode;  // SCREEN_TIMER: the handheld's own screen sleep, woken by an attention call; or always on
   uint8_t brightness;
   uint8_t followTime;  // 1: the game's clock follows the board's RTC (default), 0: "Manually select time" is ticked, the game keeps its own
+  uint8_t touchOff;    // the 4U and 4U+: 1 = "Disable touch screen" is on, a finger on the screen is no store point (storepoint.cpp)
 };
 extern GameSettings gameSettings;
 void gameSaveSetting(const char *name, uint8_t value);
+uint8_t gameSavedBacklight();  // "gbl": the game's own backlight level when it last ran (255: none, or not seen yet)
 bool gameBorderShared();                               // Settings > Border for: All games
-void gameSaveBorder(const char *name, uint8_t value);  // "bez" / "bzl": this game's, or the board's when shared
+void gameSaveBorder(const char *name, uint8_t value);
+void gameSaveBorderName(const char *name);  // the card border's name ("bzf"), beside "bez" = BEZEL_CARD  // "bez" / "bzl": this game's, or the board's when shared
 void gameSetBorderShared(bool shared);
 
 // Loads the game's settings and applies its GAME_CONFIGS row to the emulator and the panel.

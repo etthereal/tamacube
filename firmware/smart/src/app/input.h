@@ -9,9 +9,10 @@
 #pragma once
 #include <Arduino.h>
 #include <TamaBoard.h>
+#include <board_menu.h>
 
 constexpr unsigned INPUT_BUTTON = 16;
-constexpr uint32_t INPUT_MENU_HOLD_MS = 2000;
+constexpr uint32_t INPUT_MENU_HOLD_MS = MENU_OPEN_HOLD_MS;  // 1.5 s, as in every app (board_menu.h)
 constexpr unsigned INPUT_KEY_A = 1, INPUT_KEY_B = 2, INPUT_KEY_C = 4;
 
 void inputBegin();     // reads the screen direction; call once before polling

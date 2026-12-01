@@ -13,7 +13,7 @@ to get the list for the running game (this file is the same list). Some commands
 | `Z` | | hold C for 3.5 s: opens the menu |
 | `L` | | screenshot of the handheld's picture: a `[lcd] w h#` line, then w*h RGB565 little-endian pixels (`console.py :shot`) |
 | `$` | * | screenshot of the panel's 384x384 picture area including the petting hearts (`console.py :pshot`) |
-| `J` | | list the ROMs the board recognises on the card, then every file in `/`, `/roms` and its folders |
+| `J` | | list the ROMs the board recognises on the card (`[roms] microSD: N` says how many lines follow; they wait for room in the USB buffer, so none is lost), the folder of `/roms` each belongs in (`[family] path = iD L`), then every file in `/`, `/roms` and its folders |
 | `F` | | `F/path,bytes` + the raw bytes: store a file on the card; one `.` is sent back per 4 KB (`tools/sdput.py`) |
 | `f` | | `f/path`: the card file comes back in 4 KB pieces, one for each `n` sent (a few in flight), then `[sdget] done ... crc` (web page: backing a game up with its save) |
 | `E` | | `E/path`: delete a file in `/`, `/roms` or a folder of `/roms` (not the running ROM) |
@@ -38,7 +38,7 @@ to get the list for the running game (this file is the same list). Some commands
 | `N` `w` `M` `D` | * | the game's clock, LCD registers, disassemble the IR helpers, CPU state |
 | `&` `=` | * | P's, iD L, iD and 4U downloads: `&/path` installs the download in that file on the card; `=` lists the stores |
 | `d` `g` | * | iD L downloads: dump the store / write a page (`tools/dev/dlc`) |
-| `E` | * | 4U and 4U+: record search native / verify (the real code runs and is compared) / off, until the next restart |
+| `E` | * | P's, 4U and 4U+: record search native / verify (the real code runs and is compared) / off, until the next restart |
 | `@` | * | iD, iD L, P's, 4U: the firmware's flash writes native / verify / off, until the next restart |
 | `M` `S` `G` | # | Meets: speed test, mark a save page changed, dump the save area |
 | `M` | | Tama-Go / Friends: core speed test on a copy of the game (3 s of toy time from power-on and from the running game) |

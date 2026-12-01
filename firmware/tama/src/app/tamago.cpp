@@ -1,4 +1,5 @@
 #include "tamago.h"
+#include "tamago_icons.h"
 
 #include <SD.h>
 #include <board_games.h>
@@ -24,6 +25,7 @@
 
 constexpr uint32_t KEY_HOLD_MS = 120;         // a tap is held at least this long: the toy wakes on the key and then reads it
 constexpr uint64_t RUN_MAX_US = 100000;       // never run more than this much toy time in one pass (after a menu the clock restarts)
+constexpr uint64_t CATCH_UP_MAX_US = 2000000;  // time the toy fell behind (the screen coming on, a picture saved) is run in the next passes, up to this
 constexpr uint32_t SAVE_EVERY_MS = 60000;
 constexpr uint32_t FIGURE_WINDOW = 8192;      // the figure is read through a window of this size: the game fetches a few bytes at a time
 constexpr int FIGURE_CD_PINS = 1;             // the two "cart detect" pins of a normal figure (see docs/notes/tamago.md)
@@ -55,532 +57,10 @@ uint16_t tamagoColour(int shade) {
 // ---- the ten icons: five above the picture, five below ------------------------------------------------------------------------------
 // On the toy they are printed on the LCD glass (the ROM only switches them on and off), so the art is not in the ROM. Which icon does what was
 // found by selecting each one and looking at the screen it opens (docs/notes/tamago.md, friends.md).
-// The Tama-Go and the Friends have a set each: the 20 x 20 icon art of the Paramix Tama-Go / Friends emulator (Paramix-Studio/t7/src/app/icons.h,
-// icons_friends.h), put in the middle of a 24 x 24 square and drawn 2x.
-static const char *const GO_ICON_ART[TAMAGO_ICONS][24] = {
-    {  // 0 status: a gauge dial
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........########........",
-        "......##........##......",
-        ".....#............#.....",
-        "....#...#......#...#....",
-        "....#....#....#....#....",
-        "...#..#..........#..#...",
-        "...#...#.#......#...#...",
-        "...#.....#..........#...",
-        "...#.#....#.......#.#...",
-        "...#..#...#......#..#...",
-        "....#......##......#....",
-        "....#.....#..#.....#....",
-        ".....#...#....#...#.....",
-        "......#..#....#..#......",
-        "......#..######..#......",
-        ".......###....###.......",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 1 meal: a chef
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........##.##.##........",
-        ".......#..#..#..#.......",
-        ".......#........#.......",
-        "........##......#.......",
-        ".........#....##........",
-        ".........#....#.........",
-        ".........######.........",
-        "........#......#........",
-        ".......#..#..#..#.......",
-        "......#...#..#...#......",
-        "......#...#..#...#......",
-        "......#..........#......",
-        "......#..#....#..#......",
-        ".......#..####..#.......",
-        "........#......#........",
-        ".........######.........",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 2 toilet
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "...............###......",
-        "..............##..#.....",
-        "..............#...#.....",
-        ".............##...#.....",
-        ".............#...##.....",
-        ".......#######...#......",
-        "......##......#..#......",
-        ".....##..###...##.......",
-        ".....#..#..#....#.......",
-        ".....###..#....##.......",
-        ".....#.#.#....#.#.......",
-        ".....#..######..#.......",
-        "......#........#........",
-        ".......#......#.........",
-        "......#........#........",
-        ".....############.......",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 3 play: a door with a knob
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        ".........######.........",
-        "........##....##........",
-        ".......##......##.......",
-        ".......#..####..#.......",
-        ".......#.##..##.#.......",
-        ".......#.#....#.#.......",
-        ".......#.#....#.#.......",
-        "......####....#.#.......",
-        "......####....#.#.......",
-        "......####....#.#.......",
-        ".......#.#....#.#.......",
-        ".......#.#....#.#.......",
-        ".......#.#....#.#.......",
-        ".......#..####..#.......",
-        ".......#........#.......",
-        "........########........",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 4 discipline: a figure with sparkles
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        ".....#...##...##........",
-        "......#.####.####.......",
-        "....#...#########.......",
-        ".....#.#.........#......",
-        ".......#.........#......",
-        "....##.#.........#......",
-        ".......#.........#......",
-        "........#.......#.......",
-        ".........#.....#........",
-        ".........#......#.......",
-        "........#........#......",
-        "........#...#...##......",
-        ".......#...#....#.......",
-        ".......#...#....#.......",
-        "......############......",
-        "......############......",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 5 call: a face with a speech bubble
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "...............####.....",
-        ".............##....##...",
-        ".............#......#...",
-        ".............#......#...",
-        ".............#.....##...",
-        "..............#.###.....",
-        "..............##........",
-        "........#####...........",
-        ".......#.....#..........",
-        "......#.......#.........",
-        ".....#...#.#...#........",
-        ".....#...#.#...#........",
-        ".....#.........#........",
-        ".....#..#...#..#........",
-        "......#..###..#.........",
-        ".......#.....#..........",
-        "........#####...........",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 6 medicine: a bag with a cross
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "..........####..........",
-        ".........#....#.........",
-        "........#......#........",
-        "........#......#........",
-        ".......##########.......",
-        "......#..........#......",
-        ".....#.....##.....#.....",
-        ".....#.....##.....#.....",
-        ".....#.....##.....#.....",
-        ".....#..########..#.....",
-        ".....#..########..#.....",
-        ".....#.....##.....#.....",
-        ".....#.....##.....#.....",
-        ".....#.....##.....#.....",
-        ".....#............#.....",
-        "......############......",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 7 heart sending waves
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "..................#.....",
-        "...................#....",
-        ".................#..#...",
-        "..................#..#..",
-        "................#..#....",
-        ".................#......",
-        "........##....##........",
-        ".......####..####.......",
-        "......############......",
-        "......############......",
-        "......############......",
-        "......############......",
-        ".......##########.......",
-        "........########........",
-        ".........######.........",
-        "..........####..........",
-        "...........##...........",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 8 notebook: an open book
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        ".....###........###.....",
-        "....#...##....##...#....",
-        "....#.....#..#.....#....",
-        "....#......##......#....",
-        "....#.##........##.#....",
-        "....#...##....##...#....",
-        "....#..............#....",
-        "....#.##........##.#....",
-        "....#...##.....#...#....",
-        "....#..............#....",
-        "....#.##........##.#....",
-        "....#.........##...#....",
-        "....#..............#....",
-        "....#.###......###.#....",
-        ".....#...##..##...#.....",
-        "...........##...........",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 9 friends: a face linked to another
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........###.............",
-        "......##...##...........",
-        "......#.....#...........",
-        ".....#..#.#..#..........",
-        ".....#.......#..........",
-        ".....#.#...#.#.###......",
-        ".....#..###...#...##....",
-        "......#............#....",
-        "......##...#..#.....#...",
-        "........###.#.#####.#...",
-        "............#..#.#..#...",
-        ".............#.....#....",
-        ".............##...##....",
-        "...............###......",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-    },
-};
-static const char *const FRIENDS_ICON_ART[TAMAGO_ICONS][24] = {
-    {  // 0 status: a scale
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        ".........######.........",
-        "......###......###......",
-        ".....#............#.....",
-        ".....#.#..#..#..#.#.....",
-        ".....#..#......#..#.....",
-        ".....#............#.....",
-        ".....#.....##.....#.....",
-        "......#...####...#......",
-        "......#..######..#......",
-        ".......##########.......",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 1 meal: fork and spoon
-        "........................",
-        "........................",
-        "........................",
-        ".....#.#.#.....###......",
-        "....#.#.#.#...#...#.....",
-        "....#.#.#.#..#.....#....",
-        "....#.#.#.#..#.....#....",
-        "....#.....#..#.....#....",
-        "....#.....#..#.....#....",
-        ".....#...#....#...#.....",
-        "......#.#......#.#......",
-        "......#.#......#.#......",
-        ".....#...#....#...#.....",
-        ".....#...#....#...#.....",
-        ".....#...#....#...#.....",
-        ".....#...#....#...#.....",
-        ".....#...#....#...#.....",
-        ".....#...#....#...#.....",
-        ".....#...#....#...#.....",
-        "......###......###......",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 2 toilet
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "...............###......",
-        "..............##..#.....",
-        "..............#...#.....",
-        ".............##...#.....",
-        ".............#...##.....",
-        ".......#######...#......",
-        "......##......#..#......",
-        ".....##..###...##.......",
-        ".....#..#..#....#.......",
-        ".....###..#....##.......",
-        ".....#.#.#....#.#.......",
-        ".....#..######..#.......",
-        "......#........#........",
-        ".......#......#.........",
-        "......#........#........",
-        ".....############.......",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 3 play: an open door
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "......###########.......",
-        "......###.......#.......",
-        "......#..#......#.......",
-        "......#...#.....#.......",
-        "......#....#....#.......",
-        "......#.....#...#.......",
-        "......#.....#...#.......",
-        "......#.....#...#.......",
-        "......#...#.#...#.......",
-        "......#...###...#.......",
-        "......#...#.#...#.......",
-        "......#.....#...#.......",
-        ".......#....#####.......",
-        "........#...#...........",
-        ".........#..#...........",
-        "..........#.#...........",
-        "...........##...........",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 4 heart sending waves
-        "........................",
-        "........................",
-        "..................#.....",
-        "...................#....",
-        ".................#..#...",
-        "..................#..#..",
-        "................#..#....",
-        ".................#......",
-        "......###.....###.......",
-        ".....##..#...#####......",
-        "....##.####.#######.....",
-        "....#.#############.....",
-        "....###############.....",
-        "....###############.....",
-        ".....#############......",
-        "......###########.......",
-        ".......#########........",
-        "........#######.........",
-        ".........#####..........",
-        "..........###...........",
-        "...........#............",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 5 mail: an envelope with a heart
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        ".....##############.....",
-        "....##............##....",
-        "....#.#..........#.#....",
-        "....#..#..#..#..#..#....",
-        "....#....######....#....",
-        "....#....######....#....",
-        "....#....######....#....",
-        "....#..#..####..#..#....",
-        "....#.#....##....#.#....",
-        "....##............##....",
-        ".....##############.....",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 6 collection: a treasure chest
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        ".....#..................",
-        "....###.................",
-        ".....#..##########......",
-        ".......#...#....#.#.....",
-        "......#...#....#..#.....",
-        "......#...#....#.##.....",
-        "......###########.#.....",
-        "......#...#....#..#.....",
-        "......#...#....#..#.....",
-        "......#...#....#..#.....",
-        "......#...#....#.#......",
-        "......#...#....##.......",
-        "......##########........",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 7 friends / memory: an open book
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        ".....###........###.....",
-        "....#...##....##...#....",
-        "....#.....#..#.....#....",
-        "....#......##......#....",
-        "....#.##........##.#....",
-        "....#...##....##...#....",
-        "....#..............#....",
-        "....#.##........##.#....",
-        "....#...##.....#...#....",
-        "....#..............#....",
-        "....#.##........##.#....",
-        "....#.........##...#....",
-        "....#..............#....",
-        "....#.###......###.#....",
-        ".....#...##..##...#.....",
-        "...........##...........",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 8 medicine: a bag with a cross
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "..........####..........",
-        ".........#....#.........",
-        "........#......#........",
-        "........#......#........",
-        ".......##########.......",
-        "......#..........#......",
-        ".....#.....##.....#.....",
-        ".....#.....##.....#.....",
-        ".....#.....##.....#.....",
-        ".....#..########..#.....",
-        ".....#..########..#.....",
-        ".....#.....##.....#.....",
-        ".....#.....##.....#.....",
-        ".....#.....##.....#.....",
-        ".....#............#.....",
-        "......############......",
-        "........................",
-        "........................",
-        "........................",
-    },
-    {  // 9 attention call: two faces
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-        "........###.............",
-        "......##...##...........",
-        "......#.....#...........",
-        ".....#..#.#..#..........",
-        ".....#.......#..........",
-        ".....#.#...#.#.###......",
-        ".....#..###...#...##....",
-        "......#............#....",
-        "......##...#..#.....#...",
-        "........###.#.#####.#...",
-        "............#..#.#..#...",
-        ".............#.....#....",
-        ".............##...##....",
-        "...............###......",
-        "........................",
-        "........................",
-        "........................",
-        "........................",
-    },
-};
+// The Tama-Go and the Friends have a set each (tamago_icons.h), 48 x 48 with soft edges: the size they have on the panel, as smooth as the
+// print on the real glass. They are reduced from Bandai's own drawings of the icons: the Friends' from the labelled picture on page 1 of its
+// instruction manual, the Tama-Go's from the labelled diagram of its Quick Start Guide (26 November 2026). Until then they were the 20 x 20
+// icon art of the Paramix Tama-Go / Friends emulator, drawn double: the owner wanted a set not taken from it, and not blocky.
 
 void tamagoIcons(uint8_t *shades) {
   if (core)
@@ -589,21 +69,8 @@ void tamagoIcons(uint8_t *shades) {
     memset(shades, 0, TAMAGO_ICONS);
 }
 
-uint32_t tamagoIconRow(int icon, int row) {
-  static uint32_t masks[2][TAMAGO_ICONS][TAMAGO_ICON_ART];
-  static bool built = false;
-  if (!built) {
-    for (int k = 0; k < TAMAGO_ICONS; k++)
-      for (int y = 0; y < TAMAGO_ICON_ART; y++)
-        for (int x = 0; x < TAMAGO_ICON_ART; x++) {
-          if (GO_ICON_ART[k][y][x] == '#')
-            masks[0][k][y] |= 1u << (TAMAGO_ICON_ART - 1 - x);
-          if (FRIENDS_ICON_ART[k][y][x] == '#')
-            masks[1][k][y] |= 1u << (TAMAGO_ICON_ART - 1 - x);
-        }
-    built = true;
-  }
-  return masks[romModel == TG_MODEL_FRIENDS][icon][row];
+const uint8_t *tamagoIconRow(int icon, int row) {
+  return TAMAGO_ICON_SETS[romModel == TG_MODEL_FRIENDS][icon][row];
 }
 
 // ---- ROM ----------------------------------------------------------------------------------------------------------------------------
@@ -661,7 +128,16 @@ static inline double wallSeconds() {
   return (esp_timer_get_time() - soundStartUs) / 1e6;
 }
 
-static void pushTone(double t, float hz, uint8_t on) {
+// The toy's own clock for its sounds: its CPU cycles, set against the board's clock when the game (re)starts and moved on by the time
+// it lost. A note used to be stamped with the board's clock at the moment the core happened to run it, so a pause of the core (the
+// screen coming on for a call took 0.8 s) held a note on and squeezed the next ones together (COM6, 26 November). Stamped in the toy's
+// time they keep their lengths; the sound plays 400 ms behind while the screen is dark, which covers such a pause.
+static double toyOffset = 0;
+static inline double toySeconds(const TamaGo *c) {
+  return toyOffset + (double)c->cycles / TG_CLOCK_HZ;
+}
+
+static void publishTone(double t, float hz, uint8_t on) {
   auto *ev = &E->tone_ev[E->tone_ev_w % TONE_EV_N];
   ev->cyc = 0;
   ev->t = t;
@@ -671,21 +147,99 @@ static void pushTone(double t, float hz, uint8_t on) {
   E->tone_ev_w++;
 }
 
+// The notes wait SOUND_LOOKAHEAD of toy time before the sound task gets them, so a note can be judged by what follows it: pressing B on a
+// game in the GAME menu starts the confirm beep (554 Hz) and 26 ms later the game's start-up tune cuts it off. On the real toy that 16 ms
+// low blip is not heard under the tune; on the board it was a beep at the same moment as the tune (the user, 26 November). Dropped: a note
+// shorter than 20 ms whose next note (pitch glitches of a few ms aside) starts within 15 ms and lasts 21 ms or more. Key beeps (notes of
+// 17 to 19 ms one after another) and melodies keep every note. The sound follows that much further behind (tamagoLoop, E->emu_secs).
+constexpr double SOUND_LOOKAHEAD = 0.060;
+struct PendingTone {
+  double t;
+  float hz;
+  uint8_t on;
+};
+static PendingTone pendingTones[48];
+static int pendingCount = 0;
+
+static void pushTone(double t, float hz, uint8_t on) {
+  if (pendingCount == (int)(sizeof pendingTones / sizeof pendingTones[0])) {  // full (should not happen): the oldest goes as it is
+    publishTone(pendingTones[0].t, pendingTones[0].hz, pendingTones[0].on);
+    memmove(pendingTones, pendingTones + 1, (pendingCount - 1) * sizeof pendingTones[0]);
+    pendingCount--;
+  }
+  pendingTones[pendingCount++] = {t, hz, on};
+}
+
+// Is the note starting at pendingTones[i] one nobody would hear? `now`: the toy's time, for a note still sounding.
+static bool inaudibleNote(int i, double now) {
+  const double end = i + 1 < pendingCount ? pendingTones[i + 1].t : now;
+  if (i + 1 >= pendingCount)
+    return false;  // still sounding: not short
+  if (end - pendingTones[i].t < 0.004)
+    return true;  // a pitch glitch: the game sets the next pitch a moment before the note
+  if (end - pendingTones[i].t >= 0.020)
+    return false;
+  for (int k = i + 1; k < pendingCount; k++) {
+    if (!pendingTones[k].on)
+      continue;
+    const double kEnd = k + 1 < pendingCount ? pendingTones[k + 1].t : now;
+    if (kEnd - pendingTones[k].t < 0.004)
+      continue;
+    return pendingTones[k].t - end < 0.015 && kEnd - pendingTones[k].t >= 0.021;
+  }
+  return false;
+}
+
+// Passes on every note that has waited long enough (all of them with `all`).
+static void flushTones(double now, bool all) {
+  int n = 0;
+  while (n < pendingCount && (all || now - pendingTones[n].t >= SOUND_LOOKAHEAD)) {
+    const PendingTone &p = pendingTones[n];
+    if (!(p.on && inaudibleNote(n, now)))
+      publishTone(p.t, p.hz, p.on);
+    n++;
+  }
+  if (n) {
+    memmove(pendingTones, pendingTones + n, (pendingCount - n) * sizeof pendingTones[0]);
+    pendingCount -= n;
+  }
+}
+
+// A note ends when the game stops flipping the wave, not only when it writes 0: between the notes of a melody it just stops (the timer-0
+// interrupt no longer writes), leaving the last level on the register, and every note rang on until the next one began. The real toy
+// is silent there: its melodies go beep, gap, beep (the user's video of a real Tama-Go beside the board, 26 November). T7Emu does the
+// same from the game's own sound state ("notes rang on after their envelope", Paramix-Studio/t7/README.md).
+static bool toneOn = false;
+static float toneHz = 0;
+static uint64_t lastSoundWrite = 0;  // CPU cycle of the game's last write to the sound register
+static uint32_t lastSoundPeriod = 0;
+
+static void endToneIfQuiet(uint64_t nowCycles) {
+  if (!toneOn)
+    return;
+  const uint64_t quiet = max<uint64_t>(3ull * lastSoundPeriod, TG_CLOCK_HZ / 500);  // three flips missed, at least 2 ms
+  if (nowCycles - lastSoundWrite > quiet) {
+    pushTone(toyOffset + (double)(lastSoundWrite + lastSoundPeriod) / TG_CLOCK_HZ, toneHz, 0);  // silent from the flip that did not come
+    toneOn = false;
+  }
+}
+
 static void onSound(TamaGo *c, uint8_t value) {
-  static bool toneOn = false;
-  static float toneHz = 0;
+  endToneIfQuiet(c->cycles);
+  const uint32_t period = 0x10000u - c->t0pre;  // CPU cycles between two interrupts: the wave flips every one
+  lastSoundWrite = c->cycles;
+  lastSoundPeriod = period;
   if (value) {
-    const uint32_t period = 0x10000u - c->t0pre;  // CPU cycles between two interrupts: the wave flips every one
     const float hz = period ? (float)TG_CLOCK_HZ / (2.0f * (float)period) : 0.0f;
     if (hz < 60.0f || hz > 12000.0f)
       return;
     if (!toneOn || fabsf(hz - toneHz) > toneHz * 0.02f) {
-      pushTone(wallSeconds(), hz, 1);
+      pushTone(toySeconds(c), hz, 1);
       toneOn = true;
       toneHz = hz;
     }
   } else if (toneOn) {
-    pushTone(wallSeconds(), toneHz, 0);
+    pushTone(toySeconds(c), toneHz, 0);
     toneOn = false;
   }
 }
@@ -983,6 +537,8 @@ void tamagoDrawDimmed(uint16_t *canvas) {
   for (int s = 0; s < 4; s++)
     dim[s] = uiBlend(tamagoColour(s), 0, 10);
   for (int y = 0; y < LCD_PX; y++) {
+    if (LCD_Y0 + y < uiClipTop() || LCD_Y0 + y >= uiClipBottom())
+      continue;  // (only the rows being drawn: ui.h)
     uint16_t *row = canvas + (size_t)(LCD_Y0 + y) * UI_W + LCD_X0;
     const int py = y - PICTURE_TOP;
     for (int x = 0; x < LCD_PX; x++)
@@ -1000,15 +556,14 @@ void tamagoCopyPicture(uint16_t *image) {
       image[y * 128 + x] = (py >= 0 && py < height) ? tamagoColour(shades[(py * TAMAGO_H / height) * TAMAGO_W + x * TAMAGO_W / 128]) : tamagoColour(0);
     }
   }
-  uint8_t icons[TAMAGO_ICONS];  // the icon rows at half size (every other pixel of the art), above and below the picture
+  uint8_t icons[TAMAGO_ICONS];  // the icon rows at a quarter of the size (12 x 12), above and below the picture
   tamagoIcons(icons);
   for (int i = 0; i < TAMAGO_ICONS; i++) {
     const uint16_t c = icons[i] ? tamagoColour(icons[i]) : uiBlend(tamagoColour(0), tamagoColour(1), 4);
     const int x0 = 14 + (i % TAMAGO_ICONS_PER_ROW) * 22, y0 = i < TAMAGO_ICONS_PER_ROW ? 7 : 128 - 15;
-    for (int y = 0; y < TAMAGO_ICON_ART / 2; y++) {
-      const uint32_t bits = tamagoIconRow(i, y * 2) | tamagoIconRow(i, y * 2 + 1);
-      for (int x = 0; x < TAMAGO_ICON_ART / 2; x++)
-        if (bits & (3u << (TAMAGO_ICON_ART - 2 - x * 2)))
+    for (int y = 0; y < TAMAGO_ICON_ART / 4; y++) {
+      for (int x = 0; x < TAMAGO_ICON_ART / 4; x++)
+        if (iconArtQuarter(tamagoIconRow, i, x, y) >= 12)  // a quarter of the block or more is ink
           image[(y0 + y) * 128 + x0 + x] = c;
     }
   }
@@ -1143,30 +698,46 @@ static void linkPump() {
 void tamagoLoop() {
   static uint64_t lastUs = 0, lastKeyPollUs = 0, lastRenderUs = 0;
   static uint32_t keyHeldUntil[3] = {0, 0, 0};
+  static uint8_t keysDown = 0;
   static uint32_t lastSaveMs = 0;
 
   const uint64_t now = esp_timer_get_time();
+  static uint64_t behindUs = 0;  // toy time still to run from earlier passes
   if (resyncWanted || !lastUs) {
+    if (core && lastUs)
+      flushTones(toySeconds(core), true);  // what was waiting goes out before the toy's clock starts again
     lastUs = now;
+    behindUs = 0;
     resyncWanted = false;
+    toyOffset = wallSeconds() - (double)core->cycles / TG_CLOCK_HZ;  // the toy's clock starts again from now
   }
-  uint64_t due = now - lastUs;
-  if (due > RUN_MAX_US) {
-    statLostUs += due - RUN_MAX_US;
-    due = RUN_MAX_US;  // far behind (a menu, a long card write): the toy simply lost that time
+  uint64_t due = now - lastUs + behindUs;
+  if (due > CATCH_UP_MAX_US) {  // far behind (a long card write): the toy simply loses that time
+    statLostUs += due - CATCH_UP_MAX_US;
+    toyOffset += (due - CATCH_UP_MAX_US) / 1e6;  // its clock stays with the board's
+    due = CATCH_UP_MAX_US;
   }
+  // A short fall behind is run in the next passes instead of dropped: dropped, it stretched the note playing then (the first of a call,
+  // 275 ms longer) and the toy's clock fell back a little each time.
+  behindUs = due > RUN_MAX_US ? due - RUN_MAX_US : 0;
+  if (due > RUN_MAX_US)
+    due = RUN_MAX_US;
   lastUs = now;
 
   const uint32_t ms = millis();
   const bool dark = displayMonoScreenTick();  // before the keys: a key that wakes the screen is not the game's
   const uint8_t tapped = buttonsForGame();
+  // A key is down while it is held, and a quick tap at least KEY_HOLD_MS from when it went down (as for the first-generation toys,
+  // e0c6.cpp). The minimum used to restart on every pass while the key was held, so each key was let go 120 ms late: presses less
+  // than 200 ms apart ran into one another and only the first counted (26 November).
   uint8_t held = 0;
   for (int i = 0; i < 3; i++) {
-    if (tapped & (1 << i))
-      keyHeldUntil[i] = ms + KEY_HOLD_MS;
-    if ((int32_t)(keyHeldUntil[i] - ms) > 0)
+    if ((tapped & (1 << i)) && !(keysDown & (1 << i)) && (int32_t)(keyHeldUntil[i] - ms) <= 0)
+      keyHeldUntil[i] = ms + KEY_HOLD_MS;  // a new press
+    if ((tapped & (1 << i)) || (int32_t)(keyHeldUntil[i] - ms) > 0)
       held |= (uint8_t)(1 << i);
   }
+  keysDown = held;
   if (forcedKeysUntil && (int32_t)(forcedKeysUntil - ms) > 0)
     held |= forcedKeys;
   else
@@ -1174,9 +745,11 @@ void tamagoLoop() {
   tg_set_keys(core, held);
   const uint64_t cyclesBefore = core->cycles, instrBefore = core->instr, runStartUs = esp_timer_get_time();
   tg_run(core, (uint32_t)(due * (TG_CLOCK_HZ / 1000000u)));
-  const bool keptUp = esp_timer_get_time() - runStartUs <= due;  // the core ran at least as fast as real time
+  endToneIfQuiet(core->cycles);  // a note whose wave stopped in this pass and nothing written since
+  flushTones(toySeconds(core), false);
+  const bool keptUp = esp_timer_get_time() - runStartUs <= due && !behindUs;  // the core ran at least as fast as real time, nothing left to catch up
   linkPump();
-  E->emu_secs = wallSeconds();  // the audio task follows this clock
+  E->emu_secs = toySeconds(core) - SOUND_LOOKAHEAD;  // the audio task follows this clock: the toy's, as its notes are stamped, behind by what they wait
   speedStats(runStartUs, core->cycles - cyclesBefore, core->instr - instrBefore);
 
   if (now - lastKeyPollUs > 12000) {

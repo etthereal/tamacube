@@ -4,8 +4,11 @@
 #include "battery_meter.h"
 #include "bezel.h"
 #include "boardtime.h"
+#include "calibration.h"
 #include "setup_wizard.h"
+#include "tutorial.h"
 #include "buttons.h"
+#include "console.h"
 #include "display.h"
 #include "dlc.h"
 #include "dlc_menu.h"
@@ -19,30 +22,26 @@
 #include <TamaBoard.h>
 #include <board_games.h>
 #include "ui.h"
+#include "lifecycle.h"
+#include "usbdrive.h"
+#include "shake.h"
+#include <board_menu_look.h>
 
 // ---- layout ------------------------------------------------------------------------------------------------------------------
 
-constexpr int MENU_X = 30, MENU_Y = 62, MENU_W = 420, MENU_H = 372, MENU_RADIUS = 30;
-constexpr int MENU_BOTTOM_EDGE = 434;          // a tap above MENU_Y or below this closes the menu
-constexpr int CACHE_Y0 = 120, CACHE_Y1 = 436;  // the rows below the title: redrawn on every key press
-constexpr int TITLE_TOP = 70;  // the kept panel starts here, so a new title (another page, a folder) is drawn without the slow full redraw
+// The positions, colours and pieces of the menus are TamaBoard's board_menu_look.h: the same in every app.
+constexpr int MENU_BOTTOM_EDGE = MENU_KEPT_BOTTOM;                    // a tap above the sheet or below it closes the menu
+constexpr int CACHE_Y0 = MENU_ROWS_TOP, CACHE_Y1 = MENU_KEPT_BOTTOM;  // the rows below the title: redrawn on every key press
+constexpr int TITLE_TOP = MENU_KEPT_TOP;  // the kept panel starts here, so a new title (another page, a folder) is drawn without the slow full redraw
 constexpr size_t CACHE_BYTES = (size_t)(CACHE_Y1 - TITLE_TOP) * UI_W * 2;
-constexpr int TITLE_Y = 108;
-constexpr int FOOTER_Y = 430;
 
 // The game list: the chosen game's picture on the left, the rows on the right (the owner picked this layout, 18 November).
-constexpr int SWITCH_ROW_TOP = 150, SWITCH_ROW_H = 46, SWITCH_VISIBLE_ROWS = 5, SWITCH_ROW_X = 214, SWITCH_ROW_W = 218;
-constexpr int PREVIEW_X = 61, PREVIEW_Y = 150;  // BOARD_PREVIEW_SIZE square
-constexpr int LIST_MOVE_BOTTOM = SWITCH_ROW_TOP + SWITCH_VISIBLE_ROWS * SWITCH_ROW_H;  // below the last row: only the key hint
-constexpr int SETTINGS_ROW_TOP = 138, SETTINGS_ROW_H = 34;
-
-constexpr uint16_t COLOUR_PANEL = uiRgb(18, 14, 38);
-constexpr uint16_t COLOUR_PANEL_EDGE = uiRgb(120, 100, 200);
-constexpr uint16_t COLOUR_SELECTION = uiRgb(110, 84, 214);
-constexpr uint16_t COLOUR_VALUE = uiRgb(150, 230, 160);
-constexpr uint16_t COLOUR_TAG = uiRgb(140, 190, 230);
-constexpr uint16_t COLOUR_WARNING = uiRgb(255, 150, 150);
-constexpr uint16_t COLOUR_NOTE = uiRgb(255, 140, 150);
+constexpr int SWITCH_ROW_TOP = MENU_GAME_ROW_TOP, SWITCH_ROW_H = MENU_GAME_ROW_H, SWITCH_VISIBLE_ROWS = MENU_GAME_ROWS;
+constexpr int SWITCH_ROW_X = MENU_GAME_BAR_X, SWITCH_ROW_W = MENU_GAME_BAR_W;
+constexpr int PREVIEW_X = MENU_PICTURE_X, PREVIEW_Y = MENU_PICTURE_Y;  // BOARD_PREVIEW_SIZE square
+constexpr int LIST_MOVE_BOTTOM = SWITCH_ROW_TOP + SWITCH_VISIBLE_ROWS * SWITCH_ROW_H;  // below the last row: only the key hints
+constexpr int SETTINGS_ROW_TOP = MENU_ROW_TOP;
+constexpr int FIGURE_ROWS = MENU_LIST_ROWS;
 
 constexpr uint32_t TAP_POLL_MS = 15;  // the touch controller is read at most this often
 constexpr uint32_t NOTE_SHOWN_MS = 1800;
@@ -50,12 +49,16 @@ constexpr uint32_t SERIAL_KEY_MS = 150;  // length of a key press injected over 
 
 // ---- shared pieces -------------------------------------------------------------------------------------------------------------
 
-// The dimmed game + translucent panel is slow to draw: it is drawn once and the lower part kept here, so a key press only
+// The dimmed game and the sheet over it are slow to draw: it is drawn once and the lower part kept here, so a key press only
 // restores that strip, draws the rows and pushes the strip.
 static uint16_t *panelCache = nullptr;
 
 static void drawDimmedGame(uint16_t *canvas) {
-  memset(canvas, 0, (size_t)UI_W * UI_H * 2);
+  // Only the rows being drawn: a strip of the screen (ui.h), or the band a key press changed.
+  const int clipTop = uiClipTop(), clipBottom = uiClipBottom();
+  if (clipBottom <= clipTop)
+    return;
+  memset(canvas + (size_t)clipTop * UI_W, 0, (size_t)(clipBottom - clipTop) * UI_W * 2);
   const Lcd *lcd = &E->lcd;
   const bool lit = panelOn(), inverted = lcd->inverted, bgr = (lcd->madctl & 0x08) != 0;
   if (game.isTamago) {
@@ -68,6 +71,8 @@ static void drawDimmedGame(uint16_t *canvas) {
         const uint16_t c = uiBlend(lcdToPanelColour(lcd->gram[y][x], inverted, bgr), 0, 10);
         uint16_t *d = canvas + (size_t)(LCD_Y0 + y * SCALE) * UI_W + LCD_X0 + x * SCALE;
         for (int dy = 0; dy < SCALE; dy++) {
+          if (LCD_Y0 + y * SCALE + dy < clipTop || LCD_Y0 + y * SCALE + dy >= clipBottom)
+            continue;
           for (int dx = 0; dx < SCALE; dx++)
             d[dy * UI_W + dx] = c;
         }
@@ -75,7 +80,7 @@ static void drawDimmedGame(uint16_t *canvas) {
     }
   }
   if (bezelTheme) {  // the bezel as chosen (a preview: the panel covers most of it), a bit softer than live
-    for (int y = 0; y < UI_H; y++) {
+    for (int y = clipTop; y < clipBottom; y++) {
       const bool inPictureRows = y >= LCD_Y0 && y < LCD_Y0 + LCD_PX;
       uint16_t *row = canvas + (size_t)y * UI_W;
       for (int x = 0; x < UI_W; x++) {
@@ -89,10 +94,19 @@ static void drawDimmedGame(uint16_t *canvas) {
   }
 }
 
+// The kept panel is 369 KB (384 rows of the canvas; it was 248 KB before the title's rows joined it) and only saves drawing time: it is not taken where that would leave too little for what a list shows beside it
+// (a border's picture, a game's preview) or for a border being chosen. With a big On game and a border loaded the menu runs without it.
+constexpr size_t CACHE_LEAVES = 150000;
+static uint16_t *cacheAlloc() {
+  if (uiStrips() || heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < CACHE_BYTES + CACHE_LEAVES)
+    return nullptr;
+  return (uint16_t *)heap_caps_malloc(CACHE_BYTES, MALLOC_CAP_SPIRAM);
+}
+
 bool menuCacheAcquire() {
   if (panelCache)
     return false;
-  panelCache = (uint16_t *)heap_caps_malloc(CACHE_BYTES, MALLOC_CAP_SPIRAM);
+  panelCache = cacheAlloc();
   return panelCache != nullptr;
 }
 
@@ -107,17 +121,34 @@ void menuCacheRelease(bool acquired) {
   }
 }
 
+static bool canvasStale = false;  // the test switch went back from strips to the whole canvas: what it holds is a strip's leftovers
+
 static void drawPanel(uint16_t *canvas, bool full) {
-  if (full || !panelCache) {
+  const bool wholeClip = uiClipTop() == 0 && uiClipBottom() == UI_H;
+  if (uiStrips()) {  // a strip of the screen at a time (ui.h): the background of its rows again, whatever was asked for
     drawDimmedGame(canvas);
-    uiFillRound(MENU_X, MENU_Y, MENU_W, MENU_H, MENU_RADIUS, COLOUR_PANEL, 14);
-    uiStrokeRound(MENU_X, MENU_Y, MENU_W, MENU_H, MENU_RADIUS, 2, COLOUR_PANEL_EDGE, 12);
-    if (panelCache)
+    menuLookSheet();
+    return;
+  }
+  if (canvasStale) {
+    full = true;
+    canvasStale = !wholeClip;
+  }
+  if (full) {
+    drawDimmedGame(canvas);
+    menuLookSheet();
+    if (panelCache && wholeClip)
       memcpy(panelCache, canvas + (size_t)TITLE_TOP * UI_W, CACHE_BYTES);
-  } else {  // only the rows being drawn (uiClipRows)
+  } else if (panelCache) {  // only the rows being drawn (uiClipRows)
     const int y0 = max(TITLE_TOP, uiClipTop()), y1 = min(CACHE_Y1, uiClipBottom());
     if (y1 > y0)
       memcpy(canvas + (size_t)y0 * UI_W, panelCache + (size_t)(y0 - TITLE_TOP) * UI_W, (size_t)(y1 - y0) * UI_W * 2);
+  } else {
+    // No kept panel (a big On game with a border loaded leaves no room for it): the canvas still holds the last full drawing, and
+    // what a key press changes is all on the sheet, so the sheet's rows go black again and the border beside them stays as it is.
+    // This used to draw everything again, the dimmed game and the border included, for each of the three bands a key press
+    // redraws: the menu was laggy in the Wonder Garden (the owner, 27 November).
+    menuLookSheet();
   }
 }
 
@@ -149,8 +180,16 @@ static void serviceSerial(const uint16_t *canvas) {
       buttonsInject(ch == 'a' ? KEY_A : ch == 'b' ? KEY_B : KEY_C, SERIAL_KEY_MS);
     if (ch == 'C')
       buttonsInject(KEY_C, MENU_BACK_HOLD_MS + 200);
+    if (ch == 'R') {  // test: strips of 64 rows although the canvas is whole, and back
+      const bool strips = !uiStrips();
+      uiForceStrips(strips ? 64 : 0);
+      canvasStale = true;
+      Serial.printf("[ui] test: the menus are drawn %s\n", strips ? "in strips of 64 rows" : "whole again");
+    }
     if (ch == 'U')
       uiDumpCanvas(canvas);
+    else if (ch != 'a' && ch != 'b' && ch != 'c' && ch != 'C' && ch != 'R')
+      consoleServeFromMenu(ch);  // the web app's commands (console.cpp)
   }
 }
 
@@ -162,13 +201,7 @@ void menuKeysBegin(MenuKeys *k) {
 }
 
 uint8_t menuKeysPoll(MenuKeys *k) {
-  return menuKeysPollWith(k, buttonsNow());
-}
-
-void menuKeysHint(int y, const char *choose, const char *back) {
-  char line[72];
-  menuKeysHintText(line, sizeof line, choose, back);
-  uiTextCentered(UI_FONT_SMALL, 240, y, line, UI_DIM);
+  return menuKeysPollWith(k, buttonsNow());  // (the C key's hold box: board_menu.cpp, ui.cpp menuHoldRedraw)
 }
 
 void menuServiceSerial(const uint16_t *canvas) {
@@ -184,7 +217,7 @@ static bool pollTap(int *x, int *y) {
 }
 
 static bool tapOutsidePanel(int ty) {
-  return ty < MENU_Y || ty > MENU_BOTTOM_EDGE;
+  return ty < MENU_SHEET_Y || ty > MENU_BOTTOM_EDGE;
 }
 
 // ---- game selection --------------------------------------------------------------------------------------------------------
@@ -231,13 +264,16 @@ static bool rowIsPlaying(int row) {
   return false;
 }
 
+static bool listCardSeen = true;  // the card was there when the list was made
+
 static void buildEntries() {
   entryCount = 0;
   for (int i = 0; i < cardRomCount && entryCount < CARD_ROM_MAX; i++) {
     const CardRom &r = cardRoms[i];
     boardGameFill(&entries[entryCount++], ROM_PROFILES[r.profile].title, r.path, r.group, r.build);
   }
-  boardGamesAddApps(entries, &entryCount, MAX_ENTRIES, cardPixFiles);  // the Smart, and the Pix app's games, where installed
+  if (listCardSeen)  // (their ROMs are on the card as well: without one the list is empty)
+    boardGamesAddApps(entries, &entryCount, MAX_ENTRIES, cardPixFiles);  // the Smart, and the Pix app's games, where installed
   boardGamesSort(entries, entryCount);  // each family's versions in their own order, not the card's
   for (int i = 0; i < entryCount; i++)
     entryGroup[i] = boardGameView(entries[i]);
@@ -311,65 +347,70 @@ static void drawPreview(uint16_t *canvas, int selected) {
   const bool shownOk = previewOk;
   constexpr int S = BOARD_PREVIEW_SIZE;
   if (shownOk) {
-    for (int y = 0; y < S; y++)
-      memcpy(canvas + (size_t)(PREVIEW_Y + y) * UI_W + PREVIEW_X, image + (size_t)y * S, S * 2);
-  } else {  // never played here yet
-    uiFillRound(PREVIEW_X, PREVIEW_Y, S, S, 12, uiRgb(34, 30, 54), 16);
-    uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S / 2 - 4, "Launch to", UI_DIM);
-    uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S / 2 + 16, "preview", UI_DIM);
+    for (int y = 0; y < S; y++) {
+      if (PREVIEW_Y + y >= uiClipTop() && PREVIEW_Y + y < uiClipBottom())
+        memcpy(canvas + (size_t)(PREVIEW_Y + y) * UI_W + PREVIEW_X, image + (size_t)y * S, S * 2);
+    }
+  } else {  // never played here yet: an empty frame that says how it gets its picture
+    uiStrokeRound(PREVIEW_X, PREVIEW_Y, S, S, MENU_BAR_RADIUS, 2, MENU_TRACK, 16);
+    if (rowCount) {
+      uiText(UI_FONT_SMALL, PREVIEW_X + 12, PREVIEW_Y + S - 42, "Play for a", MENU_QUIET);  // the owner's words, on two lines: the frame
+      uiText(UI_FONT_SMALL, PREVIEW_X + 12, PREVIEW_Y + S - 20, "preview", MENU_QUIET);     // is 104 pixels wide inside, they are 140
+    }
   }
-  uiStrokeRound(PREVIEW_X - 3, PREVIEW_Y - 3, S + 6, S + 6, 12, 2, COLOUR_PANEL_EDGE, 12);
-  if (!rowCount)
-    return;
-  // Under it: what it is (a Meets build, the handheld, how many games a folder holds), and whether it is the one being played.
-  const int16_t r = rows[selected];
-  char what[24] = "";
-  if (r < 0)
-    snprintf(what, sizeof what, "%d games", boardGroupSize(entryGroup, entryCount, (uint8_t)-r));
-  else
-    strlcpy(what, entries[r].build[0] ? entries[r].build : entries[r].tag, sizeof what);
-  uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S + 26, what, COLOUR_TAG);
-  if (rowIsPlaying(selected))
-    uiTextCentered(UI_FONT_SMALL, PREVIEW_X + S / 2, PREVIEW_Y + S + 48, "playing", COLOUR_VALUE);
+  // Nothing under it (the owner, 24 November): the title and the row already say what it is, and the list opens on the game being
+  // played.
 }
 
-static void drawGameList(uint16_t *canvas, int selected, int scroll, const char *note, bool full) {
+// B's word on the game list: the same on every row (board_menu_look.h).
+static const char *listKeyWord(int) {
+  return MENU_CHOOSE_WORD;
+}
+
+static void drawGameList(uint16_t *canvas, int selected, int scroll, bool full) {
+  UiDrawScope again([=](uint16_t *c) { drawGameList(c, selected, scroll, full); });
   uiSetTarget(canvas);
   drawPanel(canvas, full);
-  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, openGroup ? boardViewName(openGroup) : "Switch Tamagotchi", UI_WHITE);
-  if (rowCount > SWITCH_VISIBLE_ROWS) {
-    char position[16];
-    snprintf(position, sizeof position, "%d / %d", selected + 1, rowCount);
-    uiTextCentered(UI_FONT_SMALL, 240, 136, position, UI_DIM);
-  }
+  menuLookTitle(openGroup ? boardViewName(openGroup) : "Game selection");  // the name of the row that opens it
+  menuLookScrollBar(SWITCH_ROW_TOP, SWITCH_VISIBLE_ROWS * SWITCH_ROW_H - 8, SWITCH_VISIBLE_ROWS, rowCount, scroll);
   drawPreview(canvas, selected);
   for (int r = 0; r < SWITCH_VISIBLE_ROWS && scroll + r < rowCount; r++) {
-    const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H;
-    char name[24], tag[20];  // a family or folder and how many games it holds, or a game (boardGamesRowText)
+    const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H, baseline = menuLookBaseline(top, MENU_GAME_BAR_H);
+    const bool on = i == selected, folder = rows[i] < 0;
+    char name[24], tag[20], cut[28];  // a family or folder (it has its mark), or a game (boardGamesRowText)
     boardGamesRowText(entries, entryCount, rows[i], openGroup, name, sizeof name, tag, sizeof tag);
-    if (rows[i] < 0)
-      snprintf(tag, sizeof tag, "%d >", boardGroupSize(entryGroup, entryCount, (uint8_t)-rows[i]));
-    else if (!strcmp(tag, entries[rows[i]].tag))  // the handheld: said under the picture
+    if (folder || !strcmp(tag, entries[rows[i]].tag))  // the handheld: the title says it
       tag[0] = 0;
-    if (i == selected)
-      uiFillRound(SWITCH_ROW_X, top, SWITCH_ROW_W, 38, 12, COLOUR_SELECTION, 16);
-    const int tagW = tag[0] ? uiTextWidth(UI_FONT_SMALL, tag) + 10 : 0;
-    const bool fits = uiTextWidth(UI_FONT_BODY, name) <= SWITCH_ROW_W - 26 - tagW;
-    uiText(fits ? UI_FONT_BODY : UI_FONT_SMALL, SWITCH_ROW_X + 14, top + 26, name, UI_WHITE);
-    uiTextRight(UI_FONT_SMALL, SWITCH_ROW_X + SWITCH_ROW_W - 12, top + 25, tag, COLOUR_TAG);
+    if (on)
+      menuLookBar(top, MENU_GAME_BAR_H, false, SWITCH_ROW_X, SWITCH_ROW_W);
+    const int tagW = folder ? 20 : tag[0] ? uiTextWidth(UI_FONT_SMALL, tag) + 10 : 0;
+    menuLookFit(UI_FONT_BODY, name, MENU_RIGHT - MENU_GAME_TEXT_X - tagW, cut, sizeof cut);  // one size in the list: a long name is cut
+    uiText(UI_FONT_BODY, MENU_GAME_TEXT_X, baseline, cut, on ? MENU_ON_ACCENT : MENU_TEXT);
+    if (folder)
+      menuLookChevron(MENU_RIGHT, top + MENU_GAME_BAR_H / 2, on ? MENU_ON_ACCENT : MENU_QUIET);
+    else
+      uiTextRight(UI_FONT_SMALL, MENU_RIGHT, baseline - 1, tag, on ? MENU_ON_ACCENT : MENU_QUIET);
   }
-  if (note)
-    uiTextCentered(UI_FONT_BODY, 240, 412, note, COLOUR_NOTE);
-  else
-    menuKeysHint(414, "choose", openGroup && !boardViewParent(openGroup) ? "all games" : "back");
+  menuLookHints(rowCount ? listKeyWord(selected) : nullptr);
 }
 
-static int scrollFor(int selected, int scroll) {
-  if (selected < scroll)
-    return selected;
-  if (selected >= scroll + SWITCH_VISIBLE_ROWS)
-    return selected - SWITCH_VISIBLE_ROWS + 1;
-  return scroll;
+// No games at all: what is missing and what to do about it. It stays until the owner goes back (it was one line, gone after 1.8 s).
+static void drawNoGames(uint16_t *canvas) {
+  UiDrawScope again([](uint16_t *c) { drawNoGames(c); });
+  uiSetTarget(canvas);
+  drawPanel(canvas, true);
+  menuLookTitle("Game selection");
+  if (listCardSeen)
+    menuLookEmpty("No ROMs found", "on the microSD card.", "Add your ROMs, then open this again.");
+  else
+    menuLookEmpty("MicroSD card is required", "Put one in to add your ROMs.");
+  menuLookHints(nullptr, false);
+}
+
+// The selection sits in the middle row whenever the list is long enough to scroll, so it never ends up against the bottom edge with
+// nothing to show that the list goes on (the owner, 24 November).
+static int scrollFor(int selected, int) {
+  return menuLookScroll(selected, SWITCH_VISIBLE_ROWS, rowCount);
 }
 
 // Returns true with `request` filled in when a game was picked; false when backed out. Draws on the menu's canvas: a ROM
@@ -377,8 +418,7 @@ static int scrollFor(int selected, int scroll) {
 // While the card is scanned (the game list, the figures, the downloads): a bar, so a slow scan shows it is working. Only once
 // the scan has taken LOADING_AFTER_MS: a quick one goes straight to its list.
 constexpr uint32_t LOADING_AFTER_MS = 150, LOADING_EVERY_MS = 50;  // each update redraws and pushes only the bar's band (~8 ms)
-constexpr int LOADING_BAR_X = 100, LOADING_BAR_Y = 262, LOADING_BAR_W = 280, LOADING_BAR_H = 14;
-constexpr int LOADING_BAND_TOP = 256, LOADING_BAND_BOTTOM = 314;  // the bar and the count under it
+constexpr int LOADING_BAND_TOP = MENU_LOADING_BAND_TOP, LOADING_BAND_BOTTOM = MENU_LOADING_BAND_BOTTOM;  // the bar and the count under it
 static struct {
   uint16_t *canvas;
   const char *title, *line, *one, *many;
@@ -396,35 +436,29 @@ bool menuLoadingEnd() {
   return loading.shown;
 }
 
+static void drawLoading(uint16_t *canvas, int seen, int found, uint32_t elapsedMs, bool full) {
+  UiDrawScope again([=](uint16_t *c) { drawLoading(c, seen, found, elapsedMs, full); });
+  uiSetTarget(canvas);
+  drawPanel(canvas, full);
+  menuLookTitle(loading.title);
+  char text[40] = "";
+  if (loading.one)
+    snprintf(text, sizeof text, "%d %s found", found, found == 1 ? loading.one : loading.many);
+  menuLookLoading(loading.line, seen, loading.expected, elapsedMs, text);
+}
+
 void menuLoadingStep(int seen, int found) {
   const uint32_t ms = millis();
   if (ms - loading.startMs < LOADING_AFTER_MS || (loading.shown && ms - loading.drawnMs < LOADING_EVERY_MS))
     return;
   uint16_t *canvas = loading.canvas;
   const bool full = !loading.shown && !loading.panelKept;  // opened on its own: the panel is not on the screen yet
-  uiSetTarget(canvas);
   if (loading.shown)
     uiClipRows(LOADING_BAND_TOP, LOADING_BAND_BOTTOM);  // the title and the line above stay as they are
-  drawPanel(canvas, full);
-  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, loading.title, UI_WHITE);
-  uiTextCentered(UI_FONT_BODY, 240, 230, loading.line, UI_WHITE);
-  uiFillRound(LOADING_BAR_X, LOADING_BAR_Y, LOADING_BAR_W, LOADING_BAR_H, LOADING_BAR_H / 2, uiRgb(46, 38, 84), 8);
-  if (loading.expected > 0) {  // as far along as the last scan's count of files
-    const int w = LOADING_BAR_W * min(seen, loading.expected) / loading.expected;
-    if (w >= LOADING_BAR_H)
-      uiFillRound(LOADING_BAR_X, LOADING_BAR_Y, w, LOADING_BAR_H, LOADING_BAR_H / 2, COLOUR_SELECTION, 8);
-  } else {  // no count yet (the first scan): a block that slides along with the time
-    const int w = LOADING_BAR_W / 4, x = LOADING_BAR_X + (int)((ms - loading.startMs) / 4) % (LOADING_BAR_W - w);
-    uiFillRound(x, LOADING_BAR_Y, w, LOADING_BAR_H, LOADING_BAR_H / 2, COLOUR_SELECTION, 8);
-  }
-  if (loading.one) {
-    char text[40];
-    snprintf(text, sizeof text, "%d %s found", found, found == 1 ? loading.one : loading.many);
-    uiTextCentered(UI_FONT_SMALL, 240, 306, text, UI_DIM);
-  }
+  drawLoading(canvas, seen, found, ms - loading.startMs, full);
   if (loading.shown) {
-    uiClipRows(0, UI_H);
     uiPush(canvas, LOADING_BAND_TOP, LOADING_BAND_BOTTOM - LOADING_BAND_TOP);
+    uiClipRows(0, UI_H);
   } else if (full) {
     uiPush(canvas, 0, UI_H);
   } else {
@@ -439,9 +473,9 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request, bool panelKept
   Serial.println("[swap] menu open");
   const uint32_t openedMs = millis();
   static int filesLastScan = 0;
-  menuLoadingBegin(canvas, "Switch Tamagotchi", "Looking for games on the card", "game", "games", filesLastScan, panelKept);
+  menuLoadingBegin(canvas, "Game selection", "Looking for games on the card", "game", "games", filesLastScan, panelKept);
   filesLastScan = 0;
-  cardScan([](int filesSeen, int romsFound) {
+  listCardSeen = cardScan([](int filesSeen, int romsFound) {
     filesLastScan = filesSeen;
     menuLoadingStep(filesSeen, romsFound);
   });
@@ -454,19 +488,27 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request, bool panelKept
   if (entryCount == 0) {
     openGroup = BOARD_GROUP_NONE;
     rowCount = 0;
-    drawGameList(canvas, 0, 0, "No ROMs on the SD card", true);
+    drawNoGames(canvas);
     uiPush(canvas, 0, UI_H);
-    delay(NOTE_SHOWN_MS);
+    MenuKeys keys;
+    menuKeysBegin(&keys);
+    for (;;) {  // until the owner goes back (B does too: there is nothing else to do here)
+      serviceSerial(canvas);
+      int tx = 0, ty = 0;
+      if ((menuKeysPoll(&keys) & (MENU_BACK | MENU_CHOOSE)) || (pollTap(&tx, &ty) && tapOutsidePanel(ty)))
+        break;
+      delay(6);
+    }
   } else {
     int selected = openView(BOARD_GROUP_NONE);
     int scroll = scrollFor(selected, 0);
     MenuKeys keys;
     menuKeysBegin(&keys);
     if (panelKept) {  // opened from the menu: its panel is kept, only the title and rows change
-      drawGameList(canvas, selected, scroll, nullptr, false);
+      drawGameList(canvas, selected, scroll, false);
       pushWithTitle(canvas);
     } else {
-      drawGameList(canvas, selected, scroll, nullptr, true);
+      drawGameList(canvas, selected, scroll, true);
       uiPush(canvas, 0, UI_H);
     }
     Serial.printf("[swap] list shown in %u ms (card scan %u ms, %d games)\n", (unsigned)(millis() - openedMs),
@@ -490,12 +532,14 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request, bool panelKept
         }
       }
       if (next != selected) {
+        // A move changes nothing below the rows, unless B's word does (a folder opens, a game is played): then the key hints too.
+        const int bottom = listKeyWord(next) == listKeyWord(selected) ? LIST_MOVE_BOTTOM : CACHE_Y1;
         selected = next;
         scroll = scrollFor(selected, scroll);
-        uiClipRows(CACHE_Y0, LIST_MOVE_BOTTOM);  // a move changes nothing below the rows: the key hint stays
-        drawGameList(canvas, selected, scroll, nullptr, false);
+        uiClipRows(CACHE_Y0, bottom);
+        drawGameList(canvas, selected, scroll, false);
+        uiPush(canvas, CACHE_Y0, bottom - CACHE_Y0);
         uiClipRows(0, UI_H);
-        uiPush(canvas, CACHE_Y0, LIST_MOVE_BOTTOM - CACHE_Y0);
       }
       if (back && openGroup) {  // out of a group: back to where its row is (every game, or the card folder it is in), on that row
         const int16_t groupRow = -(int16_t)openGroup;
@@ -505,7 +549,7 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request, bool panelKept
             selected = i;
         }
         scroll = scrollFor(selected, 0);
-        drawGameList(canvas, selected, scroll, nullptr, false);  // the title changes: the kept panel has room for it
+        drawGameList(canvas, selected, scroll, false);  // the title changes: the kept panel has room for it
         pushWithTitle(canvas);
         menuKeysBegin(&keys);  // C is still held
       } else if (back) {
@@ -514,7 +558,7 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request, bool panelKept
         Serial.printf("[swap] %s: %d games\n", boardViewName(-rows[selected]), boardGroupSize(entryGroup, entryCount, -rows[selected]));
         selected = openView((uint8_t)-rows[selected]);
         scroll = scrollFor(selected, 0);
-        drawGameList(canvas, selected, scroll, nullptr, false);  // the title changes: the kept panel has room for it
+        drawGameList(canvas, selected, scroll, false);  // the title changes: the kept panel has room for it
         pushWithTitle(canvas);
       } else if (choose) {
         const BoardGame &e = entries[rows[selected]];
@@ -545,29 +589,23 @@ static bool figureOnStage(int row) {  // row 0 is "No figure"
 }
 
 static void drawFigureList(uint16_t *canvas, int selected, int scroll, const char *note, bool full) {
+  UiDrawScope again([=](uint16_t *c) { drawFigureList(c, selected, scroll, note, full); });
   const int total = figureCount + 1;
   uiSetTarget(canvas);
   drawPanel(canvas, full);
-  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, "Load figure", UI_WHITE);
-  if (total > SWITCH_VISIBLE_ROWS) {
-    char position[16];
-    snprintf(position, sizeof position, "%d / %d", selected + 1, total);
-    uiTextCentered(UI_FONT_SMALL, 240, 140, position, UI_DIM);
-  }
-  for (int r = 0; r < SWITCH_VISIBLE_ROWS && scroll + r < total; r++) {
-    const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H;
-    if (i == selected)
-      uiFillRound(48, top, 384, 40, 14, COLOUR_SELECTION, 16);
-    char name[20];
-    snprintf(name, sizeof name, "%.17s", i == 0 ? "No figure" : figures[i - 1].name);
-    uiText(UI_FONT_BODY, 76, top + 28, name, UI_WHITE);
+  menuLookTitle("Load figure");
+  menuLookScrollBar(MENU_ROW_TOP, FIGURE_ROWS * MENU_LIST_ROW_H, FIGURE_ROWS, total, scroll);
+  for (int r = 0; r < FIGURE_ROWS && scroll + r < total; r++) {
+    const int i = scroll + r;
     const bool on = figureOnStage(i);
-    uiTextRight(UI_FONT_SMALL, 412, top + 27, on ? "on stage" : (i == 0 ? "" : figures[i - 1].tag), on ? COLOUR_VALUE : COLOUR_TAG);
+    menuLookRow(MENU_ROW_TOP + r * MENU_LIST_ROW_H, MENU_LIST_ROW_H, i == selected, i == 0 ? "No figure" : figures[i - 1].name,
+                on ? "Loaded" : (i == 0 ? "" : figures[i - 1].tag), false, on);
   }
   if (note)
-    uiTextCentered(UI_FONT_BODY, 240, 412, note, COLOUR_NOTE);
-  else
-    menuKeysHint(414, "choose");
+    menuLookHelp(note, nullptr, true);
+  else if (!figureCount)  // nothing to pick yet: where figures come from
+    menuLookHelp("No figures yet. They come from the", "figures folder on the card.");
+  menuLookHints("select");
 }
 
 // Returns true when the stage changed (the menu then closes so the game can react).
@@ -577,7 +615,7 @@ static bool runFigureList() {
     return false;
   const bool ownCache = !panelCache;
   if (ownCache)
-    panelCache = (uint16_t *)heap_caps_malloc(CACHE_BYTES, MALLOC_CAP_SPIRAM);
+    panelCache = cacheAlloc();
   static int filesLastScan = 0;
   const uint32_t openedMs = millis();
   menuLoadingBegin(canvas, "Load figure", "Looking for figures on the card", "figure", "figures", filesLastScan, false);
@@ -593,10 +631,10 @@ static bool runFigureList() {
       selected = i;
   }
   const int total = figureCount + 1;
-  int scroll = selected >= SWITCH_VISIBLE_ROWS ? selected - SWITCH_VISIBLE_ROWS + 1 : 0;
+  int scroll = menuLookScroll(selected, FIGURE_ROWS, total);
   MenuKeys keys;
   menuKeysBegin(&keys);
-  drawFigureList(canvas, selected, scroll, figureCount ? nullptr : "No figures in /figures on the card", true);
+  drawFigureList(canvas, selected, scroll, nullptr, true);
   uiPush(canvas, 0, UI_H);
   bool changed = false, done = false;
   while (!done) {
@@ -608,8 +646,8 @@ static bool runFigureList() {
     int next = menuStep(selected, events, total);
     bool choose = (events & MENU_CHOOSE) != 0, back = (events & MENU_BACK) != 0;
     if (tapped) {
-      const int row = ty >= SWITCH_ROW_TOP ? (ty - SWITCH_ROW_TOP) / SWITCH_ROW_H : -1;
-      if (row >= 0 && row < SWITCH_VISIBLE_ROWS && scroll + row < total && tx >= 48 && tx < 432) {
+      const int row = ty >= MENU_ROW_TOP ? (ty - MENU_ROW_TOP) / MENU_LIST_ROW_H : -1;
+      if (row >= 0 && row < FIGURE_ROWS && scroll + row < total && tx >= MENU_BAR_X && tx < MENU_BAR_X + MENU_BAR_W) {
         next = scroll + row;
         choose = true;
       } else if (tapOutsidePanel(ty)) {
@@ -618,10 +656,7 @@ static bool runFigureList() {
     }
     if (next != selected) {
       selected = next;
-      if (selected < scroll)
-        scroll = selected;
-      if (selected >= scroll + SWITCH_VISIBLE_ROWS)
-        scroll = selected - SWITCH_VISIBLE_ROWS + 1;
+      scroll = menuLookScroll(selected, FIGURE_ROWS, total);
       drawFigureList(canvas, selected, scroll, nullptr, false);
       pushPanel(canvas, false);
     }
@@ -637,7 +672,7 @@ static bool runFigureList() {
       } else if (tamagoInsertFigure(figures[selected - 1].path)) {
         changed = done = true;
       } else {
-        drawFigureList(canvas, selected, scroll, "That is not a figure", false);
+        drawFigureList(canvas, selected, scroll, "That file is not a figure.", false);
         pushPanel(canvas, false);
         delay(NOTE_SHOWN_MS);
         drawFigureList(canvas, selected, scroll, nullptr, false);
@@ -655,31 +690,175 @@ static bool runFigureList() {
   return changed;
 }
 
+// ---- Load files via USB: the card as a USB drive ---------------------------------------------------------------------------------
+// The owner, 23 and 27 November: a row above Settings that opens the card on a PC as a folder, to copy games and downloads onto it.
+// B saves the game and starts the drive (usbdrive.cpp); the screen follows what the cable and the PC do. It ends with C (or hold C), or
+// 3 s after the PC ejects the drive: the USB port goes back to serial and the board restarts into the same game. The game is paused the
+// whole time.
+// The owner, 28 November: the same row in the Meets / On, Smart and Pix apps. Only this app has the drive, so those save their game and
+// restart into this one (board_games.h): menuRunUsbFor shows these screens before any game is loaded, the drive already starting, and
+// every way out restarts into the app that asked. In the Meets / On build of this file B on the first screen is that hand-over.
+enum UsbScreen { USB_INTRO, USB_STARTING, USB_NO_CARD, USB_NO_APP, USB_CABLE, USB_WAITING, USB_CONNECTED, USB_EJECTED };
+static bool usbForOtherApp = false;  // run for another app: its game is saved already
+
+static void drawUsbScreen(uint16_t *canvas, UsbScreen screen) {
+  UiDrawScope again([=](uint16_t *c) { drawUsbScreen(c, screen); });
+  uiSetTarget(canvas);
+  drawPanel(canvas, true);
+  menuLookTitle("Load files via USB");
+  switch (screen) {
+    case USB_INTRO:
+      menuLookEmpty("Use the card on a PC", "Plug the board into a computer to copy", "games and downloads onto the card.",
+                    "The game pauses until you finish.");
+      menuLookHints(MENU_CHOOSE_WORD, false);
+      break;
+    case USB_STARTING:
+      menuLookEmpty(usbForOtherApp ? "Starting..." : "Saving your game...", "");
+      break;
+    case USB_NO_CARD:
+      menuLookEmpty("No card found", "Put the microSD card in the board.");
+      menuLookHints(MENU_CHOOSE_WORD, false);
+      break;
+    // Every screen that can be left has "hold: back" and its filling box, as every menu has (the owner, 30 November); a short press
+    // of C does nothing here any more, so a drive in use is not ended by a brush of the key.
+    case USB_NO_APP:
+      menuLookEmpty("Not available", "The Tamagotchi app is not on this board.");
+      menuLookHints(nullptr, false);
+      break;
+    case USB_CABLE:
+      menuLookEmpty("Plug in the USB cable", "Connect the board to your computer.");
+      menuLookHelp("Hold C when you are done.");
+      menuLookHints(nullptr, false);
+      break;
+    case USB_WAITING:
+      menuLookEmpty("Waiting for the computer...", "The card will show up as a drive.");
+      menuLookHelp("Hold C when you are done.");
+      menuLookHints(nullptr, false);
+      break;
+    case USB_CONNECTED:
+      menuLookEmpty("Connected", "Copy your games and downloads onto", "the drive, then eject it on the computer.");
+      menuLookHelp("Hold C when you are done.");
+      menuLookHints(nullptr, false);
+      break;
+    case USB_EJECTED:
+      menuLookEmpty("Safe to unplug", "Back to your game in a moment.");
+      break;
+  }
+}
+
+static void runUsbDrive(uint16_t *canvas) {
+  UsbScreen screen = usbForOtherApp ? USB_STARTING : USB_INTRO, shown = screen;
+  bool driving = false, startNow = usbForOtherApp;  // for another app: no first screen, it was chosen in that app's menu
+  uint32_t checkedAt = 0, ejectedAt = 0;
+  MenuKeys keys;
+  menuKeysBegin(&keys);
+  drawUsbScreen(canvas, screen);
+  pushPanel(canvas, true);
+  for (;;) {
+    if (!driving)
+      serviceSerial(canvas);  // (the serial port is the drive's once it runs)
+    const uint8_t events = menuKeysPoll(&keys);
+    int tx = 0, ty = 0;
+    const bool tapped = pollTap(&tx, &ty);
+    const bool quit = (events & MENU_BACK) || (tapped && tapOutsidePanel(ty));  // C held, as in every menu
+    if (!driving) {
+      if (quit) {
+#ifndef TAMA_APP_MEETS
+        if (usbForOtherApp)
+          lifecycleDriveEnd("C before the drive started");  // back into the app that asked; does not return
+#endif
+        return;
+      }
+      if (startNow || (events & MENU_CHOOSE)) {
+        startNow = false;
+        screen = USB_STARTING;
+        drawUsbScreen(canvas, screen);
+        pushPanel(canvas, true);
+        shown = screen;
+#ifdef TAMA_APP_MEETS
+        lifecycleDriveHandOver();  // saves and restarts into the Tamagotchi app; back here only when that app is missing
+        screen = USB_NO_APP;
+#else
+        if (lifecycleDriveBegin())
+          driving = true;
+        else
+          screen = USB_NO_CARD;
+#endif
+      }
+    } else {
+#ifndef TAMA_APP_MEETS
+      if (quit)
+        lifecycleDriveEnd("C");  // does not return
+      if (millis() - checkedAt > 300) {  // the power chip is asked a few times a second, not on every pass
+        checkedAt = millis();
+        const bool cable = usbDriveCablePlugged();
+        screen = usbDriveEjected() ? USB_EJECTED : usbDriveHostSeen() ? USB_CONNECTED : cable ? USB_WAITING : USB_CABLE;
+        // Done without C (the owner, 27 November: back to the game by itself): a few seconds after the PC ejected the drive. (Leaving when
+        // the cable came out was tried and taken out the same day: it ended a session a second after the PC opened the drive.)
+        if (screen == USB_EJECTED && !ejectedAt)
+          ejectedAt = millis();
+        if (ejectedAt && millis() - ejectedAt > 3000)
+          lifecycleDriveEnd("ejected");  // does not return
+      }
+#endif
+    }
+    if (screen != shown) {
+      shown = screen;
+      drawUsbScreen(canvas, screen);
+      pushPanel(canvas, true);
+    }
+    delay(6);
+  }
+}
+
+#ifndef TAMA_APP_MEETS
+void menuRunUsbFor(uint8_t from) {
+  if (!lifecycleDriveFor(from)) {  // the app that asked is gone from the chip: this app starts as usual
+    Serial.printf("[usb] the drive was asked for by app %u, which is not on the chip\n", (unsigned)from);
+    return;
+  }
+  uint16_t *canvas = uiCanvasAlloc();
+  if (!canvas)
+    lifecycleDriveEnd("no memory for the screen");  // back into the app that asked
+  Serial.printf("[usb] Load files via USB for the %s app\n",
+                from == BOARD_USB_FROM_MEETS ? "Meets / On" : from == BOARD_USB_FROM_SMART ? "Smart" : "Pix");
+  usbForOtherApp = true;
+  runUsbDrive(canvas);  // every way out restarts the board
+  lifecycleDriveEnd("left");
+}
+#endif
+
 // The menu is short (the owner's layout, 19 November): Game selection, then the running game's own things (its pierces and
-// downloads, figures, test mode: none for a game without any), then Settings, Emulation settings and Power off. Settings is a
-// page of its own with the board's settings.
+// downloads, figures, test mode: none for a game without any), then Settings, Power off and Back. Settings is a page of its own
+// with the board's settings. It has no "Time" and no "Manually select time" any more (the owner, 24 November: every game keeps the
+// time set in it, boardtime.cpp; "Manually select time" had been a page of its own, "Emulation settings").
 enum SettingsRow {
   ROW_GAME,
   ROW_DOWNLOADS,  // P's (VDP pierces are among them), iD L, iD and 4U, from the card only
   ROW_FIGURE,     // Tama-Go only: the figure stage
+  ROW_USB,        // "Load files via USB": the card as a drive on a PC (above Settings: the owner, 27 November)
   ROW_SETTINGS,   // opens the settings page
-  ROW_EMULATION,  // every game: its own page of emulation settings (today: Manually select time)
   ROW_POWER_OFF,
+  ROW_CLOSE,      // "Back": on with the game, as holding C does (the owner, 24 November: a row for it in every app's menu, the last one)
   // the settings page
   ROW_SCREEN,  // the toy's own screen sleep; the Tama-Go and first-generation games get the board's one-minute timer
   ROW_BRIGHTNESS,
   ROW_VOLUME,  // for every game (one setting for the board, as in the Smart and Pix apps)
+  ROW_TOUCH_OFF,  // the 4U and 4U+ only: "Disable touch screen", no store point from a finger on the screen (the owner, 28 November)
   ROW_BEZEL,
   ROW_BEZEL_LEVEL,
   ROW_BEZEL_SHARED,  // the border and its brightness for this game only, or one for every game
-  ROW_TIME,  // every game: the board's clock (the RTC), set here
-  ROW_SETUP,
+  ROW_MENU_COLOUR,   // the selection's colour in every app's menus (board_menu_look.h; the owner, 29 November)
+  ROW_SHAKE_SHOT,    // shake twice for a screenshot, on or off (shake.h; the owner, 30 November); only on a board with the motion sensor
+  ROW_DIRECTION,  // the screen's direction (the first-run setup's first step again)
+  ROW_TOUCH_CAL,  // the touch calibration, under it (the owner, 30 November); only while the touch screen is in use (TOUCH_FEATURE)
+  ROW_TUTORIAL,   // the short tour of the first start again (tutorial.h)
   ROW_BACK,
   ROW_COUNT
 };
 constexpr int FIRST_SETTINGS_ROW = ROW_SCREEN;
 static bool onSettingsPage = false;
-static int scrollTop = 0;  // the first row shown when there are more than MAX_SHOWN_ROWS
+static int scrollTop = 0;  // the first row shown when the page has more rows than fit
 static bool powerOffArmed = false;  // "Power off" was pressed once: B again does it
 static bool downloadsAvailable = false;  // looked up once each time the menu opens: it asks the card
 
@@ -693,6 +872,12 @@ static void buildVisibleRows() {
     if (r == ROW_FIGURE && !(game.isTamago && tamagoHasFigures()))
       continue;
     if (r == ROW_DOWNLOADS && !downloadsAvailable)
+      continue;
+    if (r == ROW_TOUCH_OFF && !gameIs4U())
+      continue;
+    if (r == ROW_TOUCH_CAL && !TOUCH_FEATURE)
+      continue;
+    if (r == ROW_SHAKE_SHOT && !shakeAvailable())
       continue;
     visibleRows[visibleCount++] = r;
   }
@@ -716,36 +901,57 @@ static bool downloadsHavePierces() {
   return gameIsPs();
 }
 
-// Eight rows have to fit above the help text at y 388; with more, the list scrolls.
-constexpr int MAX_SHOWN_ROWS = 8;
+// The menu's own page has room for all its rows; the settings page shows MENU_LIST_ROWS and scrolls, the selection in the middle.
 static int settingsRowH() {
-  return visibleCount > 6 ? 30 : SETTINGS_ROW_H;  // seven rows at 34 reach the help text
+  return onSettingsPage ? MENU_LIST_ROW_H : MENU_PAGE_ROW_H;
 }
 static int shownRows() {
-  return min(visibleCount, MAX_SHOWN_ROWS);
+  return min(visibleCount, onSettingsPage ? MENU_LIST_ROWS : 6);
 }
 static void keepSelectionShown(int selected) {
-  if (selected < scrollTop)
-    scrollTop = selected;
-  if (selected >= scrollTop + shownRows())
-    scrollTop = selected - shownRows() + 1;
+  scrollTop = menuLookScroll(selected, shownRows(), visibleCount);
+}
+
+// The word over the B key: the same on every row (board_menu_look.h).
+static const char *rowKeyWord(int) {
+  return MENU_CHOOSE_WORD;
+}
+
+// The game's name as the game list gives it on a row of its own ("P's", "iD L 15th", "ON Fairy"), not its file's ("ps_en"): the
+// owner, 24 November. A game the list knows by its file alone (a classic, a Meets build it has no name for) keeps that.
+static const char *gameTitle() {
+  static BoardGame named;
+  static uint32_t namedHash = 0;
+  static bool isNamed = false;
+  if (game.profile < 0)
+    return gameName();
+  if (!isNamed || namedHash != game.hash) {
+    const char *title = ROM_PROFILES[game.profile].title;
+    uint32_t build = 0;  // which Meets or On it is: the word the card scan reads from the file, here from the loaded ROM
+    if (game.isMeets && E && E->ovl[0])
+      memcpy(&build, E->ovl[0] + BOARD_MEETS_BUILD_OFFSET, sizeof build);
+    boardGameFill(&named, title, game.path, boardGameGroup(title, game.path, nullptr, build), build);
+    namedHash = game.hash;
+    isNamed = true;
+  }
+  return named.full[0] ? named.full : gameName();
 }
 
 static void drawSettings(uint16_t *canvas, int selected, bool full) {
+  UiDrawScope again([=](uint16_t *c) { drawSettings(c, selected, full); });
   uiSetTarget(canvas);
   drawPanel(canvas, full);
-  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, onSettingsPage ? "Settings" : "Menu", UI_WHITE);
-  uiTextCentered(UI_FONT_SMALL, 240, 134, gameName(), UI_DIM);
+  menuLookTitle(onSettingsPage ? "Settings" : gameTitle());  // the menu is the game's: its name is the title, and is said once
 
   static const char *const LABELS[ROW_COUNT] = {
-      "Game selection", "Downloads", "Load figure", "Settings", "Emulation settings", "Power off",
-      "Screen", "Brightness", "Volume", "Border", "Border brightness", "Border for", "Time", TOUCH_FEATURE ? "Screen & touch setup" : "Screen direction", "Back"};
+      "Game selection", "Downloads", "Load figure", "Load files via USB", "Settings", "Power off", "Back",
+      "Screen", "Brightness", "Volume", "Disable touch screen", "Border", "Border brightness", "Border for", "Menu colour",
+      "Shake screenshot", "Screen direction", "Touch calibration", "Tutorial", "Back"};
   keepSelectionShown(selected);
+  const int rowH = settingsRowH();
+  menuLookScrollBar(SETTINGS_ROW_TOP, shownRows() * rowH, shownRows(), visibleCount, scrollTop);
   for (int i = scrollTop; i < scrollTop + shownRows(); i++) {
     const int row = visibleRows[i];
-    const int top = SETTINGS_ROW_TOP + (i - scrollTop) * settingsRowH(), baseline = top + 22;
-    if (i == selected)
-      uiFillRound(48, top, 384, 30, 12, COLOUR_SELECTION, 16);
     char value[24] = "";
     const char *label = row == ROW_DOWNLOADS && downloadsHavePierces() ? "Pierces & downloads" : LABELS[row];
     switch (row) {
@@ -754,15 +960,12 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
         if (!path[0]) {
           snprintf(value, sizeof value, "None");
         } else {
-          char label[FIGURE_NAME_MAX];
-          romLabelOf(path, label, sizeof label);
-          snprintf(value, sizeof value, "%.20s", label);
+          char figure[FIGURE_NAME_MAX];
+          romLabelOf(path, figure, sizeof figure);
+          snprintf(value, sizeof value, "%.20s", figure);
         }
         break;
       }
-      case ROW_GAME:
-        snprintf(value, sizeof value, "%s", gameName());
-        break;
       case ROW_SCREEN:
         snprintf(value, sizeof value, "%s", gameSettings.screenMode == SCREEN_ALWAYS_ON ? "Always on" : "Timer");
         break;
@@ -772,8 +975,11 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
       case ROW_VOLUME:
         snprintf(value, sizeof value, "%s", audioVolumeName());
         break;
+      case ROW_TOUCH_OFF:
+        snprintf(value, sizeof value, "%s", gameSettings.touchOff ? "Yes" : "No");
+        break;
       case ROW_BEZEL:
-        snprintf(value, sizeof value, "%s", BEZEL_NAMES[bezelTheme]);
+        snprintf(value, sizeof value, "%s", bezelName());
         break;
       case ROW_BEZEL_LEVEL:
         snprintf(value, sizeof value, "%d%%", BEZEL_LEVELS[bezelLevel]);
@@ -781,83 +987,148 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
       case ROW_BEZEL_SHARED:
         snprintf(value, sizeof value, "%s", gameBorderShared() ? "All games" : "This game");
         break;
-      case ROW_TIME:
-        boardTimeText(value, sizeof value);
+      case ROW_MENU_COLOUR:
+        snprintf(value, sizeof value, "%s", menuLookAccentName());
+        break;
+      case ROW_SHAKE_SHOT:
+        snprintf(value, sizeof value, "%s", shakeEnabled() ? "On" : "Off");
+        break;
+      case ROW_DIRECTION:
+        snprintf(value, sizeof value, "%s", boardRotationFlipped() ? "Flipped" : "Normal");
         break;
       case ROW_POWER_OFF:
         if (powerOffArmed)
-          snprintf(value, sizeof value, "B to confirm");
+          snprintf(value, sizeof value, "Press B again");
         break;
     }
-    // a long value (a game's file name) is cut to the room right of the label, never drawn over it
-    const int room = 412 - (76 + uiTextWidth(UI_FONT_BODY, label) + 16);
-    size_t length = strlen(value);
-    if (uiTextWidth(UI_FONT_BODY, value) > room) {
-      while (length > 0) {
-        snprintf(value + length - 1, sizeof value - (length - 1), "...");
-        length--;
-        if (uiTextWidth(UI_FONT_BODY, value) <= room)
-          break;
-      }
-    }
-    uiText(UI_FONT_BODY, 76, baseline, label, UI_WHITE);
-    uiTextRight(UI_FONT_BODY, 412, baseline, value, row == ROW_POWER_OFF ? COLOUR_WARNING : COLOUR_VALUE);
+    // (a long value, a figure's file name, is cut to the room right of the label: menuLookRow)
+    menuLookRow(SETTINGS_ROW_TOP + (i - scrollTop) * rowH, rowH, i == selected, label, value, row == ROW_POWER_OFF && powerOffArmed);
   }
-
-  switch (visibleRows[selected]) {
-    case ROW_FIGURE:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Pick a figure from /figures.", UI_DIM);
-      break;
-    case ROW_GAME:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Pick another Tamagotchi.", UI_DIM);
-      break;
-    case ROW_SCREEN:
-      uiTextCentered(UI_FONT_SMALL, 240, 388,
-                     gameSettings.screenMode == SCREEN_ALWAYS_ON ? "Screen stays on."
-                     : (game.isTamago || game.isE0c6)            ? "Off after a minute with no key."
-                                                                 : "Screen turns off on its own.",
-                     UI_DIM);
-      break;
-    case ROW_BRIGHTNESS:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Screen brightness.", UI_DIM);
-      break;
-    case ROW_VOLUME:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Volume.", UI_DIM);
-      break;
-    case ROW_BEZEL:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "The border around the screen.", UI_DIM);
-      break;
-    case ROW_BEZEL_LEVEL:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Border brightness.", UI_DIM);
-      break;
-    case ROW_BEZEL_SHARED:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, gameBorderShared() ? "Same border on every game." : "Each game keeps its own border.", UI_DIM);
-      break;
-    case ROW_TIME:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Set the clock.", UI_DIM);
-      break;
-    case ROW_EMULATION:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Clock options.", UI_DIM);
-      break;
-    case ROW_SETUP:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, TOUCH_FEATURE ? "Screen direction and touch." : "Flip the screen.", UI_DIM);
-      break;
-    case ROW_DOWNLOADS:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, downloadsHavePierces() ? "Add pierces and downloads." : "Add downloads.", UI_DIM);
-      break;
-    case ROW_SETTINGS:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Screen, volume, border and clock.", UI_DIM);
-      break;
-    case ROW_BACK:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Go back.", UI_DIM);
-      break;
-    default:
-      uiTextCentered(UI_FONT_SMALL, 240, 388, "Save and turn off. B turns it back on.", UI_DIM);
-  }
-  menuKeysHint(FOOTER_Y, "change");
+  // nothing under the rows: a row's name and value say what it is (the owner, 24 November: no describing lines)
+  menuLookHints(rowKeyWord(visibleRows[selected]));
 }
 
 // Changes the setting of a row; returns true when the frame behind the panel has to be redrawn (the bezel preview).
+// ---- Border: a list like Game selection, with the selected border's picture (the owner, 26 November) -----------------------------
+// "None", then the borders on the card (/borders/*.bdr, put there by the web app). The picture is the whole panel drawn small, the game's
+// square dark in the middle, at the chosen border brightness.
+static char borderNames[BEZEL_CARD_MAX][BEZEL_CARD_NAME];
+static int borderCount = 0;
+
+static void drawBorderPicture(uint16_t *canvas, int selected) {
+  constexpr int S = BOARD_PREVIEW_SIZE;
+  const bool have = selected > 0 && bezelPeek(borderNames[selected - 1]);
+  for (int y = 0; y < S; y++) {
+    if (PREVIEW_Y + y < uiClipTop() || PREVIEW_Y + y >= uiClipBottom())
+      continue;
+    uint16_t *row = canvas + (size_t)(PREVIEW_Y + y) * UI_W + PREVIEW_X;
+    const int py = y * LCD_HEIGHT / S;
+    for (int x = 0; x < S; x++) {
+      const int px = x * LCD_WIDTH / S;
+      const bool game = px >= LCD_X0 && px < LCD_X0 + LCD_PX && py >= LCD_Y0 && py < LCD_Y0 + LCD_PX;
+      row[x] = game ? 0x2104 : have ? bezelDim(bezelPeekPixel(px, py)) : 0;
+    }
+  }
+  uiStrokeRound(PREVIEW_X, PREVIEW_Y, S, S, MENU_BAR_RADIUS, 2, MENU_TRACK, 16);
+  if (!have)
+    uiText(UI_FONT_SMALL, PREVIEW_X + 12, PREVIEW_Y + S - 20, selected ? "Can't read" : "No border", MENU_QUIET);
+}
+
+static void drawBorderList(uint16_t *canvas, int selected, int scroll, bool full) {
+  UiDrawScope again([=](uint16_t *c) { drawBorderList(c, selected, scroll, full); });
+  const int total = borderCount + 1;
+  uiSetTarget(canvas);
+  drawPanel(canvas, full);
+  menuLookTitle("Border");
+  menuLookScrollBar(SWITCH_ROW_TOP, SWITCH_VISIBLE_ROWS * SWITCH_ROW_H - 8, SWITCH_VISIBLE_ROWS, total, scroll);
+  drawBorderPicture(canvas, selected);
+  for (int r = 0; r < SWITCH_VISIBLE_ROWS && scroll + r < total; r++) {
+    const int i = scroll + r, top = SWITCH_ROW_TOP + r * SWITCH_ROW_H, baseline = menuLookBaseline(top, MENU_GAME_BAR_H);
+    const bool on = i == selected;
+    const char *name = i == 0 ? "None" : borderNames[i - 1];
+    const bool inUse = i == 0 ? bezelTheme == 0 : (bezelTheme == BEZEL_CARD && !strcmp(name, bezelCardName()));
+    const char *tag = inUse ? "In use" : "";
+    if (on)
+      menuLookBar(top, MENU_GAME_BAR_H, false, SWITCH_ROW_X, SWITCH_ROW_W);
+    const int tagW = tag[0] ? uiTextWidth(UI_FONT_SMALL, tag) + 10 : 0;
+    char cut[BEZEL_CARD_NAME + 4];
+    menuLookFit(UI_FONT_BODY, name, MENU_RIGHT - MENU_GAME_TEXT_X - tagW, cut, sizeof cut);
+    uiText(UI_FONT_BODY, MENU_GAME_TEXT_X, baseline, cut, on ? MENU_ON_ACCENT : MENU_TEXT);
+    uiTextRight(UI_FONT_SMALL, MENU_RIGHT, baseline - 1, tag, on ? MENU_ON_ACCENT : MENU_QUIET);
+  }
+  menuLookHints(MENU_CHOOSE_WORD);
+}
+
+// Returns true when another border was chosen (it is saved: this game's, or every game's, as the Border for setting says).
+static bool runBorderList(uint16_t *canvas) {
+  borderCount = bezelCardList(borderNames, BEZEL_CARD_MAX);
+  const int total = borderCount + 1;
+  int selected = 0;
+  for (int i = 0; i < borderCount; i++)
+    if (bezelTheme == BEZEL_CARD && !strcmp(borderNames[i], bezelCardName()))
+      selected = i + 1;
+  int scroll = menuLookScroll(selected, SWITCH_VISIBLE_ROWS, total);
+  MenuKeys keys;
+  menuKeysBegin(&keys);
+  drawBorderList(canvas, selected, scroll, false);
+  pushWithTitle(canvas);
+  Serial.printf("[settings] border list: %d on the card\n", borderCount);
+  bool changed = false, done = false;
+  while (!done) {
+    serviceSerial(canvas);
+    const uint8_t events = menuKeysPoll(&keys);
+    int tx = 0, ty = 0;
+    const bool tapped = pollTap(&tx, &ty);
+    int next = menuStep(selected, events, total);
+    bool choose = (events & MENU_CHOOSE) != 0, back = (events & MENU_BACK) != 0;
+    if (tapped) {
+      const int row = ty >= SWITCH_ROW_TOP ? (ty - SWITCH_ROW_TOP) / SWITCH_ROW_H : -1;
+      if (row >= 0 && row < SWITCH_VISIBLE_ROWS && scroll + row < total && tx >= SWITCH_ROW_X && tx < SWITCH_ROW_X + SWITCH_ROW_W) {
+        next = scroll + row;
+        choose = true;
+      } else if (tapOutsidePanel(ty)) {
+        back = true;
+      }
+    }
+    if (next != selected) {
+      selected = next;
+      scroll = menuLookScroll(selected, SWITCH_VISIBLE_ROWS, total);
+      drawBorderList(canvas, selected, scroll, false);
+      pushPanel(canvas, false);
+    }
+    if (back) {
+      done = true;
+    } else if (choose) {
+      const uint8_t before = bezelTheme;
+      const String nameBefore = bezelCardName();
+      if (selected == 0) {
+        bezelTheme = 0;
+      } else {
+        // A border is 166 KB: the kept panel gives its memory up for it first, and comes back afterwards if there is room.
+        const bool hadCache = panelCache != nullptr;
+        free(panelCache);
+        panelCache = nullptr;
+        const bool loaded = bezelLoadCard(borderNames[selected - 1]);
+        if (hadCache)
+          panelCache = cacheAlloc();
+        if (!loaded) {
+          drawBorderList(canvas, selected, scroll, true);  // (the kept panel went: drawn in full)
+          pushPanel(canvas, true);
+          continue;  // not a border file: the picture already says so
+        }
+      }
+      changed = bezelTheme != before || nameBefore != bezelCardName();
+      bezelDirty = true;
+      gameSaveBorder("bez", bezelTheme);
+      gameSaveBorderName(bezelCardName());
+      Serial.printf("[settings] border: %s\n", bezelName());
+      done = true;
+    }
+    delay(6);
+  }
+  return changed;
+}
+
 static bool changeSetting(int row) {
   switch (row) {
     case ROW_SCREEN:
@@ -869,19 +1140,18 @@ static bool changeSetting(int row) {
     case ROW_BRIGHTNESS:
       gameSettings.brightness =
           gameSettings.brightness >= BRIGHTNESS_MAX ? BRIGHTNESS_MIN : gameSettings.brightness + 1;
-      gfx->setBrightness((uint8_t)(gameSettings.brightness * 51));
+      gfx->setBrightness(displayBrightnessFull());
       gameSaveSetting("brt", gameSettings.brightness);
       Serial.printf("[settings] brightness: %d%%\n", gameSettings.brightness * 20);
       return false;
     case ROW_VOLUME:
       audioNextVolume();
       return false;
-    case ROW_BEZEL:
-      bezelTheme = (uint8_t)((bezelTheme + 1) % BEZEL_COUNT);
-      bezelDirty = true;
-      gameSaveBorder("bez", bezelTheme);
-      Serial.printf("[settings] border: %s\n", BEZEL_NAMES[bezelTheme]);
-      return true;
+    case ROW_TOUCH_OFF:
+      gameSettings.touchOff = gameSettings.touchOff ? 0 : 1;
+      gameSaveSetting("tch", gameSettings.touchOff);
+      Serial.printf("[settings] touch screen: %s\n", gameSettings.touchOff ? "disabled" : "on (default)");
+      return false;
     case ROW_BEZEL_LEVEL:
       bezelLevel = (uint8_t)((bezelLevel + 1) % BEZEL_LEVEL_COUNT);
       bezelDirty = true;
@@ -892,15 +1162,25 @@ static bool changeSetting(int row) {
       gameSetBorderShared(!gameBorderShared());
       Serial.printf("[settings] border for: %s\n", gameBorderShared() ? "all games" : "this game");
       return false;
+    case ROW_MENU_COLOUR:
+      menuLookSetAccent((menuAccentIndex + 1) % MENU_ACCENT_COUNT);
+      prefs.putUChar(MENU_ACCENT_KEY, menuAccentIndex);
+      Serial.printf("[settings] menu colour: %s\n", menuLookAccentName());
+      return true;  // everything in the new colour
+    case ROW_SHAKE_SHOT:
+      shakeSetEnabled(!shakeEnabled());
+      Serial.printf("[settings] shake screenshot: %s\n", shakeEnabled() ? "on" : "off");
+      return false;
     default:
       return false;
   }
 }
 
-// A key that moves the selection or changes a value: only the row left, the row selected and the help text are drawn and pushed.
+// A key that moves the selection or changes a value: only the row left, the row selected and the foot (the help text and the key
+// hints: B's word goes with the row) are drawn and pushed.
 // The whole strip took 70 ms a press (25 ms drawing, 44 ms pushing 316 rows), and the menu felt laggy (the owner, 19 November).
 static void redrawChangedRows(uint16_t *canvas, int before, int selected) {
-  constexpr int HELP_TOP = 370, HELP_BOTTOM = 414;  // the help lines at 388 and 404; the key hint under them never changes
+  constexpr int HELP_TOP = MENU_FOOT_TOP, HELP_BOTTOM = MENU_KEPT_BOTTOM;
   const int bands[3][2] = {
       {SETTINGS_ROW_TOP + (before - scrollTop) * settingsRowH(), SETTINGS_ROW_TOP + (before - scrollTop + 1) * settingsRowH()},
       {SETTINGS_ROW_TOP + (selected - scrollTop) * settingsRowH(), SETTINGS_ROW_TOP + (selected - scrollTop + 1) * settingsRowH()},
@@ -916,105 +1196,11 @@ static void redrawChangedRows(uint16_t *canvas, int before, int selected) {
   uiClipRows(0, UI_H);
 }
 
-// ---- emulation settings: a page of tick boxes, one row per setting -----------------------------------------------------------------
-
-struct EmulationRow {
-  const char *label;
-  bool (*isOn)();
-  void (*toggle)();
-  const char *help1, *help2;  // shown under the list for the selected row
-};
-
-static bool manualTimeOn() {
-  return !gameSettings.followTime;
-}
-static void manualTimeToggle() {
-  gameSettings.followTime = gameSettings.followTime ? 0 : 1;
-  gameSaveSetting("mts", gameSettings.followTime ? 0 : 1);
-  boardTimeResyncRequest();
-  Serial.printf("[settings] manually select time: %s\n", gameSettings.followTime ? "off (the board's clock sets the game)" : "on");
-}
-
-static const EmulationRow EMULATION_ROWS[] = {
-    {"Manually select time", manualTimeOn, manualTimeToggle, "Off: uses the board's clock.", "On: set the time in the game."},
-};
-constexpr int EMULATION_ROW_COUNT = sizeof EMULATION_ROWS / sizeof EMULATION_ROWS[0];  // the Back row follows them
-
-static void drawEmulationSettings(uint16_t *canvas, int selected, bool full) {
-  uiSetTarget(canvas);
-  drawPanel(canvas, full);
-  uiTextCentered(UI_FONT_HEAD, 240, TITLE_Y, "Emulation settings", UI_WHITE);
-  uiTextCentered(UI_FONT_SMALL, 240, 134, gameName(), UI_DIM);
-  for (int i = 0; i <= EMULATION_ROW_COUNT; i++) {
-    const int top = SETTINGS_ROW_TOP + i * SETTINGS_ROW_H, baseline = top + 22;
-    if (i == selected)
-      uiFillRound(48, top, 384, 30, 12, COLOUR_SELECTION, 16);
-    if (i == EMULATION_ROW_COUNT) {
-      uiText(UI_FONT_BODY, 76, baseline, "Back", UI_WHITE);
-      continue;
-    }
-    uiText(UI_FONT_BODY, 76, baseline, EMULATION_ROWS[i].label, UI_WHITE);
-    uiStrokeRound(390, top + 4, 22, 22, 5, 2, UI_WHITE, 16);  // the tick box
-    if (EMULATION_ROWS[i].isOn())
-      uiFillRound(395, top + 9, 12, 12, 3, COLOUR_VALUE, 16);
-  }
-  if (selected < EMULATION_ROW_COUNT) {
-    uiTextCentered(UI_FONT_SMALL, 240, 388, EMULATION_ROWS[selected].help1, UI_DIM);
-    uiTextCentered(UI_FONT_SMALL, 240, 404, EMULATION_ROWS[selected].help2, UI_DIM);
-  }
-  menuKeysHint(FOOTER_Y, "change");
-}
-
-// Shares the menu's canvas and panel cache; the caller redraws everything afterwards.
-static void runEmulationSettings(uint16_t *canvas) {
-  int selected = 0;
-  MenuKeys keys;
-  menuKeysBegin(&keys);
-  drawEmulationSettings(canvas, selected, false);  // on the menu's kept panel: only the title and rows change
-  pushWithTitle(canvas);
-  bool done = false;
-  while (!done) {
-    serviceSerial(canvas);
-    const uint8_t events = menuKeysPoll(&keys);
-    int tx = 0, ty = 0;
-    const bool tapped = pollTap(&tx, &ty);
-
-    bool change = (events & MENU_CHOOSE) != 0, back = (events & MENU_BACK) != 0, redraw = false;
-    if (events & (MENU_DOWN | MENU_UP)) {
-      selected = menuStep(selected, events, EMULATION_ROW_COUNT + 1);
-      redraw = true;
-    }
-    if (tapped) {
-      const int row = ty >= SETTINGS_ROW_TOP ? (ty - SETTINGS_ROW_TOP) / SETTINGS_ROW_H : -1;
-      if (row >= 0 && row <= EMULATION_ROW_COUNT && tx >= 48 && tx < 432) {
-        selected = row;
-        change = redraw = true;
-      } else if (tapOutsidePanel(ty)) {
-        back = true;
-      }
-    }
-    if (change) {
-      if (selected < EMULATION_ROW_COUNT)
-        EMULATION_ROWS[selected].toggle();
-      else
-        back = true;
-      redraw = true;
-    }
-    if (back) {
-      done = true;
-    } else if (redraw) {
-      drawEmulationSettings(canvas, selected, false);
-      pushPanel(canvas, false);
-    }
-    delay(6);
-  }
-}
-
 bool menuRunGameList(SwitchRequest *request, bool openedFromSmart, bool openedFromPix) {
   uint16_t *canvas = uiCanvasAlloc();
   if (!canvas)
     return false;
-  panelCache = (uint16_t *)heap_caps_malloc(CACHE_BYTES, MALLOC_CAP_SPIRAM);
+  panelCache = cacheAlloc();
   listFromSmart = openedFromSmart;
   listFromPix = openedFromPix && !openedFromSmart;
   const bool picked = runGameList(canvas, request, false);
@@ -1029,7 +1215,7 @@ bool menuRun(SwitchRequest *request) {
   uint16_t *canvas = uiCanvasAlloc();
   if (!canvas)
     return false;
-  panelCache = (uint16_t *)heap_caps_malloc(CACHE_BYTES, MALLOC_CAP_SPIRAM);
+  panelCache = cacheAlloc();
   audioSilence();
   powerOffArmed = false;
   downloadsAvailable = dlcAvailable();  // before the rows are chosen: the Downloads row needs it
@@ -1061,7 +1247,7 @@ bool menuRun(SwitchRequest *request) {
       powerOffArmed = false;
     }
     if (tapped) {
-      if (ty >= SETTINGS_ROW_TOP && ty < SETTINGS_ROW_TOP + settingsRowH() * shownRows() && tx >= 48 && tx < 432) {
+      if (ty >= SETTINGS_ROW_TOP && ty < SETTINGS_ROW_TOP + settingsRowH() * shownRows() && tx >= MENU_BAR_X && tx < MENU_BAR_X + MENU_BAR_W) {
         selected = scrollTop + (ty - SETTINGS_ROW_TOP) / settingsRowH();
         change = redraw = true;
       } else if (tapOutsidePanel(ty)) {
@@ -1075,6 +1261,12 @@ bool menuRun(SwitchRequest *request) {
           done = true;  // the game goes on with the figure on the stage
         menuKeysBegin(&keys);
         redrawAll = true;
+      } else if (row == ROW_USB) {
+        runUsbDrive(canvas);  // backing out returns here (finishing restarts the board)
+        menuKeysBegin(&keys);
+        redrawAll = true;
+      } else if (row == ROW_CLOSE) {
+        back = true;  // the menu's own Back: closes it
       } else if (row == ROW_SETTINGS || row == ROW_BACK) {
         openPage(row == ROW_SETTINGS, &selected);
         newTitle = true;
@@ -1097,21 +1289,21 @@ bool menuRun(SwitchRequest *request) {
           powerOffArmed = true;  // the first press asks, the second switches off
         else
           lifecyclePowerOff();
-      } else if (row == ROW_TIME) {
-        if (timeSetRun(canvas, false))
-          boardTimeResyncRequest();
+      } else if (row == ROW_BEZEL) {
+        runBorderList(canvas);  // backing out returns here
         menuKeysBegin(&keys);
-        redrawAll = true;
-      } else if (row == ROW_EMULATION) {
-        runEmulationSettings(canvas);
-        menuKeysBegin(&keys);
-        newTitle = true;  // the page drew on the kept panel
+        redrawAll = true;  // the border preview behind the panel may have changed
       } else if (row == ROW_DOWNLOADS) {
         dlcMenuRun(canvas);  // backing out returns here
         menuKeysBegin(&keys);
         redrawAll = true;
-      } else if (row == ROW_SETUP) {
-        setupWizardRun(canvas);  // takes over the panel
+      } else if (row == ROW_DIRECTION || row == ROW_TOUCH_CAL || row == ROW_TUTORIAL) {
+        if (row == ROW_DIRECTION)
+          setupDirectionRun(canvas);  // takes over the panel
+        else if (row == ROW_TOUCH_CAL)
+          calibrationRun(canvas);
+        else
+          tutorialRun(canvas);
         buttonsReloadRotation();
         bezelDirty = true;
         menuKeysBegin(&keys);
@@ -1161,7 +1353,59 @@ bool menuRun(SwitchRequest *request) {
   return picked;
 }
 
-constexpr uint32_t HOLD_TO_OPEN_MS = 2000;
+constexpr uint32_t LOOK_AGAIN_MS = 4000;  // how often the card is looked at while there is no game
+
+static void drawNoGame(uint16_t *canvas, bool cardReadable) {
+  UiDrawScope again([=](uint16_t *c) { drawNoGame(c, cardReadable); });
+  uiSetTarget(canvas);
+  drawPanel(canvas, true);
+  menuLookTitle("Game selection");
+  if (cardReadable)
+    menuLookEmpty("No ROMs found", "on the microSD card.", "Add them with the web app.");
+  else
+    menuLookEmpty("MicroSD card is required", "Put one in to add your ROMs.");
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, "menu", MENU_QUIET);
+}
+
+bool menuRunNoGame(SwitchRequest *request, bool cardReadable) {
+  static int shown = -1;  // what is on the panel: drawn again only when it changes
+  static bool keysReady = false;
+  static MenuKeys keys;
+  if (!keysReady) {
+    menuKeysBegin(&keys);
+    keysReady = true;
+  }
+  listCardSeen = cardReadable;
+  if (shown != (int)cardReadable) {
+    uint16_t *canvas = uiCanvasAlloc();
+    if (canvas) {
+      boardLoadingForget();
+      drawNoGame(canvas, cardReadable);
+      uiPush(canvas, 0, UI_H);
+      uiCanvasFree(canvas);
+      shown = (int)cardReadable;
+      Serial.printf("[launcher] no game: %s\n", cardReadable ? "no ROM on the card" : "no card");
+    }
+  }
+  const uint32_t t0 = millis();
+  while (millis() - t0 < LOOK_AGAIN_MS) {
+    consolePollWhileWaitingForRom();
+    if (menuKeysPoll(&keys) & (MENU_CHOOSE | MENU_BACK)) {
+      const bool picked = menuRun(request);
+      shown = -1;
+      keysReady = false;
+      return picked && request->kind != SWITCH_RELOAD;
+    }
+    delay(6);
+  }
+  return false;
+}
+
+constexpr uint32_t HOLD_TO_OPEN_MS = MENU_OPEN_HOLD_MS;  // 1.5 s (board_menu.h)
+
+void menuLoadLook() {
+  menuLookSetAccent(prefs.getUChar(MENU_ACCENT_KEY, 0));
+}
 
 bool menuCheckHold() {
   static uint32_t heldSince = 0;

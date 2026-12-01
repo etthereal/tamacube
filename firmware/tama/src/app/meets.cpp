@@ -2,12 +2,15 @@
 #if TAMA_HAS_MEETS   /* the whole file: see flavor.h */
 #include "meets.h"
 
+#include <Preferences.h>
 #include <esp_heap_caps.h>
 #include <xtensa_perfmon_access.h>
 #include <xtensa/xt_perf_consts.h>
 
 #include "../meets/meets_core.h"
+#include "../meets/meets_clockkeep.h"
 #include "../meets/meets_keys.h"
+#include "../meets/meets_sound.h"
 #include "audio.h"
 #include "battery_meter.h"
 #include "boardtime.h"
@@ -20,10 +23,10 @@
 #include "power.h"
 #include "romcard.h"
 
-// The firmware's sound tick (ch2) runs every 8.75 ms on the real toy but is expired every 8 ticks here; a note it holds
-// for 4 of them is 35 ms (measured from a video of the unit), so notes are replayed 8.75/8 longer. The notes of one
-// burst keep their spacing, and a new burst never overlaps the previous one.
-constexpr double SOUND_STRETCH = 1.094;
+// The firmware's sound tick (ch2) is expired every 8 ticks, and a note is played for as long as the game counts it: a real
+// toy plays its tunes at 1.01 ms a tick (a video of 1 December 2026; until then notes were replayed 8.75/8 longer, after the
+// length of one note in an earlier video). The notes of one burst keep their spacing, and a new burst never overlaps the
+// previous one. meets/meets_sound.h places them and has the history of the stretch and of its limits.
 constexpr uint32_t INSTRUCTIONS_PER_MS = 22000;  // what the real CPU runs per ms (from the real unit's redraw times)
 constexpr uint32_t TICK_COUNTER_ADDRESS = 0xF8013200u;
 constexpr uint32_t TICK_US = 1000;
@@ -31,10 +34,9 @@ constexpr uint64_t RESYNC_LAG_US = 300000;  // far behind (a menu, a long SD wri
 constexpr uint64_t SLICE_US = 8000;
 constexpr uint32_t SAVE_QUIET_MS = 2000;  // saves are written once the game has been quiet this long
 constexpr uint32_t STATS_INTERVAL_MS = 5000;
-constexpr double SOUND_LATE_SECONDS = 0.03;   // the audio task plays 40 ms behind the clock: an event older than this has been missed
 constexpr double SOUND_AHEAD_SECONDS = 0.04;  // a burst starts this far ahead: after a key press the game's redraw holds its ticks back for about 70 ms, and a
                                               // note's end arriving after its time left the note sounding, a drone under the select chime
-constexpr uint32_t NEW_BURST_TICKS = 240;
+constexpr double SOUND_CHIP_WAKE_SECONDS = 0.1;  // a burst that finds the sound chip in standby (app/power.cpp) starts this much later
 
 static MeetsCore *core = nullptr;
 static uint64_t soundStartUs = 0;  // wall time the audio clock counts from
@@ -65,6 +67,43 @@ static bool frameIsBlank(const uint16_t *frame) {
 
 static uint32_t picturesSent = 0;  // pictures the firmware has sent to its LCD (the key buffer asks whether one came since a press)
 
+// The toy's backlight: channel 1 of its timer block as a PWM (C0020020 control, bit 13 = running; C0020028 the reload, 0xCBEB in every
+// build; C002002C the compare). Lit from the reload up to the compare: 0xCBEA is off. The CONTRAST setting is a bar of seven: 0xE5F4
+// (half the period) is its default, the fourth bar; B goes up to 0xEB29, 0xF05F, 0xF594 (60, 70, 80 %), A down to 0xE0BF, 0xDB89,
+// 0xD654 (40, 30, 20 %). Returns 0 (off) to 255 (the brightest step, 80 %), as the Epson games' BRIGHTNESS is followed (emulation.cpp).
+// Until 28 November half the period counted as the brightest: only the steps below the default had been tried on the PC (25 November),
+// so the three bars above it changed nothing ("There's 7 bar, only the first 4 from the left show changes").
+static int backlightLevel() {
+  const uint32_t control = core->tmr[0x20 >> 2], reload = core->tmr[0x28 >> 2] & 0xFFFF, compare = core->tmr[0x2C >> 2] & 0xFFFF;
+  if (!(control & 0x2000) || compare <= reload + 1)
+    return 0;
+  const uint32_t lit = (compare - reload) * 1000u / (0x10000u - reload);  // per mille of the period
+  return constrain((int)((lit * 255u + 400u) / 800u), 1, 255);
+}
+
+// Settings > Screen "Always on" (2026-11-28; until then the Meets showed the row and ignored it). The toy puts itself to sleep about 31 s after the
+// last key: its timer interrupt counts the seconds in a byte and sleeps above 30 (meets_fw.c find_idle_timer). While its backlight is lit the count
+// is kept under 20, so the screen stays on and the toy goes on living on it; a wake-up from its alarm (backlight off) is left to go back to sleep.
+// The two 2018 Japanese builds count another way: there the setting does nothing yet.
+static void keepAwakeIfAlwaysOn(bool lit) {
+  if (gameSettings.screenMode != SCREEN_ALWAYS_ON || !lit || !core->fw)
+    return;
+  const uint32_t at = core->fw->idle_secs;
+  static bool told = false;
+  if (!told && core->fw->sram_scanned) {
+    told = true;
+    if (at)
+      Serial.printf("[meets] screen always on: keeping the toy's %u s timeout from running out (counter %08x)\n", (unsigned)core->fw->idle_limit + 1, (unsigned)at);
+    else
+      Serial.println("[meets] screen always on: this build's screen timeout was not found, the toy sleeps as usual");
+  }
+  if (!at)
+    return;
+  uint8_t *seconds = core->sram + (at - MEETS_SRAM_BASE);
+  if (*seconds > 20)
+    *seconds = 0;
+}
+
 static void onFlush(MeetsCore *c, void *) {
   const uint32_t pointer = meets_picture_addr(c);  // where the LCD transfer reads its 128 x 128 RGB565 picture from
   if (!pointer)
@@ -81,16 +120,9 @@ static void onFlush(MeetsCore *c, void *) {
     memcpy(&E->lcd.gram[y][0], frame + y * 128, 256);
 }
 
-// The connection chime (Download, App, Visit) is C-E-G two octaves below the menu sound's C-E-G: 262 / 330 / 392 Hz, the game's lowest notes.
-// The piezo-like filter turns a square wave that low into a buzz of clicks that sounds deep and distorted on the board's speaker, so those three
-// notes play two octaves up, like the menu sound (user's choice, 22 November). The other low sounds (the 185 Hz cancel beep, 294 Hz) stay as they are.
-static double chimeNote(double hz) {
-  static const double low[] = {261.8, 329.8, 392.0};
-  for (double n : low)
-    if (fabs(hz - n) < 1.5)
-      return hz * 4;
-  return hz;
-}
+// The connection chime (Download, App, Visit) used to be played two octaves up here by hand (22 November): the core worked its notes out
+// as 262 / 330 / 392 Hz. They are the menu sound's C-E-G, played while the toy runs at its fast clock: the core now follows that clock
+// for the pitch (meets_core.c TONE_HZ) and they arrive as 1047 / 1319 / 1568 Hz, like every other note of those scenes.
 
 static void pushToneEvent(double t, float hz, uint8_t on) {
   auto *ev = &E->tone_ev[E->tone_ev_w % TONE_EV_N];
@@ -104,10 +136,9 @@ static void pushToneEvent(double t, float hz, uint8_t on) {
 
 // The buzzer started a note, changed its pitch or stopped: it goes to the audio task now, placed by the ticks since the burst began. Notes used to be
 // queued only when they ended: by then a long note's start had passed, and it played late, leaving a hole that sounded like a skipped note.
-static void onTone(MeetsCore *c, void *, int on, double hz, uint32_t ticks) {
-  static uint32_t lastTick = 0, burstBase = 0;
-  static double burstOutput = 0, lastOutput = 0;
+static MeetsSound soundPlace;
 
+static void onTone(MeetsCore *c, void *, int on, double hz, uint32_t ticks) {
   if (audioToneLogging) {
     Serial.printf("[meets-tone] %s %.1f Hz len %u ticks (tick %d)\n",
                   on == 2 ? "chg"
@@ -115,23 +146,96 @@ static void onTone(MeetsCore *c, void *, int on, double hz, uint32_t ticks) {
                           : "off",
                   hz, (unsigned)ticks, c->tick_n);
   }
-  const uint32_t tick = (uint32_t)c->tick_n;
-  const double now = wallSeconds(), start = now + SOUND_AHEAD_SECONDS;
-  if (on == 1 && (lastTick == 0 || tick - lastTick > NEW_BURST_TICKS)) {  // a new burst starts now, after the previous one
-    burstBase = tick;
-    burstOutput = start > lastOutput + 0.002 ? start : lastOutput + 0.002;
+  // (the sound chip in standby, as through the toy's own wake-ups: it is set up again once this note is queued, about 50 ms with the
+  // amplifier, so the burst starts that much later rather than without the start of its first note)
+  const double lead = SOUND_AHEAD_SECONDS + (powerSoundChipDown() ? SOUND_CHIP_WAKE_SECONDS : 0.0);
+  pushToneEvent(meets_sound_place(&soundPlace, (uint32_t)c->tick_n, on, wallSeconds(), lead), (float)hz, on ? 1 : 0);
+}
+
+// ---- the clock chip, kept while this app is not running (meets/meets_clockkeep.h has the why and the rules) ----------------------------
+// One record per game in NVS ("meetsclk", key c<hash of the game's path>): the chip's registers, its count and the board time it was read
+// at. Stored when it changes (not more often than CHIP_STORE_GAP_MS), with the chip as it is (count and registers) every CHIP_REGS_MS and
+// when the game is left (meetsSaveClock): whether the toy was asleep or awake then decides how its firmware starts next time.
+constexpr uint32_t CHIP_STORE_GAP_MS = 5000, CHIP_REGS_MS = 5 * 60 * 1000;
+static MeetsChipKeep chipKeep;
+static Preferences chipStore;
+static bool chipStoreOpen = false;
+
+// The seconds the kept record counts by. They were the board's clock, so the time a game was away (another game played, the board
+// off) was made up at its next start. The owner, 24 November: "while a game is not running, its time should stand still", for every
+// game, and nobody sets the board's clock any more. So the count goes on from the record's own at the start (chipGiveBack) by this
+// chip's timer: only while the game runs. Never 0 (meets_clockkeep.h takes 0 as "no clock").
+static uint32_t epochAtStart = 1000000;  // a game without a record: any start will do
+static uint32_t realEpoch(bool = false) {
+  const uint32_t epoch = epochAtStart + (uint32_t)(esp_timer_get_time() / 1000000);
+  return epoch ? epoch : 1;
+}
+static void chipStoreRecord() {
+  if (!chipStoreOpen || !chipKeep.have)
+    return;
+  char key[12];
+  snprintf(key, sizeof key, "c%08lx", (unsigned long)game.hash);
+  chipStore.putBytes(key, &chipKeep.rec, sizeof chipKeep.rec);
+  chipKeep.dirty = 0;
+}
+// At the start, before the firmware's first instruction: the chip as it was left, moved on by the real time since.
+static void chipGiveBack() {
+  chipStoreOpen = chipStore.begin("meetsclk", false);
+  static MeetsChipRecord rec;  // (273 bytes: not on the stack)
+  char key[12];
+  snprintf(key, sizeof key, "c%08lx", (unsigned long)game.hash);
+  const bool got = chipStoreOpen && chipStore.getBytesLength(key) == sizeof rec && chipStore.getBytes(key, &rec, sizeof rec) == sizeof rec;
+  if (got && rec.magic == MEETS_CHIP_MAGIC)  // on from the record's own count: the time this game was not running adds nothing
+    epochAtStart = rec.epoch - (uint32_t)(esp_timer_get_time() / 1000000);
+  const uint32_t epoch = got && rec.magic == MEETS_CHIP_MAGIC ? rec.epoch : realEpoch(true);
+  if (meets_chip_restore(&chipKeep, core, got ? &rec : nullptr, epoch, (uint32_t)core->tick_n))
+    Serial.printf("[meets] clock chip kept: given back as it was left (the time away is not counted), chip count %lu\n", (unsigned long)core->ext_time);
+  else
+    Serial.printf("[meets] clock chip: nothing kept (%s)\n", got ? "its record could not be used" : "first start of this game");
+}
+// A record was given back and the firmware may still be setting its own clock (a cold start's default, then CONTINUE): the board's clock
+// is not applied meanwhile (it would move the chip by the placeholder's error).
+static bool chipBusy() {
+  return chipKeep.have && (chipKeep.cold || (uint32_t)core->tick_n - chipKeep.start_tick < MEETS_CHIP_COLD_TICKS);
+}
+// About once a second, and at once when the firmware has set the chip.
+static void chipKeepStep(uint32_t ms) {
+  static uint32_t lastMs = 0, regsMs = 0, storedMs = 0;
+  if (core->ext_sets == chipKeep.sets_seen && ms - lastMs < 1000)
+    return;
+  lastMs = ms;
+  const uint8_t coldBefore = chipKeep.cold;
+  const uint32_t putBefore = chipKeep.put_back, takenBefore = chipKeep.taken;
+  const int32_t moved = meets_chip_keep(&chipKeep, core, realEpoch(), meets_time_screen_open(core), (uint32_t)core->tick_n);
+  const unsigned h = core->rtc_sec / 3600, m = core->rtc_sec / 60 % 60, s = core->rtc_sec % 60;
+  if (chipKeep.put_back != putBefore)
+    Serial.printf("[meets] clock: the kept time put back after the game's own (%+ld s): %02u:%02u:%02u\n", (long)moved, h, m, s);
+  else if (moved)
+    Serial.printf("[meets] clock: %ld s the game did not count made up: %02u:%02u:%02u\n", (long)moved, h, m, s);
+  else if (chipKeep.taken != takenBefore)
+    Serial.printf("[meets] clock: the game set its time (%02u:%02u:%02u): kept from now on\n", h, m, s);
+  else if (chipKeep.cold && !coldBefore)
+    Serial.println("[meets] clock: the game started from cold: its own default until CONTINUE");
+  if (ms - regsMs > CHIP_REGS_MS) {  // the record moves up to the chip as it is now: a restart without meetsSaveClock (power cut, crash) loses no more
+    regsMs = ms;
+    meets_chip_rebase(&chipKeep, core, realEpoch());
   }
-  double t = burstOutput + (tick - burstBase) * SOUND_STRETCH / 1000.0;
-  if (t < now - SOUND_LATE_SECONDS) {  // the game was held up (a menu, a long SD write): carry on from now
-    burstBase = tick;
-    burstOutput = start;
-    t = start;
+  if (chipKeep.dirty && ms - storedMs > CHIP_STORE_GAP_MS) {
+    storedMs = ms;
+    chipStoreRecord();
   }
-  if (t < lastOutput)
-    t = lastOutput;
-  pushToneEvent(t, (float)chimeNote(hz), on ? 1 : 0);
-  lastTick = tick;
-  lastOutput = t;
+}
+// The game is left (another game, a flash, power off): the record takes the chip as it is now, its count included. It took only the
+// registers (29 November: the count and the time it was read at stayed those of the last time the clock was set, so each restart put the
+// game's clock back there: a board flashed on the 29th started at 3 pm on the 28th). Time the core did not count is made up first.
+void meetsSaveClock() {
+  if (!core)
+    return;
+  meets_chip_keep(&chipKeep, core, realEpoch(), meets_time_screen_open(core), (uint32_t)core->tick_n);
+  meets_chip_rebase(&chipKeep, core, realEpoch());
+  chipStoreRecord();
+  Serial.printf("[meets] clock saved: chip count %lu, game time %02u:%02u:%02u\n", (unsigned long)core->ext_time, (unsigned)(core->rtc_sec / 3600),
+                (unsigned)(core->rtc_sec / 60 % 60), (unsigned)(core->rtc_sec % 60));
 }
 
 // Sets the SoC's clock to `secs` (time of day) and moves the clock chip's count by as much: about every 33 s the game copies the chip's
@@ -146,12 +250,13 @@ static int setGameClock(uint32_t secs) {
   core->ext_time += diff;
   if (core->ext_alarm_set)
     core->ext_alarm += diff;
+  meets_chip_rebase(&chipKeep, core, realEpoch());  // the kept record follows (meets_clockkeep.h)
   return diff;
 }
 // The SoC's clock (time of day in seconds) takes the board time: at the start and when the owner changed the time or the follow switch.
 // The date is kept by the game itself (its save), only the time of day is set here.
 static void applyBoardTime() {
-  if (!core || !boardTimeFollowed())
+  if (!core || !boardTimeFollowed() || chipBusy())  // (busy: the kept chip gives the game its time; the 5 s check below sees to the rest)
     return;
   BoardTime t;
   if (!boardRtcRead(&t) || !boardTimeFieldsOk(t))
@@ -188,6 +293,8 @@ static void timePrefill(uint64_t nowUs) {
   if (nowUs - lastDriftUs < 5000000)
     return;
   lastDriftUs = nowUs;
+  if (chipBusy())
+    return;
   const int boardSecs = (int)((t.hour * 3600u + t.minute * 60u + t.second + (nowUs - lastReadUs) / 1000000) % 86400);
   int diff = boardSecs - (int)core->rtc_sec;
   diff = ((diff % 86400) + 86400 + 43200) % 86400 - 43200;
@@ -211,10 +318,31 @@ void meetsStart() {
   audioSetClock(wallSeconds);  // not E->emu_secs: the main loop sets that, and a screen redraw holding it up froze the sound mid-note
   core->rom_ff = rom_ff_page;
   soundStartUs = esp_timer_get_time() - 1000000;
-  for (int g = 0; g < MEETS_NGRAN; g++)
+  soundPlace = MeetsSound{};  // the audio clock starts again: nothing placed on the old one counts
+  int pagedGranules = 0;
+  for (int g = 0; g < MEETS_NGRAN; g++) {
     core->rom[g] = E->ovl[g];  // the loaded granules (erased ones share the 0xFF page)
+    if (uint8_t **pages = romPagedGranule(g)) {  // of the save area, held page by page (romcard.cpp, meets_core.h)
+      core->rom_sub[g] = pages;
+      core->rom[g] = nullptr;
+      pagedGranules++;
+      for (int p = 0; p < 16; p++)
+        core->rom_pages_held += pages[p] != nullptr;
+    }
+  }
+  core->rom_paged_from = ROM_PAGED_FROM_GRANULE;  // and what the game writes there from now on takes a page at a time
+  romSpareBounds(&core->rom_ro_lo, &core->rom_ro_hi);  // granules read in place from the chip's own flash: copied before a write
+  Serial.print("[meets] save area: ");
+  Serial.print(pagedGranules);
+  Serial.print(" granules held page by page, pages of 4 KB: ");
+  Serial.println((unsigned)core->rom_pages_held);
   core->ch2_div = 8;
   core->ipt = INSTRUCTIONS_PER_MS;
+  // The firmware runs its CPU four times faster (96 MHz) for the hatching's egg shake, an evolution and while its Bluetooth module is up,
+  // and the core follows that: work it only counts (a save's passes, a redraw's time) is over in a quarter of the ticks there. Before, the
+  // save inside the hatching and inside an evolution froze the scene and its music for 7 s where the toy takes about 2 ("hatch sound and
+  // animation slow", "slow sounds", 25 November). What the toy's flash chip itself takes is not known: 2 s is the CPU's share.
+  core->clock_model = 1;
   core->hle = 1;
   core->idle_passes = 1;
   core->on_flush = onFlush;
@@ -225,6 +353,7 @@ void meetsStart() {
   meetsBleAttach(core);
   const uint32_t scanStartMs = millis();
   meets_reset(core);  // finds the hooks in this build's code (meets_fw.c): no list of known builds
+  chipGiveBack();
   const MeetsFw *f = core->fw;
   Serial.printf("[meets] code search %lu ms: idle gates %d/3, time screen %s, DOWNLOAD countdown %s\n", (unsigned long)(millis() - scanStartMs),
                 !!f->gate_main + !!f->gate_wait + !!f->gate_tick, f->time_sig[0] ? "found" : "NOT found",
@@ -251,14 +380,16 @@ static bool persistStep(bool background) {
     return false;
   const uint32_t ms = millis();
   for (int g = 0; g < MEETS_NGRAN; g++) {
-    if (!core->rom[g] || !core->rom_dirty[g])
+    if (!core->rom_dirty[g])
       continue;
     for (uint16_t bits = core->rom_dirty[g]; bits; bits &= (uint16_t)(bits - 1)) {
       const int page = __builtin_ctz(bits), index = g * 16 + page;
       if (background && pageSavedMs[index] && ms - pageSavedMs[index] < PAGE_REWRITE_MS)
         continue;  // written recently: later
       const size_t offset = ((size_t)g << MEETS_GRAN_SHIFT) + (size_t)page * 4096;
-      const uint8_t *data = core->rom[g] + (size_t)page * 4096;
+      // (a granule held page by page: its page, or the blank page for one the game has erased)
+      const uint8_t *paged = meets_rom_page(core, (uint32_t)offset);
+      const uint8_t *data = core->rom[g] ? core->rom[g] + (size_t)page * 4096 : paged ? paged : rom_ff_page;
       if (!romPageMatches(offset, data)) {
         romWritePage(offset, data);
         pageSavedMs[index] = ms | 1;
@@ -325,6 +456,11 @@ static void runDueTicks(uint64_t *nextTickUs) {
     // when the key is let go), and one made while the firmware is still redrawing for the press before is given when that is over,
     // instead of being thrown away by the firmware.
     const uint8_t pressed = meets_keys_tick(&keyBuffer, buttonsForGame(), budget < 200, endedAtGate, (uint32_t)core->tick_n);
+    // The sound stays close to the keys while they keep coming, and a tune that plays by itself keeps its rests (meets/meets_sound.h).
+    static uint8_t pressedBefore = 0;
+    if (pressed & ~pressedBefore)
+      meets_sound_key(&soundPlace, wallSeconds());
+    pressedBefore = pressed;
     // A key press does not wait for a redraw to be paid for: the picture is on the screen already, and the icon menu opened up to
     // 0.3 s late when the press fell into the room animation's redraw.
     if (keyBuffer.skip_wait && core->debt) {
@@ -334,12 +470,15 @@ static void runDueTicks(uint64_t *nextTickUs) {
     core->keys = (uint8_t)(pressed << 5) | core->time_keys;  // (time_keys: the time-setting screen's virtual B presses, meets_time_prefill)
     uint64_t executed = 0;
     endedAtGate = false;
+    const uint32_t wakesBefore = core->wakes, keyReadsBefore = core->key_reads;
     if (budget < 200) {
       meets_tick_busy(core);
     } else {
       const uint32_t fits = t > *nextTickUs + BEHIND_US ? MIN_TICK_INSTRUCTIONS
                                                         : max(MIN_TICK_INSTRUCTIONS, (uint32_t)(TICK_WORK_US / usPerInstruction));
       const uint32_t allowed = min(budget, fits);
+      const bool wasAsleep = core->powered_off;
+      const uint64_t chargedBefore = core->charged;
       executed = meets_run(core, allowed);
       if (executed >= allowed) {
         noteHotSpot(core->r[15]);
@@ -353,8 +492,20 @@ static void runDueTicks(uint64_t *nextTickUs) {
         meets_run(core, 1);
       }
       meets_tick(core);
-      usPerInstruction += ((float)(esp_timer_get_time() - r0) / max<uint64_t>(executed, 1) - usPerInstruction) * 0.05f;
+      // Asleep, a tick runs no instructions and its time over 1 drove the estimate up to 10 us or more: the toy then woke with 1000
+      // instructions a tick (the least), about half its share, for the first 70 or so ticks of its cold start. Only awake ticks count.
+      // Nor does work the core did natively and only counted (a flash write, the passes of a plain loop: no time to speak of): a tick
+      // full of it read as 0.02 us an instruction, and the ticks after the LCD clear of a cold start were given three times what fits.
+      const uint64_t counted = core->charged - chargedBefore, interpreted = executed > counted ? executed - counted : 0;
+      if (!wasAsleep && interpreted >= 100)
+        usPerInstruction += ((float)(esp_timer_get_time() - r0) / interpreted - usPerInstruction) * 0.05f;
     }
+    // A key that woke the toy stays down for it until its cold start has looked at the keys (meets/meets_keys.h): a quick tap ended
+    // before that, and the toy went straight back to sleep.
+    if (core->key_reads != keyReadsBefore)
+      meets_keys_scanned(&keyBuffer);
+    if (core->wakes != wakesBefore)
+      meets_keys_woke(&keyBuffer, (uint32_t)core->tick_n);
     // Leaving the icon menu with C, the firmware starts its frame countdown (500 ticks) and only draws the room when that has run out:
     // half a second of nothing on the toy itself. A countdown it starts for a key press and then just waits for is run out at once.
     if (meets_keys_first_frame(&keyBuffer, (uint32_t)core->tick_n, meets_slow_timer(core), picturesSent, endedAtGate))
@@ -393,8 +544,9 @@ static void printStats(uint32_t ms) {
       (unsigned)meets_rd32(core, TICK_COUNTER_ADDRESS), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
       (unsigned)core->oom_n, (unsigned)getCpuFrequencyMhz());
   static uint32_t lostSeen = 0;
-  Serial.printf("[meets] ticks out of instructions %u, lost ticks +%u, owed %u", (unsigned)stats.fullTicks,
-                (unsigned)(core->lost_ticks[0] + core->lost_ticks[1] - lostSeen), (unsigned)core->debt);
+  Serial.printf("[meets] ticks out of instructions %u, lost ticks +%u, owed %u, sound behind %d ms at most", (unsigned)stats.fullTicks,
+                (unsigned)(core->lost_ticks[0] + core->lost_ticks[1] - lostSeen), (unsigned)core->debt, (int)(soundPlace.worst_lag * 1000.0));
+  soundPlace.worst_lag = 0;
   lostSeen = core->lost_ticks[0] + core->lost_ticks[1];
   Serial.printf(", native %d calls %u %u %u waits %u", core->native, (unsigned)core->native_calls[0], (unsigned)core->native_calls[1], (unsigned)core->native_calls[2], (unsigned)core->wait_stops);
   core->wait_stops = 0;
@@ -470,8 +622,12 @@ void meetsLoop() {
   if (menuCheckHold())
     resyncWanted = true;
   if (boardTimeResyncTake() || boardTimePending) {
+    const bool atStart = boardTimePending;
     boardTimePending = false;
+    const uint32_t epoch = realEpoch(true);  // the board's clock may just have been set
     applyBoardTime();
+    if (!atStart && !boardTimeFollowed())  // "Manually select time": the game's time stays as it is, the kept record goes by the board's new clock
+      meets_chip_rebase(&chipKeep, core, epoch);
   }
   timePrefill(now);
   if (now - lastRenderUs > 33000) {
@@ -480,8 +636,9 @@ void meetsLoop() {
     // its screen dark (the panel lit up each time): a wake-up nobody asked for (no key, no sound) stays dark (displayUpdateWakePolicy).
     const bool awake = !core->powered_off;
     E->stay_awake = false;  // the "always on" setting does not apply: the toy has no screen of its own to keep on
-    if (E->lcd.disp_on != awake) {
-      E->lcd.disp_on = awake;
+    static bool wasAwake = true;
+    if (wasAwake != awake) {
+      wasAwake = awake;
       Serial.printf("[meets] %s (wake-ups so far %u)\n", awake ? "awake" : "asleep: screen off until a key or its alarm",
                     (unsigned)core->wakes);
       powerTestNote(awake ? "meets awake" : "meets asleep");
@@ -490,7 +647,28 @@ void meetsLoop() {
         holdSinceMs = millis();
       }
     }
-    displayUpdateWakePolicy();
+    // The panel is lit while the toy lights its own backlight, and as bright as the toy makes it (backlightLevel above). Woken by a key
+    // or for something to show (an egg hatching, a call, a poop) the firmware fades it in within 0.2 s; woken by its alarm only to look
+    // after the Tamagotchi it never lights it, and it puts it out 80 ms before it cuts its power. Until 25 November the panel went by
+    // the power alone and guessed which wake-ups to show from a key or a sound in the last 3 s: a poop was shown from its sound on, a
+    // second into the four the toy stays up for ("screen doesn't stay on long enough when poop").
+    const int level = awake ? backlightLevel() : 0;
+    keepAwakeIfAlwaysOn(level > 0);
+    static int levelBefore = -1;
+    if ((level > 0) != (levelBefore > 0))
+      Serial.println(level > 0 ? "[meets] backlight on" : "[meets] backlight off");
+    const int levelWas = levelBefore;
+    levelBefore = level;
+    if (level > 0) {
+      displaySetGameBacklight((uint8_t)level);
+      // A step of the CONTRAST setting on a lit screen goes to the panel now. Left to the power code it was written at its next look at
+      // the battery, seconds later: four quick presses showed as one jump ("it only sets the highest or the lowest", 25 November). Not
+      // while the screen is coming on: that painting is done with the brightness at nothing and ends at the new level by itself.
+      if (levelWas > 0 && level != levelWas && !displayPaintHidden())
+        gfx->setBrightness(displayBrightnessFull());
+    }
+    E->lcd.disp_on = level > 0;
+    displayShowWhenLit();
     // The picture goes to the panel on the other core (display.cpp) and the toy's ticks carry on meanwhile: a whole picture takes about
     // 23 ms, in which the ticks used to wait and then make up with the least they may run. Nothing else may draw until it is out, so the
     // rest of this pass waits here.
@@ -509,6 +687,7 @@ void meetsLoop() {
   }
   const uint32_t ms = millis();
   saveWhenQuiet(ms);
+  chipKeepStep(ms);
   printStats(ms);
   // Ahead of the clock: rest. The ticks are 1 ms apart, so an awake toy is rarely 2 ms ahead; a sleeping one (cheap ticks, nothing to draw)
   // rests on every pass, at 80 MHz and on battery in light sleep, and the ticks it missed are run on waking. Called on every pass all the
@@ -575,22 +754,23 @@ static void perfLoops(uint32_t at, int arm) {
 static void speedTest() {
   const uint8_t wasOff = core->powered_off;
   core->powered_off = 0;  // the toy may be asleep (meets_run runs nothing then): put back at the end
-  // The test loop at an SRAM address whose low bytes no hook uses: a hooked address goes through the hook checks on every pass, and the
+  // The test loop at an SRAM address no hook's slot uses: a hooked address goes through the hook checks on every pass, and the
   // first test (F8000100) did on the Thumb loop's second instruction.
   uint32_t at = 0xF8000100u;
   for (uint32_t k = 0; k < 32; k++) {
     const uint32_t t = 0xF8000100u + 8u * k;
-    if (!core->hookmask[t & 0xFF] && !core->hookmask[(t + 2) & 0xFF] && !core->hookmask[(t + 4) & 0xFF]) {
+    if (!core->hookmask[MEETS_HOOK_IX(t)] && !core->hookmask[MEETS_HOOK_IX(t + 2)] && !core->hookmask[MEETS_HOOK_IX(t + 4)]) {
       at = t;
       break;
     }
   }
   {
     int hooks = 0;
-    for (int i = 0; i < 256; i++)
+    for (unsigned i = 0; i < sizeof core->hookmask; i++)
       hooks += core->hookmask[i] != 0;
-    Serial.printf("[meets] hook slots set: %d of 256 ([00] %d, [02] %d, [04] %d); test loop at %08lx\n", hooks, core->hookmask[0], core->hookmask[2],
-                  core->hookmask[4], (unsigned long)at);
+    Serial.printf("[meets] hook slots set: %d of %u; plain loops done at once: LCD clear %u, fill %u, delay %u, wait %u passes; test loop at %08lx\n", hooks,
+                  (unsigned)sizeof core->hookmask, (unsigned)core->loop_passes[0], (unsigned)core->loop_passes[1], (unsigned)core->loop_passes[2],
+                  (unsigned)core->loop_passes[3], (unsigned long)at);
   }
   {
     static volatile uint32_t word = 1;
@@ -727,11 +907,12 @@ bool meetsConsole(int command) {
     case 'G':  // dump the last 256 KB of the flash image (the save area): "[dump]#" then 4 x 64 KB raw
       Serial.print("[dump]#");
       for (int g = 124; g < 128; g++) {
-        const uint8_t *q = core->rom[g];
         for (int o = 0; o < 65536; o += 64) {
+          const uint8_t *paged = meets_rom_page(core, ((uint32_t)g << MEETS_GRAN_SHIFT) + (uint32_t)o);
+          const uint8_t *q = core->rom[g] ? core->rom[g] + o : paged ? paged + (o & 4095) : rom_ff_page;
           while (Serial.availableForWrite() < 64)
             delay(1);
-          Serial.write(q + o, 64);
+          Serial.write(q, 64);
         }
       }
       return true;

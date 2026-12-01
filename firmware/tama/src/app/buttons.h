@@ -30,6 +30,8 @@ uint8_t buttonsHeld();
 // millis() of the last time any key was down (physical or injected); 0 if none since boot.
 uint32_t buttonsLastActivityMs();
 bool buttonsIdle();  // nothing held and nothing waiting to be seen by the game
+// Something other than a key was used just now (a tap on the screen that a game takes): the screen stays lit as after a key.
+void buttonsNoteActivity();
 // Held keys plus the ones tapped since the last call (which are then forgotten): given to the game once per tick.
 uint8_t buttonsForGame();
 // Forgets everything held or latched (after a menu, so the key that closed it does not reach the game).

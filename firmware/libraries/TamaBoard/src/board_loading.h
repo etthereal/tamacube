@@ -15,6 +15,8 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 
+#include "board_menu.h"
+
 constexpr int BOARD_LOADING_BAR_W = 280, BOARD_LOADING_BAR_H = 12, BOARD_LOADING_TEXT_Y = 196, BOARD_LOADING_BAR_Y = 250;
 constexpr uint32_t BOARD_LOADING_MAGIC = 0x4C4F4144;
 
@@ -41,6 +43,20 @@ inline volatile bool boardLoadingStopWanted = false;
 inline TaskHandle_t boardLoadingTask = nullptr;
 inline SemaphoreHandle_t boardLoadingLock = nullptr;  // the task's frames and boardLoadingShow's words take turns on the panel
 
+// Around anything the app itself has to tell the panel while the loading screen may be up (its brightness, when a game's settings are
+// read at the start): it waits for the task's frame to be out, and the task waits for it. Two tasks on the panel at once end in an
+// assert of the SPI driver and a restart: the Meets / On app restarted twice in a row at its start, the loading screen still up, before
+// it came through (27 November; the task's frame against the brightness written by the Tamagotchi sketch's gameApplyConfig).
+// Nothing to wait for when no loading screen was ever shown.
+inline void boardLoadingPanelTake() {
+  if (boardLoadingLock)
+    xSemaphoreTake(boardLoadingLock, portMAX_DELAY);
+}
+inline void boardLoadingPanelGive() {
+  if (boardLoadingLock)
+    xSemaphoreGive(boardLoadingLock);
+}
+
 inline uint16_t boardLoadingBlend(uint16_t a, uint16_t b, int t256) {  // a..b, t256 = 0..256
   const int r = ((a >> 11) * (256 - t256) + (b >> 11) * t256) >> 8, g = (((a >> 5) & 63) * (256 - t256) + ((b >> 5) & 63) * t256) >> 8,
             bl = ((a & 31) * (256 - t256) + (b & 31) * t256) >> 8;
@@ -50,13 +66,16 @@ inline uint16_t boardLoadingBlend(uint16_t a, uint16_t b, int t256) {  // a..b, 
 template <class Gfx>
 void boardLoadingFrames(void *arg) {
   Gfx *gfx = (Gfx *)arg;
-  constexpr uint16_t TRACK = 0x292A, FILL = 0x6ABA, SHEEN = 0xACBF;  // RGB (46, 38, 84), (110, 84, 214), (170, 150, 255)
+  // The bar is filled in the Menu colour (the owner, 30 November: it had a purple of its own), read on every frame; the light that
+  // runs along it is that colour towards white, the empty part the grey of the menus' own loading bar (MENU_TRACK).
+  constexpr uint16_t TRACK = boardRgb(44, 44, 44);
   constexpr int W = BOARD_LOADING_BAR_W, H = BOARD_LOADING_BAR_H;
   uint16_t *frame = (uint16_t *)heap_caps_malloc(W * H * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   const int x0 = ((gfx->width() - W) / 2) & ~1;
   float shown = (float)boardLoadingState.drawnW;
   uint32_t frameNo = 0;
   while (frame && !boardLoadingStopWanted) {
+    const uint16_t FILL = MENU_ACCENT, SHEEN = boardLoadingBlend(FILL, 0xFFFF, 110);
     const int target = boardLoadingTargetW;
     if (shown < target)
       shown += max(0.6f, (target - shown) * 0.12f);  // eases in: quick when far behind, gentle near the end
@@ -107,6 +126,7 @@ template <class Gfx>
 void boardLoadingShow(Gfx *gfx, const char *name) {
   char text[40];
   snprintf(text, sizeof text, "Loading %s", name && name[0] ? name : "game");
+  menuAccentEnsureLoaded();  // the bar's colour, where the app has not read its settings yet
   if (!boardLoadingLock)
     boardLoadingLock = xSemaphoreCreateMutex();
   const bool up = boardLoadingState.magic == BOARD_LOADING_MAGIC;

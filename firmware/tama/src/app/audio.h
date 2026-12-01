@@ -13,6 +13,12 @@ void audioSilence();
 // Is a sound playing or about to play? Keeps the CPU from sleeping.
 bool audioBusy();
 
+// How long (ms) since a sound last played or was due. A card write stops the game for 100-200 ms, and in the middle of a call that
+// stretches a note (P1's call, 28 November): the saves that can wait, wait for a quiet spell.
+uint32_t audioQuietMs();
+constexpr uint32_t CARD_WRITE_QUIET_MS = 1500;            // quiet for this long first
+constexpr uint32_t CARD_WRITE_GIVE_UP_MS = 120000;  // a sound that never stops: saved anyway after this long
+
 // The clock the tone events are timed against, when it isn't the emulated time. Set before audioBegin().
 void audioSetClock(double (*clock)());
 

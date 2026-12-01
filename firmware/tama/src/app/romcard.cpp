@@ -1,12 +1,16 @@
 #include "romcard.h"
 
 #include <SD.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <SPI.h>
 #include <board_games.h>
 #include <board_loading.h>
 #include <esp_heap_caps.h>
 #include <esp_partition.h>
 #include <esp_rom_crc.h>
+#include <esp_flash.h>
+#include <spi_flash_mmap.h>
 #ifdef TAMA_BOARD_DEVKIT
 #include <esp_flash.h>
 #endif
@@ -20,6 +24,7 @@
 #include "lifecycle.h"
 #include "snapshot.h"
 #include "tamago.h"
+#include "cardlabel.h"
 
 // Which handheld a ROM file is: its reset vector, read from the file's vector table.
 const RomProfile ROM_PROFILES[] = {
@@ -39,7 +44,7 @@ const RomProfile ROM_PROFILES[] = {
     // The Tama-Go's ROM is recognised by its size and vectors instead (identify()): resetVector 0 never matches.
     {"tamago", "Tama-Go", 0, 0, CONFIG_TAMAGO},
     {"friends", "Friends", 0, 0, CONFIG_TAMAGO},   // also recognised by size and vectors (tamago.cpp), as the Tama-Go
-    // The first-generation handhelds (P1, P2, Digimon, Yasashii ...): 12 / 16 KB of 12-bit words, recognised by size and content (e0c6.cpp).
+    // The first-generation handhelds (P1, P2, Yasashii ...; not the Digimon): 12 / 16 KB of 12-bit words, recognised by size and content (e0c6.cpp).
     {"e0c6", "Classic", 0, 0, CONFIG_E0C6},
     // One more 8 MB dump with the iD L's memory map (booted on the PC with the "idl" device; sleep/link addresses of that profile are unchecked for them).
     {"idl", "iD", 0x024CA942u, 0x400000, 1},          // iD v43, 2010-02-25
@@ -73,11 +78,26 @@ static bool cardHeldByRom() {
   return romOpened && !romInFlash;
 }
 
+// The card's name for a PC (cardlabel.h): looked at on the first mount after start-up, before any file is open. Report only until it has
+// been checked on a real card: COM6, 30 November: FAT32 at sector 16384, "bootfs" in the boot sector and entry 0 of the top folder.
+constexpr bool CARD_LABEL_RENAME = true;
+
 bool cardMount() {
   cardSpi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
   if (!SD.begin(SD_CS, cardSpi, CARD_CLOCK_HZ)) {
     cardSpi.end();
     return false;
+  }
+  static bool labelLooked = false;
+  if (!labelLooked) {
+    labelLooked = true;
+    if (cardLabelCheck(CARD_LABEL_RENAME)) {  // renamed: mounted again, so nothing keeps the old sectors
+      SD.end();
+      if (!SD.begin(SD_CS, cardSpi, CARD_CLOCK_HZ)) {
+        cardSpi.end();
+        return false;
+      }
+    }
   }
   return true;
 }
@@ -448,6 +468,135 @@ static bool romLoadFromCard(const char *path, int *profileOut) {
   return romLoadGranules(path, profile, size, profileOut);
 }
 
+// ---- a Meets / On game's save area, page by page -------------------------------------------------------------------------------------
+// The top of these games' flash is their save area: records of a few 4 KB pages each, at places 64 KB or more apart (the main save, a
+// Tamagotchi's picture, a downloaded item). A whole 64 KB granule for each took 768 KB for 236 KB of data in the owner's Wonder Garden
+// (27 November: 99 granules, and the settings menu no longer had room for its kept panel). So a granule from 3 MB up with only a few
+// pages in use is kept as those pages: a table of sixteen pointers (nullptr = a blank page) the Meets core reads through (rom_sub,
+// meets/meets_core.h; app/meets.cpp hands it over). The game's program and pictures, lower down and full, stay whole granules, and so
+// does every other game: the Epson core knows nothing of this.
+constexpr int PAGED_MOST_PAGES = 15;  // every granule up there that is not full (it was 8: after the owner's evening of downloads and a
+                                      // marriage, 27 November, granules with 9 to 15 pages would have come back whole at the next start)
+static uint8_t **pagedGranules[GRANULES];
+
+uint8_t **romPagedGranule(int g) {
+  return g >= 0 && g < GRANULES ? pagedGranules[g] : nullptr;
+}
+
+// The pages of `granule` that hold anything, each in memory of its own; nullptr when it has too many for that (or no memory: it stays whole).
+static uint8_t **takeAsPages(const uint8_t *granule) {
+  bool inUse[16];
+  int count = 0;
+  for (int p = 0; p < 16; p++) {
+    const uint32_t *words = (const uint32_t *)(granule + (size_t)p * NOR_PAGE);
+    inUse[p] = false;
+    for (size_t i = 0; i < NOR_PAGE / 4; i++) {
+      if (words[i] != 0xFFFFFFFFu) {
+        inUse[p] = true;
+        break;
+      }
+    }
+    count += inUse[p];
+  }
+  if (count > PAGED_MOST_PAGES)
+    return nullptr;
+  uint8_t **pages = (uint8_t **)heap_caps_calloc(16, sizeof(uint8_t *), MALLOC_CAP_SPIRAM);
+  bool ok = pages != nullptr;
+  for (int p = 0; p < 16 && ok; p++) {
+    if (!inUse[p])
+      continue;
+    pages[p] = (uint8_t *)heap_caps_malloc(NOR_PAGE, MALLOC_CAP_SPIRAM);
+    if (pages[p])
+      memcpy(pages[p], granule + (size_t)p * NOR_PAGE, NOR_PAGE);
+    else
+      ok = false;
+  }
+  if (!ok && pages) {
+    for (int p = 0; p < 16; p++)
+      free(pages[p]);
+    free(pages);
+    return nullptr;
+  }
+  return pages;
+}
+
+// ---- a big Meets / On game's pictures in the chip's own spare flash ---------------------------------------------------------------
+// The game's program and pictures are 5.5 MB of the board's 8 MB of PSRAM whatever its save area holds, and the save area can grow
+// to 2.5 MB: the owner's Wonder Garden had 670 KB left with a download area that could still take a megabyte more (27 November), and a
+// save that finds no memory is lost. The chip's own flash has 2 MB that belong to no area of the partition table (0x910000 to
+// 0xB10000, between the Meets / On app and the Pix app). When a Meets / On game would leave too little memory, the 32 granules of
+// its pictures from 3 MB to 5 MB are kept there instead and read in place (mapped into memory: no PSRAM, the same reads as before).
+// Nothing is remembered about what the flash holds: each granule read from the card is compared with what is there, and written
+// there first when it differs (the first start of such a game, or of another one after it: 64 KB erased and written each). The
+// Meets core copies such a granule into memory before it writes to it (rom_ro_lo / rom_ro_hi, meets_core.c). Not on the breadboard
+// unit, whose built-in ROM lies there, and not when the partition table has something in that stretch.
+#ifndef TAMA_BOARD_DEVKIT
+constexpr uint32_t SPARE_FLASH_ADDRESS = 0x910000;
+constexpr int SPARE_FIRST_GRANULE = 0x30, SPARE_GRANULES = 32;
+constexpr size_t SPARE_WANTED_FREE = 1900000;  // PSRAM that should be left after loading (less than this: the pictures go to the flash)
+static const uint8_t *spareMap = nullptr;
+static bool spareTried = false;
+static bool spareUsed = false;
+
+static const uint8_t *spareMapped() {
+  if (spareTried)
+    return spareMap;
+  spareTried = true;
+  const uint32_t end = SPARE_FLASH_ADDRESS + (uint32_t)SPARE_GRANULES * ROM_GRAN_SIZE;
+  uint32_t chipBytes = 0;
+  if (esp_flash_get_size(NULL, &chipBytes) != ESP_OK || chipBytes < end) {
+    Serial.println("[sd] spare flash: the chip is too small");
+    return nullptr;
+  }
+  for (esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, nullptr); it;
+       it = esp_partition_next(it)) {
+    const esp_partition_t *p = esp_partition_get(it);
+    if (p->address < end && p->address + p->size > SPARE_FLASH_ADDRESS) {
+      Serial.printf("[sd] spare flash: the partition table has '%s' there: not used\n", p->label);
+      esp_partition_iterator_release(it);
+      return nullptr;
+    }
+  }
+  const void *at = nullptr;
+  spi_flash_mmap_handle_t handle;
+  if (spi_flash_mmap(SPARE_FLASH_ADDRESS, (size_t)SPARE_GRANULES * ROM_GRAN_SIZE, SPI_FLASH_MMAP_DATA, &at, &handle) != ESP_OK) {
+    Serial.println("[sd] spare flash: could not be mapped into memory: not used");
+    return nullptr;
+  }
+  spareMap = (const uint8_t *)at;
+  return spareMap;
+}
+
+// Where the spare flash holds the 64 KB of `granule` (written there now if it held something else); nullptr: it cannot hold them.
+static const uint8_t *spareHold(int slot, const uint8_t *granule, int *written) {
+  const uint8_t *map = spareMapped();
+  if (!map)
+    return nullptr;
+  const uint8_t *at = map + (size_t)slot * ROM_GRAN_SIZE;
+  if (!memcmp(at, granule, ROM_GRAN_SIZE))
+    return at;
+  const uint32_t address = SPARE_FLASH_ADDRESS + (uint32_t)slot * ROM_GRAN_SIZE;
+  if (esp_flash_erase_region(NULL, address, ROM_GRAN_SIZE) != ESP_OK || esp_flash_write(NULL, granule, address, ROM_GRAN_SIZE) != ESP_OK ||
+      memcmp(at, granule, ROM_GRAN_SIZE)) {
+    Serial.printf("[sd] spare flash: granule %d could not be written: it stays in memory\n", slot);
+    return nullptr;
+  }
+  (*written)++;
+  return at;
+}
+#endif
+
+void romSpareBounds(const uint8_t **lo, const uint8_t **hi) {
+#ifndef TAMA_BOARD_DEVKIT
+  if (spareUsed && spareMap) {
+    *lo = spareMap;
+    *hi = spareMap + (size_t)SPARE_GRANULES * ROM_GRAN_SIZE;
+    return;
+  }
+#endif
+  *lo = *hi = nullptr;
+}
+
 // Reads `size` bytes of ROM image from the open file (or the flash) into 64 KB PSRAM granules.
 static bool romLoadGranules(const char *path, int profile, size_t size, int *profileOut) {
   // A dump twice the size of the handheld's chip is the chip twice over (the 4 MB Plus Color and Hexagontchi as 8 MB files): the
@@ -462,9 +611,45 @@ static bool romLoadGranules(const char *path, int profile, size_t size, int *pro
   }
   memset(rom_ff_page, 0xFF, ROM_GRAN_SIZE);
 
+  // A Meets / On game's save area is held page by page (romPagedGranule, meets/meets_core.h): no other game's.
+  const bool pageSaveArea = !strcmp(ROM_PROFILES[profile].device, "meets");
+  for (int g = 0; g < GRANULES; g++)
+    pagedGranules[g] = nullptr;
+  int pagedCount = 0, pagesHeld = 0;
+
+  // The stretch that may go to the spare flash is read last: by then it is known how much memory the rest has left.
+  int order[GRANULES], firstSpare = GRANULES, spared = 0, spareWritten = 0;
+  bool spareThis = false;
+  uint32_t spareMs = 0;
+#ifndef TAMA_BOARD_DEVKIT
+  spareUsed = false;
+  const bool spareMay = pageSaveArea && !romInFlash;
+  {
+    int n = 0;
+    for (int g = 0; g < GRANULES; g++) {
+      if (!(spareMay && g >= SPARE_FIRST_GRANULE && g < SPARE_FIRST_GRANULE + SPARE_GRANULES))
+        order[n++] = g;
+    }
+    firstSpare = n;
+    for (int g = SPARE_FIRST_GRANULE; spareMay && g < SPARE_FIRST_GRANULE + SPARE_GRANULES; g++)
+      order[n++] = g;
+  }
+#else
+  for (int g = 0; g < GRANULES; g++)
+    order[g] = g;
+#endif
+
   const uint32_t t0 = millis();
   int used = 0;
-  for (int g = 0; g < GRANULES; g++) {
+  for (int k = 0; k < GRANULES; k++) {
+    const int g = order[k];
+#ifndef TAMA_BOARD_DEVKIT
+    if (k == firstSpare) {
+      const size_t freeNow = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+      spareThis = freeNow < (size_t)SPARE_GRANULES * ROM_GRAN_SIZE + SPARE_WANTED_FREE && spareMapped() != nullptr;
+      spareMs = millis();
+    }
+#endif
     uint8_t *granule = (uint8_t *)heap_caps_malloc(ROM_GRAN_SIZE, MALLOC_CAP_SPIRAM);
     if (!granule) {
       closeRomSource();
@@ -491,16 +676,39 @@ static bool romLoadGranules(const char *path, int profile, size_t size, int *pro
         break;
       }
     }
+    uint8_t **pages = (!erased && pageSaveArea && g >= ROM_PAGED_FROM_GRANULE) ? takeAsPages(granule) : nullptr;
     if (erased) {  // an erased granule needs no memory of its own
       free(granule);
       E->ovl[g] = rom_ff_page;
+    } else if (pages) {  // a few pages of a save record: only those are kept (the granule's memory is the next one's)
+      free(granule);
+      E->ovl[g] = rom_ff_page;
+      pagedGranules[g] = pages;
+      pagedCount++;
+      for (int p = 0; p < 16; p++)
+        pagesHeld += pages[p] != nullptr;
+      used++;
     } else {
-      E->ovl[g] = granule;
+      const uint8_t *inFlash = nullptr;
+#ifndef TAMA_BOARD_DEVKIT
+      if (spareThis)
+        inFlash = spareHold(g - SPARE_FIRST_GRANULE, granule, &spareWritten);
+#endif
+      if (inFlash) {  // the same bytes are in the chip's own flash: read from there, no memory taken
+        free(granule);
+        E->ovl[g] = (uint8_t *)inFlash;
+        spared++;
+      } else {
+        E->ovl[g] = granule;
+      }
       used++;
     }
     if (size)
-      boardLoadingProgress(gfx, 20 + (int)((uint64_t)min(offset + ROM_GRAN_SIZE, size) * 75 / size));  // the read: 20 to 95 %
+      boardLoadingProgress(gfx, 20 + (k + 1) * 75 / GRANULES);  // the read: 20 to 95 %
   }
+#ifndef TAMA_BOARD_DEVKIT
+  spareUsed = spared > 0;
+#endif
   romOpened = true;  // the file stays open: saves are written back into it
   strlcpy(romOpenPath, path, sizeof romOpenPath);
 #ifdef TAMA_BOARD_DEVKIT
@@ -510,8 +718,14 @@ static bool romLoadGranules(const char *path, int profile, size_t size, int *pro
   Serial.printf("[rom] CRC-32 of the loaded image: %08x\n", (unsigned)crc);
 #endif
   Serial.printf("[sd] %s (%s) loaded: %d of %d granules in use (%.1f MB) in %u ms, PSRAM free %u\n", path,
-                ROM_PROFILES[profile].title, used, GRANULES, used * 64.0 / 1024.0, (unsigned)(millis() - t0),
+                ROM_PROFILES[profile].title, used, GRANULES, ((used - pagedCount - spared) * 64.0 + pagesHeld * 4.0) / 1024.0, (unsigned)(millis() - t0),
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+  if (spared)
+    Serial.printf("[sd] pictures: %d of those granules read in place from the chip's own flash (%d written there now), %u ms for them\n", spared,
+                  spareWritten, (unsigned)(millis() - spareMs));
+  if (pagedCount)
+    Serial.printf("[sd] save area: %d of those granules held as %d pages of 4 KB (%d KB instead of %d)\n", pagedCount, pagesHeld,
+                  pagesHeld * 4, pagedCount * 64);
   *profileOut = profile;
   return true;
 }
@@ -597,6 +811,8 @@ bool romPersistStep() {
   return false;
 }
 
+static void makeFolders(const String &path);  // below, with the card listing
+
 void cardReceiveFile() {
   cardForgetScan();  // a file may be replaced by another of the same size: the next scan looks at every file again
   String line = Serial.readStringUntil('\n');
@@ -605,6 +821,22 @@ void cardReceiveFile() {
   const uint32_t size = comma > 0 ? (uint32_t)strtoul(line.c_str() + comma + 1, 0, 10) : 0;
   const String path = comma > 0 ? line.substring(0, comma) : String("");
   const bool alreadyMounted = cardHeldByRom();
+  if (comma > 0 && !size && path.length() >= 2 && path[0] == '/' && path.endsWith("/") && path.indexOf("..") < 0) {  // F/folder/,0
+    if (!alreadyMounted && !cardMount()) {
+      Serial.println("[sdput] no card");
+      return;
+    }
+    String folder = path.substring(0, path.length() - 1);
+    makeFolders(folder);
+    File made = SD.open(folder.c_str());
+    const bool ok = made && made.isDirectory();
+    if (made)
+      made.close();
+    Serial.printf("[sdput] %s folder %s\n", ok ? "made" : "FAILED to make", folder.c_str());
+    if (!alreadyMounted)
+      cardUnmount();
+    return;
+  }
   if (!size || path.length() < 2 || path[0] != '/') {
     Serial.printf("[sdput] usage: F/path,bytes (got '%s' n=%u)\n", line.c_str(), (unsigned)size);
     return;
@@ -738,10 +970,10 @@ void cardDeleteFile() {
   cardForgetScan();
   String path = Serial.readStringUntil('\n');
   path.trim();
-  const int slash = path.lastIndexOf('/');
-  const bool inAllowedFolder = slash == 0 || (path.startsWith("/roms/") && path.indexOf("..") < 0);
-  if (path.length() < 2 || path[0] != '/' || !inAllowedFolder) {
-    Serial.printf("[sdrm] usage: E/file or E/roms/[folder/]file (got '%s')\n", path.c_str());
+  // Anywhere on the card (the web app's file browser, 25 November: this was the top folder and /roms only), a file or an empty folder.
+  // Not the card's system folder, and never a path that climbs out ("..").
+  if (path.length() < 2 || path[0] != '/' || path.indexOf("..") >= 0 || path.startsWith("/System Volume Information")) {
+    Serial.printf("[sdrm] usage: E/path, a file or an empty folder (got '%s')\n", path.c_str());
     return;
   }
   if (romOpened && path == romOpenPath) {
@@ -753,7 +985,113 @@ void cardDeleteFile() {
     Serial.println("[sdrm] no card");
     return;
   }
-  Serial.printf("[sdrm] %s %s\n", SD.remove(path.c_str()) ? "deleted" : "FAILED to delete", path.c_str());
+  File target = SD.open(path.c_str());
+  const bool isFolder = target && target.isDirectory();
+  if (target)
+    target.close();
+  if (isFolder)
+    Serial.printf("[sdrm] %s folder %s\n", SD.rmdir(path.c_str()) ? "deleted" : "FAILED to delete (is it empty?)", path.c_str());
+  else
+    Serial.printf("[sdrm] %s %s\n", SD.remove(path.c_str()) ? "deleted" : "FAILED to delete", path.c_str());
+  if (!alreadyMounted)
+    cardUnmount();
+}
+
+// ---- the whole card, and moving things on it ----------------------------------------------------------------------------------------
+
+// Makes the folders of `path` ("/a/b/c" -> /a, /a/b, /a/b/c), one level at a time: the card's mkdir makes one.
+static void makeFolders(const String &path) {
+  for (int i = 1; i <= (int)path.length(); i++) {
+    if (i == (int)path.length() || path[i] == '/') {
+      const String part = path.substring(0, i);
+      if (part.length() > 1 && !SD.exists(part.c_str()))
+        SD.mkdir(part.c_str());
+    }
+  }
+}
+
+constexpr int LIST_DEPTH_MAX = 8;
+constexpr int LIST_ENTRIES_MAX = 4000;
+
+static void listFolder(const char *dir, int depth, int *entries, int *files, uint64_t *bytes) {
+  char full[200];
+  snprintf(full, sizeof full, "%s%s", BOARD_SD_MOUNT, strcmp(dir, "/") ? dir : "");
+  DIR *d = opendir(full);
+  if (!d)
+    return;
+  for (const struct dirent *e = readdir(d); e && *entries < LIST_ENTRIES_MAX; e = readdir(d)) {
+    const char *name = e->d_name;
+    if (name[0] == '.' || !strcasecmp(name, "System Volume Information"))
+      continue;
+    char path[160];
+    snprintf(path, sizeof path, "%s/%s", strcmp(dir, "/") ? dir : "", name);
+    (*entries)++;
+    if (e->d_type == DT_DIR) {
+      Serial.printf("[ls] dir %s\n", path);
+      if (depth < LIST_DEPTH_MAX)
+        listFolder(path, depth + 1, entries, files, bytes);
+    } else {
+      struct stat st;
+      char fullPath[240];
+      snprintf(fullPath, sizeof fullPath, "%s%s", BOARD_SD_MOUNT, path);
+      const unsigned long size = stat(fullPath, &st) == 0 ? (unsigned long)st.st_size : 0;
+      Serial.printf("[ls] %lu %s\n", size, path);
+      (*files)++;
+      *bytes += size;
+    }
+    if (*entries % 16 == 0)
+      delay(2);  // the USB buffer: a long list must not outrun the page reading it
+  }
+  closedir(d);
+}
+
+void cardListAll() {
+  const bool alreadyMounted = cardHeldByRom();
+  if (!alreadyMounted && !cardMount()) {
+    Serial.println("[ls] no card");
+    return;
+  }
+  int entries = 0, files = 0;
+  uint64_t bytes = 0;
+  listFolder("/", 0, &entries, &files, &bytes);
+  Serial.printf("[ls] end: %d files, %llu bytes%s\n", files, (unsigned long long)bytes, entries >= LIST_ENTRIES_MAX ? " (list cut)" : "");
+  if (!alreadyMounted)
+    cardUnmount();
+}
+
+void cardMoveFile() {
+  cardForgetScan();
+  String line = Serial.readStringUntil('\n');
+  line.trim();
+  const int split = line.indexOf(",/");  // "m/from,/to": the second path starts after the comma
+  if (split < 2 || line[0] != '/') {
+    Serial.printf("[sdmv] usage: m/from,/to (got '%s')\n", line.c_str());
+    return;
+  }
+  const String from = line.substring(0, split), to = line.substring(split + 1);
+  const bool unsafe = from.indexOf("..") >= 0 || to.indexOf("..") >= 0 || from.startsWith("/System Volume Information") ||
+                      to.startsWith("/System Volume Information") || to.endsWith("/") || from == to;
+  if (unsafe || to.length() < 2) {
+    Serial.printf("[sdmv] not allowed: %s -> %s\n", from.c_str(), to.c_str());
+    return;
+  }
+  if (romOpened && from == romOpenPath) {
+    Serial.println("[sdmv] that ROM is the one running");
+    return;
+  }
+  const bool alreadyMounted = cardHeldByRom();
+  if (!alreadyMounted && !cardMount()) {
+    Serial.println("[sdmv] no card");
+    return;
+  }
+  if (!SD.exists(from.c_str())) {
+    Serial.printf("[sdmv] not on the card: %s\n", from.c_str());
+  } else if (SD.exists(to.c_str())) {
+    Serial.printf("[sdmv] already there: %s\n", to.c_str());
+  } else {
+    makeFolders(to.substring(0, to.lastIndexOf('/')));
+    Serial.printf("[sdmv] %s %s -> %s\n", SD.rename(from.c_str(), to.c_str()) ? "moved" : "FAILED to move", from.c_str(), to.c_str());
+  }
   if (!alreadyMounted)
     cardUnmount();
 }

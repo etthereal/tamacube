@@ -59,6 +59,11 @@ static const char *titleOfSmallRom(File &f, size_t size) {
   }
   if (size != 12288 && size != 16384)  // the first generation: 12-bit words stored big-endian in 16 bits
     return nullptr;
+  f.seek(0);
+  // Not supported (the owner, 26 November): the Digimon V1-V3 (they go to the Digicube) and Yasashii (eight keys). As in e0c6.cpp.
+  if (f.read(v, 4) == 4 && ((v[0] == 0x05 && v[1] == 0x87 && v[2] == 0x0B && v[3] == 0x71) ||
+                            (v[0] == 0x05 && v[1] == 0x5F && v[2] == 0x08 && v[3] == 0x63)))
+    return nullptr;
   uint8_t buffer[512];
   f.seek(0);
   for (size_t done = 0; done < size;) {
@@ -135,13 +140,6 @@ uint8_t boardGameGroup(const char *title, const char *path, const uint8_t head[4
   }
   if (strcmp(title, "Classic"))
     return BOARD_GROUP_NONE;
-  static const uint8_t DIGIMON_HEAD[4] = {0x71, 0x0B, 0x87, 0x05};
-  if (head && !memcmp(head, DIGIMON_HEAD, 4))
-    return BOARD_GROUP_DIGIMON;
-  for (const char *p = path; *p; p++) {
-    if (!strncasecmp(p, "digimon", 7))
-      return BOARD_GROUP_DIGIMON;
-  }
   return BOARD_GROUP_CLASSIC;
 }
 
@@ -156,7 +154,7 @@ void boardGameFill(BoardGame *g, const char *title, const char *path, uint8_t gr
   if (length >= LISTED_NAME)
     length = LISTED_NAME - 1;
   memcpy(g->file, base, length);
-  strlcpy(g->tag, group == BOARD_GROUP_DIGIMON ? "Digimon" : title, sizeof g->tag);  // the classics' chip, but not a Tamagotchi
+  strlcpy(g->tag, title, sizeof g->tag);
   strlcpy(g->path, path, sizeof g->path);
   g->app = BOARD_APP_TAMA;
   g->group = group;
@@ -179,7 +177,7 @@ void boardGameFill(BoardGame *g, const char *title, const char *path, uint8_t gr
   }
   if (!name && group == BOARD_GROUP_NONE)  // Tama-Go, Friends: the handheld is the name
     name = full = title;
-  if (!name)  // a classic, a Digimon, a Meets build without a name: the file's
+  if (!name)  // a classic, a Meets build without a name: the file's
     name = full = g->file;
   strlcpy(g->name, name, sizeof g->name);
   strlcpy(g->full, full, sizeof g->full);
@@ -198,7 +196,7 @@ void boardGamesSort(BoardGame *games, int n) {
 }
 
 const char *boardGroupName(uint8_t group) {
-  static const char *const NAMES[BOARD_GROUP_COUNT] = {"", "iD L", "iD", "4U", "Plus Color", "P's", "Meets", "ON", "Classic", "Digimon", "Smart", "Pix"};
+  static const char *const NAMES[BOARD_GROUP_COUNT] = {"", "iD L", "iD", "4U", "Plus Color", "P's", "Meets", "ON", "Classic", "Smart", "Pix"};
   return group < BOARD_GROUP_COUNT ? NAMES[group] : "";
 }
 
@@ -212,7 +210,7 @@ static BoardFolder *folders = nullptr;  // in PSRAM where there is some: the Sma
 static int folderCount = 0;
 
 // What boardMakeRomFolders puts in /roms: a folder for each family, in the list's order, and for the games of no family.
-static const char *const ROM_FOLDERS[] = {"iD L", "iD", "4U", "Plus Color", "P's", "Meets", "ON", "Classic", "Digimon", "Tama-Go", "Friends"};
+static const char *const ROM_FOLDERS[] = {"iD L", "iD", "4U", "Plus Color", "P's", "Meets", "ON", "Classic", "Tama-Go", "Friends"};
 
 static bool isFolderView(uint8_t view) {
   return view > BOARD_VIEW_FOLDER && view - BOARD_VIEW_FOLDER <= folderCount;
@@ -303,7 +301,8 @@ bool boardViewHolds(uint8_t view, uint8_t gameView) {
 // The game pictures the last boardScanCard walked past, as hashes of their paths: a list tells a game without a picture without
 // opening a file for it (an SD open for every row moved over made the game list lag, 19 November).
 constexpr int KNOWN_PREVIEWS_MAX = 64;
-static uint32_t knownPreviews[KNOWN_PREVIEWS_MAX];
+static uint32_t *knownPreviews = nullptr;  // (with strayPreviews: taken with the folder table in boardScanCard, in PSRAM where there is any. As statics
+                                           // the two cost 1 KB of internal RAM in every app, and the Smart app, which has none to spare, no longer linked)
 static int knownPreviewCount = 0;
 static bool knownPreviewsComplete = false;  // false: no scan yet, one stopped early, or too many pictures: a picture not noted may exist
 
@@ -316,17 +315,18 @@ static uint32_t pathHash(const char *path) {
 
 // Pictures still beside their games (where they were kept until 22 November), moved into BOARD_PREVIEW_FOLDER after the scan.
 constexpr int STRAY_PREVIEWS_MAX = 8;  // more than this: the rest move at the next scan
-static char strayPreviews[STRAY_PREVIEWS_MAX][96];
+constexpr size_t STRAY_PATH_BYTES = 96;
+static char (*strayPreviews)[STRAY_PATH_BYTES] = nullptr;
 static int strayPreviewCount = 0;
 static void moveStrayPreviews();
 
 static void notePreview(const char *path) {
   const size_t length = strlen(path);
-  if (length <= 4 || strcasecmp(path + length - 4, ".prv"))
+  if (length <= 4 || strcasecmp(path + length - 4, ".prv") || !knownPreviews || !strayPreviews)
     return;
   if (strncasecmp(path, BOARD_PREVIEW_FOLDER "/", strlen(BOARD_PREVIEW_FOLDER) + 1)) {
-    if (strayPreviewCount < STRAY_PREVIEWS_MAX && length < sizeof strayPreviews[0])
-      strlcpy(strayPreviews[strayPreviewCount++], path, sizeof strayPreviews[0]);
+    if (strayPreviewCount < STRAY_PREVIEWS_MAX && length < STRAY_PATH_BYTES)
+      strlcpy(strayPreviews[strayPreviewCount++], path, STRAY_PATH_BYTES);
     return;
   }
   if (knownPreviewCount < KNOWN_PREVIEWS_MAX)
@@ -380,6 +380,16 @@ void boardScanCard(bool (*onFile)(File &f, void *context), void *context, const 
     folders = (BoardFolder *)heap_caps_malloc(BOARD_FOLDERS_MAX * sizeof *folders, MALLOC_CAP_SPIRAM);
   if (!folders)  // a board without PSRAM
     folders = (BoardFolder *)malloc(BOARD_FOLDERS_MAX * sizeof *folders);
+  if (!knownPreviews) {
+    knownPreviews = (uint32_t *)heap_caps_malloc(KNOWN_PREVIEWS_MAX * sizeof *knownPreviews, MALLOC_CAP_SPIRAM);
+    if (!knownPreviews)
+      knownPreviews = (uint32_t *)malloc(KNOWN_PREVIEWS_MAX * sizeof *knownPreviews);
+  }
+  if (!strayPreviews) {
+    strayPreviews = (char (*)[STRAY_PATH_BYTES])heap_caps_malloc(STRAY_PREVIEWS_MAX * STRAY_PATH_BYTES, MALLOC_CAP_SPIRAM);
+    if (!strayPreviews)
+      strayPreviews = (char (*)[STRAY_PATH_BYTES])malloc(STRAY_PREVIEWS_MAX * STRAY_PATH_BYTES);
+  }
   folderCount = 0;
   knownPreviewCount = 0;
   knownPreviewsComplete = false;
@@ -395,7 +405,7 @@ void boardScanCard(bool (*onFile)(File &f, void *context), void *context, const 
   moveStrayPreviews();
   if (!scanFolder(BOARD_PREVIEW_FOLDER, 0, false, onFile, context, onlyEnding))
     return;
-  knownPreviewsComplete = knownPreviewCount < KNOWN_PREVIEWS_MAX;
+  knownPreviewsComplete = knownPreviews && knownPreviewCount < KNOWN_PREVIEWS_MAX;
 }
 
 bool boardPreviewMaybe(const BoardGame &g) {
@@ -695,6 +705,7 @@ struct PixVersion {
 };
 static const PixVersion PIX_VERSIONS[] = {{"Pix Party", "/pix_party.bin"}, {"Pix", "/pix_v3.bin"}};
 constexpr const char *PIX_GAME_KEY = "pxgame";
+constexpr const char *SMART_ROM_PATH = "/smart.bin";  // the Smart app's ROM (its romcache.cpp)
 
 uint8_t boardPixFiles() {
   uint8_t files = 0;
@@ -702,6 +713,8 @@ uint8_t boardPixFiles() {
     if (SD.exists(PIX_VERSIONS[i].path))
       files |= (uint8_t)(1 << i);
   }
+  if (SD.exists(SMART_ROM_PATH))
+    files |= BOARD_SMART_ROM;
   return files;
 }
 
@@ -719,20 +732,43 @@ static void addApp(BoardGame *out, int *count, BoardApp app, const char *name, u
 }
 
 void boardGamesAddApps(BoardGame *out, int *count, int max, uint8_t pixFiles) {
-  if (*count < max && appPartition(BOARD_APP_SMART))
+  // An app is listed for its ROM on the card, as every other game is: installed but without the file it has no row. (The Pix had a
+  // plain "Pix" row then and the Smart its row whatever the card held: both only led to the app's "no ROM" screen. The owner, 30 November.)
+  if ((pixFiles & BOARD_SMART_ROM) && *count < max && appPartition(BOARD_APP_SMART))
     addApp(out, count, BOARD_APP_SMART, "Smart", BOARD_PIX_AS_LEFT, "");
-  if (!appPartition(BOARD_APP_PIX))
+  if (!(pixFiles & (BOARD_PIX_PARTY | BOARD_PIX_V3)) || !appPartition(BOARD_APP_PIX))
     return;
   for (int i = 0; i < 2; i++) {
     if ((pixFiles & (1 << i)) && *count < max)
       addApp(out, count, BOARD_APP_PIX, PIX_VERSIONS[i].name, (uint8_t)i, PIX_VERSIONS[i].path);
   }
-  if (!pixFiles && *count < max)  // no card to look at, or neither file: the app says so itself
-    addApp(out, count, BOARD_APP_PIX, "Pix", BOARD_PIX_AS_LEFT, "");
 }
 
 bool boardGamesInstalled(const BoardGame &game) {
   return appPartition(game.app) != NULL;
+}
+
+bool boardUsbHandOver(Preferences &prefs, uint8_t from) {
+  const esp_partition_t *p = appPartition(BOARD_APP_TAMA);
+  if (!p || esp_ota_set_boot_partition(p) != ESP_OK)
+    return false;
+  prefs.putUChar(BOARD_USB_FROM_KEY, from);
+  return true;
+}
+
+bool boardUsbHandBack(uint8_t from) {
+  const esp_partition_t *p = NULL;
+  if (from == BOARD_USB_FROM_SMART || from == BOARD_USB_FROM_PIX) {
+    p = appPartition(from == BOARD_USB_FROM_SMART ? BOARD_APP_SMART : BOARD_APP_PIX);
+  } else if (from == BOARD_USB_FROM_MEETS) {  // the Meets / On app (app3): an image must really be there, as for the Pix slot
+    p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_3, NULL);
+    uint8_t first = 0;
+    esp_app_desc_t description;
+    if (p && (esp_partition_read(p, 0, &first, 1) != ESP_OK || first != IMAGE_MAGIC ||
+              esp_ota_get_partition_description(p, &description) != ESP_OK))
+      p = NULL;
+  }
+  return p && esp_ota_set_boot_partition(p) == ESP_OK;
 }
 
 bool boardGamesStart(const BoardGame &game, Preferences &prefs) {

@@ -63,6 +63,9 @@ uint8_t buttonsHeld() {
 uint32_t buttonsLastActivityMs() {
   return lastActivityMs;
 }
+void buttonsNoteActivity() {
+  lastActivityMs = millis();
+}
 bool buttonsIdle() {
   return heldKeys == 0 && latchedKeys == 0;
 }

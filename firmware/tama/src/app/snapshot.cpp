@@ -1,10 +1,12 @@
 #include "snapshot.h"
 
+#include <SD.h>
 #include <esp_heap_caps.h>
 #include <esp_partition.h>
 #include <esp_rom_crc.h>
 
 #include "app.h"
+#include "romcard.h"
 
 constexpr uint32_t SLOT_SIZE = 0x20000;
 constexpr int SLOT_COUNT = 2;
@@ -164,6 +166,100 @@ static uint32_t placeOffset(int place) {
   return (uint32_t)(FIRST_ONE_SLOT_PLACE - 4) * PLACE_SIZE + (uint32_t)(place - FIRST_ONE_SLOT_PLACE) * SLOT_SIZE;
 }
 
+// ---- a place given up keeps its snapshot on the card ------------------------------------------------------------------------
+// Until 28 November the eleventh game wiped a place in turn (0, 1, 2 ...), however lately that game had been played, and its snapshot was
+// gone: the game then started as a real one does after a battery pull (its own save, in its file on the card, was kept). Now the place
+// played longest ago is the one given up, and its newest snapshot is copied to the card first (/snapshots/<path hash>.bin, a plain copy of
+// the slot: header and data). When that game is played again it gets a place and the copy goes back into it (and off the card).
+static const char *SNAPSHOT_DIR = "/snapshots";
+
+static void cardSnapshotPath(uint32_t pathHash, char *out, size_t size) {
+  snprintf(out, size, "%s/%08x.bin", SNAPSHOT_DIR, (unsigned)pathHash);
+}
+
+static int newestSlotAt(uint32_t base, int slots, SnapshotHeader *out) {
+  int best = -1;
+  for (int s = 0; s < slots; s++) {
+    SnapshotHeader h;
+    if (esp_partition_read(statePartition, base + (uint32_t)s * SLOT_SIZE, &h, sizeof h) != ESP_OK)
+      continue;
+    if (memcmp(h.magic, "TAMA", 4) || h.emuSize != sizeof(Emu) || h.length == 0 || h.length > SLOT_SIZE - sizeof h)
+      continue;
+    if (best < 0 || h.seq > out->seq) {
+      best = s;
+      *out = h;
+    }
+  }
+  return best;
+}
+
+static bool copyPlaceToCard(int place, uint32_t pathHash) {
+  const uint32_t base = placeOffset(place);
+  SnapshotHeader h;
+  const int slot = newestSlotAt(base, place < FIRST_ONE_SLOT_PLACE ? SLOT_COUNT : 1, &h);
+  if (slot < 0)
+    return true;  // nothing saved there: nothing to keep
+  const bool mounted = SD.cardType() != CARD_NONE;  // a game from the card keeps it mounted
+  if (!mounted && !cardMount())
+    return false;
+  SD.mkdir(SNAPSHOT_DIR);
+  char path[40];
+  cardSnapshotPath(pathHash, path, sizeof path);
+  File f = SD.open(path, FILE_WRITE);
+  if (!f) {
+    if (!mounted)
+      cardUnmount();
+    return false;
+  }
+  uint8_t *buffer = (uint8_t *)heap_caps_malloc(FLASH_SECTOR, MALLOC_CAP_SPIRAM);
+  bool ok = buffer != nullptr;
+  const uint32_t from = base + (uint32_t)slot * SLOT_SIZE, total = sizeof h + h.length;
+  for (uint32_t done = 0; ok && done < total; done += FLASH_SECTOR) {
+    const uint32_t n = min<uint32_t>(FLASH_SECTOR, total - done);
+    ok = esp_partition_read(statePartition, from + done, buffer, n) == ESP_OK && f.write(buffer, n) == n;
+  }
+  free(buffer);
+  f.close();
+  if (!ok)
+    SD.remove(path);
+  if (!mounted)
+    cardUnmount();
+  return ok;
+}
+
+// Into slot 0 of the place just taken (already erased). The copy is checked whole (header, size, CRC) before anything is written.
+static void copyCardToPlace(uint32_t pathHash) {
+  char path[40];
+  cardSnapshotPath(pathHash, path, sizeof path);
+  const bool mounted = SD.cardType() != CARD_NONE;
+  if (!mounted && !cardMount())
+    return;
+  if (!SD.exists(path)) {
+    if (!mounted)
+      cardUnmount();
+    return;
+  }
+  File f = SD.open(path, FILE_READ);
+  SnapshotHeader h;
+  bool ok = f && f.read((uint8_t *)&h, sizeof h) == sizeof h && !memcmp(h.magic, "TAMA", 4) && h.emuSize == sizeof(Emu) && h.length > 0 &&
+            h.length <= SLOT_SIZE - sizeof h && f.size() == sizeof h + h.length;
+  uint8_t *data = ok ? (uint8_t *)heap_caps_malloc(h.length, MALLOC_CAP_SPIRAM) : nullptr;
+  ok = ok && data && f.read(data, h.length) == h.length && esp_rom_crc32_le(0, data, h.length) == h.crc;
+  if (f)
+    f.close();
+  if (ok) {
+    const size_t total = (h.length + 3) & ~(size_t)3;
+    ok = esp_partition_write(statePartition, placeBase + sizeof h, data, total) == ESP_OK &&
+         esp_partition_write(statePartition, placeBase, &h, sizeof h) == ESP_OK;  // the header last, as in snapshotStep
+  }
+  free(data);
+  Serial.printf("[state] snapshot from the card (%s): %s\n", path, ok ? "put back" : "unreadable, left on the card");
+  if (ok)
+    SD.remove(path);
+  if (!mounted)
+    cardUnmount();
+}
+
 void snapshotSelectGame(uint32_t pathHash) {
   int place = -1;
   char key[8];
@@ -172,23 +268,42 @@ void snapshotSelectGame(uint32_t pathHash) {
     if (prefs.getUInt(key, 0) == pathHash)
       place = i;
   }
-  if (place < 0) {  // a ROM seen for the first time
+  bool fresh = false;
+  if (place < 0) {  // a ROM seen for the first time, or one whose place was given up
     for (int i = 0; i < PLACE_COUNT && place < 0; i++) {
       snprintf(key, sizeof key, "sdh%d", i);
       if (prefs.getUInt(key, 0) == 0)
         place = i;
     }
-    if (place < 0) {  // all are taken: the oldest registration makes room
-      place = prefs.getUChar("sdev", 0) % PLACE_COUNT;
-      prefs.putUChar("sdev", (uint8_t)((place + 1) % PLACE_COUNT));
-      Serial.printf("[state] more than %d ROMs: place %d is given to a new ROM\n", PLACE_COUNT, place);
+    if (place < 0) {  // all are taken: the one played longest ago makes room (a place with no stamp counts as oldest)
+      uint32_t oldest = UINT32_MAX;
+      for (int i = 0; i < PLACE_COUNT; i++) {
+        snprintf(key, sizeof key, "sdu%d", i);
+        const uint32_t used = prefs.getUInt(key, 0);
+        if (used < oldest) {
+          oldest = used;
+          place = i;
+        }
+      }
+      snprintf(key, sizeof key, "sdh%d", place);
+      const uint32_t leaving = prefs.getUInt(key, 0);
+      const bool kept = copyPlaceToCard(place, leaving);
+      Serial.printf("[state] more than %d games keep snapshots: place %d (game %08x, played longest ago) is given up, its snapshot %s\n", PLACE_COUNT,
+                    place, (unsigned)leaving, kept ? "kept on the card" : "COULD NOT BE KEPT");
     }
     snprintf(key, sizeof key, "sdh%d", place);
     prefs.putUInt(key, pathHash);
     esp_partition_erase_range(statePartition, placeOffset(place), (place < FIRST_ONE_SLOT_PLACE ? SLOT_COUNT : 1) * SLOT_SIZE);  // starts fresh
+    fresh = true;
   }
+  const uint32_t stamp = prefs.getUInt("sduc", 0) + 1;  // when each place was last played
+  prefs.putUInt("sduc", stamp);
+  snprintf(key, sizeof key, "sdu%d", place);
+  prefs.putUInt(key, stamp);
   placeBase = placeOffset(place);
   placeSlots = place < FIRST_ONE_SLOT_PLACE ? SLOT_COUNT : 1;
+  if (fresh)
+    copyCardToPlace(pathHash);
 }
 
 bool snapshotRenameGame(uint32_t fromHash, uint32_t toHash) {

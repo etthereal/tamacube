@@ -11,3 +11,4 @@ void batlogBegin();  // a line saying that the board started, and why
 // Every pass of loop(). asleepUs and slowUs are the running totals of time in light sleep and at the slow clock.
 void batlogPoll(bool toyOn, uint64_t asleepUs, uint64_t slowUs);
 void batlogPrint();  // serial L
+void batlogSet(bool on);  // serial L1 / L0: the log on / off (off by default; kept in NVS)

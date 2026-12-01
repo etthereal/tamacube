@@ -43,3 +43,15 @@ void lifecycleResume();
 // Saves, then the power chip cuts all power; a short press of B wakes the board and the game resumes. With USB plugged in
 // the chip may stay powered; it then deep-sleeps and A or C wake it. Does not return.
 [[noreturn]] void lifecyclePowerOff();
+
+// "Load files via USB" (the menu): saves the running game, closes its card file and turns the card into a USB drive. False (nothing
+// changed): no card.
+bool lifecycleDriveBegin();
+// Leaving it: the USB port back to serial, then a restart into the same game, as it was. Does not return.
+[[noreturn]] void lifecycleDriveEnd(const char *why);  // why: what ended it ("C", "ejected"), kept for the next start
+// The drive is run for another app, which asked for it in its own menu and saved its own game (BOARD_USB_FROM_*, TamaBoard's
+// board_games.h): nothing of this app's is saved, and every restart from now on goes into that app. False: it is not on the chip.
+bool lifecycleDriveFor(uint8_t from);
+// The Meets / On app's side of that: saves the game and restarts into the Tamagotchi app, which runs the drive and comes back here.
+// Returns only when the Tamagotchi app is not on the chip (nothing was changed).
+void lifecycleDriveHandOver();

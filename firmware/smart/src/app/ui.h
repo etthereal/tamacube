@@ -10,7 +10,7 @@ constexpr uint16_t uiRgb(int r, int g, int b) {
   return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
 }
 constexpr uint16_t UI_WHITE = uiRgb(255, 255, 255);
-constexpr uint16_t UI_DIM = uiRgb(196, 190, 226);
+constexpr uint16_t UI_DIM = uiRgb(172, 172, 172);  // quiet text: the grey of the menus (board_menu_look.h)
 
 enum UiFontId { UI_FONT_SMALL, UI_FONT_BODY, UI_FONT_HEAD };
 
@@ -25,6 +25,10 @@ void uiSetTarget(uint16_t *canvas);
 void uiPush(const uint16_t *canvas, int y0, int h);
 // Drawing touches only rows [y0, y1) until uiClipRows(0, UI_H): a menu redraws just the rows a key changed (as the Tamagotchi app's).
 void uiClipRows(int y0, int y1);
+// Drawing touches only columns [x0, x1) until uiClipCols(0, UI_W): a fill that has got partway across.
+void uiClipCols(int x0, int x1);
+int uiClipTop();
+int uiClipBottom();
 
 // Mixes two RGB565 colours: t = 0..16 is the share of b.
 uint16_t uiBlend(uint16_t a, uint16_t b, int t);
@@ -39,4 +43,5 @@ void uiStrokeRound(int x, int y, int w, int h, int radius, int thickness, uint16
 // Text, UTF-8, drawn with its baseline at y. Characters outside the atlas show as a dot.
 void uiText(UiFontId font, int x, int y, const char *text, uint16_t colour);
 void uiTextCentered(UiFontId font, int centreX, int y, const char *text, uint16_t colour);
+int uiTextWidth(UiFontId font, const char *text);
 void uiTextRight(UiFontId font, int rightX, int y, const char *text, uint16_t colour);

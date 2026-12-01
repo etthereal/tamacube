@@ -12,6 +12,7 @@ Tama-emu32 as a whole is distributed under the **GNU General Public License v3**
 | Pix board program | `firmware/pix/pix.ino`, `firmware/pix/src/app/` | written for this project |
 | Pix download codes: the reader and encoder for the toy's QR codes | `firmware/pix/src/app/qrcode3.h`, `tools/pix/qr_catalog.py`, `tools/pix/qr_picture.py` | written for this project |
 | Pix download catalogue: the 240 items' names, groups, numbers and code contents | `tools/pix/qr_catalog.csv`, `firmware/pix/src/app/download_items.h` (and so inside `prebuilt/pix.bin`) | read from the pictures of the Pix's own printed and online download catalogue, which is Bandai's |
+| esptool-js 0.7.0 | `webapp/vendor/esptool-js.js` | Espressif, Apache-2.0 (`webapp/vendor/LICENSE-esptool-js.txt`): the web app installs the firmware with it |
 | ES8311 audio codec driver | `firmware/libraries/TamaBoard/src/es8311/` | Espressif, Apache-2.0 |
 | SensorLib (CST9220 touch driver, trimmed copy) | `firmware/libraries/SensorLib/` | Lewis He, MIT |
 | GFX Library for Arduino 1.6.6 | installed by `tools/build.py --setup` | Moon On Our Nation, BSD |

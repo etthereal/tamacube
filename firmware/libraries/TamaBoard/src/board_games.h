@@ -1,4 +1,4 @@
-// The games this board can play, as the Tamagotchi app's "Switch Tamagotchi" lists them: for the Smart and Pix apps, so that their
+// The games this board can play, as the Tamagotchi app's "Game selection" lists them: for the Smart and Pix apps, so that their
 // "Game selection" opens the same list at once, over their own game, instead of restarting into the Tamagotchi app to show it
 // (the owner, 15 November: the same feel in every emulator). The Tamagotchi app keeps its own list (menus.cpp, romcard.cpp): the
 // two must name the same games in the same order.
@@ -26,7 +26,6 @@ enum BoardGroup : uint8_t {
   BOARD_GROUP_MEETS,       // the Japanese Meets: Fairy, Magic, Pastel, Sanrio, Fantasy, Sweets (and builds not known by name)
   BOARD_GROUP_ON,          // the English On: Fairy, Magic, Wonder Garden (the Meets' hardware and core)
   BOARD_GROUP_CLASSIC,     // the first-generation handhelds: P1, P2, Yasashii, Angel ...
-  BOARD_GROUP_DIGIMON,     // Digimon V1-V3 (the same chip as the classics)
   BOARD_GROUP_SMART,       // the Smart app
   BOARD_GROUP_PIX,         // the Pix app's games: Pix Party, Pix
   BOARD_GROUP_COUNT
@@ -49,18 +48,19 @@ struct BoardGame {
 constexpr int BOARD_GAMES_MAX = 34;  // the Tamagotchi app's limit: 32 ROMs and the two apps
 constexpr uint32_t BOARD_MEETS_BUILD_OFFSET = 0x368;  // a Meets / On image: a word that differs in every build and survives patching
 constexpr uint8_t BOARD_PIX_PARTY = 1, BOARD_PIX_V3 = 2;  // bits: which of the Pix app's game files the card holds
+constexpr uint8_t BOARD_SMART_ROM = 4;  // and, in the same byte: the card holds the Smart's ROM (/smart.bin)
 constexpr uint8_t BOARD_ORDER_LAST = 0xFF;
 constexpr uint8_t BOARD_PIX_AS_LEFT = 0xFF;  // the Pix app starts the game it played last (neither file was seen on the card)
 
 // The group of a ROM: `title` is its handheld's name as the Tamagotchi app titles it, `head` the file's first 4 bytes (or null),
-// `build` the word at BOARD_MEETS_BUILD_OFFSET of a Meets / On image (0: not read). Digimon are told from the other classics by
-// their first word (71 0B 87 05 in all three versions), or by "digimon" in the file name; the On from the Meets by its build.
+// `build` the word at BOARD_MEETS_BUILD_OFFSET of a Meets / On image (0: not read). The On is told from the Meets by its build.
 uint8_t boardGameGroup(const char *title, const char *path, const uint8_t head[4], uint32_t build = 0);
 // Fills in everything the list says about a ROM of that group.
 void boardGameFill(BoardGame *g, const char *title, const char *path, uint8_t group, uint32_t build);
-// Which Pix game files are on the card (BOARD_PIX_* bits). The card must be mounted as SD.
+// Which of the Pix app's game files and the Smart's ROM are on the card (BOARD_PIX_* bits, BOARD_SMART_ROM). The card must be mounted as SD.
 uint8_t boardPixFiles();
-// Appends the Smart app and the Pix app's games (one per file in `pixFiles`; one "Pix" if none) where those apps are installed.
+// Appends the Smart and the Pix app's games where those apps are installed and `pixFiles` (boardPixFiles) says the card has the ROM:
+// one row per Pix file, the Smart's row for /smart.bin. An app without its ROM has no row, like any other game (the owner, 30 November).
 void boardGamesAddApps(BoardGame *out, int *count, int max, uint8_t pixFiles);
 // Puts the games of each family in the order of its versions (iD L, iD L E, Spacey, 15th; Fairy, Magic, Pastel ...); games whose
 // version has no name keep the card's order, after the others. Call once the list is complete, before boardGamesView.
@@ -116,7 +116,7 @@ bool boardViewHolds(uint8_t view, uint8_t gameView);
 void boardMakeRomFolders();
 
 // ---- game pictures ---------------------------------------------------------------------------------------------------------------
-// The owner, 18 November: the game list shows the chosen game's picture beside the rows, "Launch to preview" where there is none,
+// The owner, 18 November: the game list shows the chosen game's picture beside the rows, an empty frame ("No picture. Play it once.") where there is none,
 // and "once the game launches, when it saves a screenshot gets added here". Only real pictures: the game's own screen as the
 // emulator drew it (no drawn art: "no ai art in my cool ass app"). Kept on the card in one folder, BOARD_PREVIEW_FOLDER (the owner,
 // 22 November; they were beside the games' files before, and the card scan moves any left there into it), as "<game>.prv":
@@ -132,12 +132,25 @@ void boardPreviewPath(const BoardGame &g, char *out, size_t size);
 bool boardPreviewSave(const char *romPath, const uint16_t *image, int w, int h);
 // Reads game `g`'s picture into `image` (BOARD_PREVIEW_SIZE square). False: it has none yet. The card must be mounted as SD.
 bool boardPreviewLoad(const BoardGame &g, uint16_t *image);
-// False when the last boardScanCard saw no picture for `g`: the list shows "Launch to preview" without opening a file. True when it
+// False when the last boardScanCard saw no picture for `g`: the list shows the empty frame without opening a file. True when it
 // saw one, or cannot tell (no scan yet, or it stopped early).
 bool boardPreviewMaybe(const BoardGame &g);
 
 // Whether the app that plays `game` is on the chip.
 bool boardGamesInstalled(const BoardGame &game);
+
+// ---- "Load files via USB" from the apps that have no USB drive of their own ---------------------------------------------------------
+// Only the Tamagotchi app has the drive (its usbdrive.cpp: the USB library takes internal RAM the Meets / On app needs, and the Smart
+// and Pix apps have no room to spare either). The other apps' menus have the same row (the owner, 28 November): they save their game,
+// leave a note of who asked (the NVS key below, in the "tama" namespace all the apps share) and restart into the Tamagotchi app, which
+// runs the drive before it loads any game and then restarts into the app that asked.
+enum BoardUsbFrom : uint8_t { BOARD_USB_FROM_NONE, BOARD_USB_FROM_SMART, BOARD_USB_FROM_PIX, BOARD_USB_FROM_MEETS };
+constexpr const char *BOARD_USB_FROM_KEY = "usbfrom";
+// The asking app: notes itself and makes the Tamagotchi app what the chip starts next. The caller has saved its game and restarts
+// after. False (nothing changed): the Tamagotchi app is not on the chip.
+bool boardUsbHandOver(Preferences &prefs, uint8_t from);
+// The Tamagotchi app: makes the app that asked what the chip starts next. False (nothing changed): it is not on the chip.
+bool boardUsbHandBack(uint8_t from);
 
 // Makes `game` what the chip starts next: the app to start and, for a ROM, the Tamagotchi app's own note of which game, for a Pix
 // game the Pix app's (`prefs` is the "tama" namespace all three apps share). The caller saves its own game first and restarts after. False: nothing changed.

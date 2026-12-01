@@ -1,17 +1,20 @@
 #include "e0c6.h"
 
 #include <SD.h>
+#include <TamaBoard.h>
 #include <esp_heap_caps.h>
 #include <math.h>
 
 #include "../e0c6/e0c6_glue.h"
 #include "app.h"
+#include "audio.h"
 #include "battery_meter.h"
 #include "boardtime.h"
 #include "buttons.h"
 #include "cardsave.h"
 #include "core_exports.h"
 #include "display.h"
+#include "e0c6_icons.h"
 #include "power.h"
 #include "game.h"
 #include "layout.h"
@@ -19,8 +22,8 @@
 #include "tamago.h"
 #include "ui.h"
 
-constexpr uint32_t KEY_HOLD_MS = 80;      // a tap is held at least this long: the game reads its keys on a timer, the P1 every 27 ms
-constexpr uint64_t RUN_MAX_US = 100000;   // never catch up more than this after a menu or a card write
+// A tap is held at least e0c6g_min_tap_ms(): the game reads its keys on a timer, the P1 every 27 ms (80 ms), Tamaotch needs 180 ms.
+constexpr uint64_t CATCH_UP_MAX_US = 2000000;  // time the toy fell behind (the screen coming on, a card save) is run in the next passes, up to this
 constexpr uint64_t RUN_SLICE_US = 8000;   // wall time spent in the core per pass
 constexpr uint32_t CHUNK_TICKS = 164;     // ~5 ms of toy time between two looks at the clock
 constexpr uint32_t SAVE_EVERY_MS = 60000;
@@ -35,6 +38,13 @@ static bool resyncWanted = true;
 
 bool e0c6LooksLikeRom(File &f, size_t size) {
   if (size != 12288 && size != 16384)
+    return false;
+  // Not supported, by their first two words (the owner, 26 November): the Digital Monster V1-V3 (0x587, 0xB71), which go to the
+  // Digicube, and Yasashii (0x55F, 0x863), which needs eight keys. Keep this list the same as board_games.cpp's.
+  uint8_t head[4] = {0};
+  f.seek(0);
+  if (f.read(head, 4) == 4 && ((head[0] == 0x05 && head[1] == 0x87 && head[2] == 0x0B && head[3] == 0x71) ||
+                               (head[0] == 0x05 && head[1] == 0x5F && head[2] == 0x08 && head[3] == 0x63)))
     return false;
   uint8_t buffer[512];
   f.seek(0);
@@ -71,10 +81,21 @@ bool e0c6RomLoad(File &f, size_t size) {
   return true;
 }
 
-// ---- sound: the buzzer's frequency and on / off arrive as they are written, the tone path wants events on the wall clock ---------------
+// ---- sound: the buzzer's frequency and on / off arrive as they are written, the tone path wants timed events -------------------------
 
 static inline double wallSeconds() {
   return (esp_timer_get_time() - soundStartUs) / 1e6;
+}
+
+// The toy's own clock for its sounds, as for the Tama-Go (tamago.cpp): the ticks it has run, set against the board's clock when the game
+// (re)starts and moved on by the time it lost. A note used to be stamped with the board's clock at the moment the core happened to run
+// it, and the core runs what it owes in one go: after a pause (the screen coming on for a call, a card save) the notes of the missed
+// stretch all got nearly the same time, and what went past 100 ms was dropped under the note sounding then. PC model of this loop, the
+// P1's call with the screen dark: its first beep (53 ms) played for 196 ms and the 56 ms silence after it for 3 (27 November). Stamped
+// in the toy's time the notes keep their lengths; the sound plays 400 ms behind while the screen is dark, which covers such a pause.
+static double toyOffset = 0;
+static inline double toySeconds() {
+  return toyOffset + (double)e0c6g_ticks() / E0C6_TICK_HZ;
 }
 
 static void pushTone(double t, float hz, uint8_t on) {
@@ -95,12 +116,12 @@ static void onSound(uint32_t freqDhz, int enable) {
     if (hz < 60.0f || hz > 12000.0f)
       return;
     if (!toneOn || fabsf(hz - toneHz) > 1.0f) {
-      pushTone(wallSeconds(), hz, 1);
+      pushTone(toySeconds(), hz, 1);
       toneOn = true;
       toneHz = hz;
     }
   } else if (toneOn) {
-    pushTone(wallSeconds(), toneHz, 0);
+    pushTone(toySeconds(), toneHz, 0);
     toneOn = false;
   }
 }
@@ -147,88 +168,19 @@ void e0c6Icons(uint8_t *shades) {
     shades[i] = icons && icons[i] ? 3 : 0;
 }
 
-// The icons are printed on the LCD glass, not in the ROM. The P1's order: food, light, play, medicine / toilet, status, discipline, attention.
-// The Tama-Go's art covers all of them but the light bulb.
-static const char *const LIGHT_ART[E0C6_ICON_ART] = {
-    "........................", "........................", "........................", "........................",
-    "........................", "........########........", "......##........##......", ".....#............#.....",
-    "....#..............#....", "....#..............#....", "....#..............#....", "....#..............#....",
-    ".....#............#.....", "......#..........#......", ".......##......##.......", ".........#....#.........",
-    "........##########......", ".........########.......", "..........######........", "........................",
-    "........................", "........................", "........................", "........................",
-};
-
-// The Digital Monster's glass has icons of its own: status, food, training, battle / clean, light, medical, call. Drawn from the Digimon
-// face of BrickEmuPy (github.com/azya52/BrickEmuPy, assets/DigimonV1J.svg, CC0 1.0) at this size.
-static const char *const DIGIMON_ART[E0C6_ICONS][E0C6_ICON_ART] = {
-    {"........................", "........................", "........................", "............#...........",
-     "......############......", "....#######...######....", "..#####.....#.....####..", ".###........#......####.",
-     ".##....##...#...#....##.", "###.#..##...#..##..#.##.", ".#..##..#.#.#..#..##.##.", ".##.##...##.#.....##.##.",
-     ".##..#...##......##..##.", ".##......###.........##.", "..##.....###........##..", "..##.....###........##..",
-     "..###....###.......##...", "...##..............##...", "...###.##########.##....", "....######...#######....",
-     ".................#......", "........................", "........................", "........................"},
-    {"........................", "........................", "........................", "........................",
-     "...####...###...........", "..##.##..#####..........", "..##.##..######.........", "..##.##..##########.....",
-     ".###..##.##########.....", ".#...###############....", ".###############.##.....", ".####..############.....",
-     "......#############.##..", ".....##################.", "....################..#.", ".....#############...##.",
-     ".....##############.###.", ".........#######.##.##..", "..........######.##.##..", "...........####..####...",
-     "........................", "........................", "........................", "........................"},
-    {"....##..................", "....###.........##......", "....###........#####....", "...####.......######....",
-     "..#######.....######....", ".########.....######....", ".########......####.....", ".#######.#..............",
-     ".######.#############...", ".######.#############...", ".######..##...#######...", ".#######......######....",
-     ".#########....######....", ".#########....######....", ".#########.....#####....", ".#########.....#####....",
-     ".#########....#######...", ".#########....###.###...", ".#########...###..###...", ".#########..###....###..",
-     ".########....###...###..", "..#######....###...###..", "...#####......###...###.", "........................"},
-    {".................#......", ".......###.....####.....", "......#####...######....", ".....######...######....",
-     ".....######....#####....", "......#####....####.....", ".......###..............", ".....##...#....######...",
-     "....####.############...", "....####.############...", "....####.##...######....", "...######......#####....",
-     "...#######.....#####....", "...###########.#####....", "...#####.#####.#####....", "...######.....#######...",
-     "...######.....###.###...", "....#####....###..###...", "...######....###..####..", "...######....###...###..",
-     "..####.###....##...###..", "..###..###....###..###..", ".####..###....###...###.", "..#.....#......#.....#.."},
-    {"........................", ".........#..............", ".........##.............", ".........###............",
-     ".........#####..........", "........########........", "......###########.......", "......###########.......",
-     ".......#########........", ".........#####..........", ".....##.........###.....", "....################....",
-     "....################....", "....################....", ".....##############.....", "..#....##########.......",
-     ".####..............####.", ".#######........#######.", ".######################.", ".######################.",
-     "..####################..", "....#################...", "......#############.....", "........................"},
-    {"........................", "..........###...........", ".....#....###....##.....", "....###....#.....###....",
-     ".....##..........##.....", ".........#######.....#..", ".##....##########...##..", ".###..############.###..",
-     ".....#############......", ".....#######...###......", ".....###.....#..##......", ".#...###.###.##.##......",
-     ".###.###.#.#.##.##..####", ".#...###.##..##.##...###", ".....###.######.##......", "......###.####.###......",
-     "....#..##..###.##..#....", "..###...##.....#...###..", "...##..............###..", "........########........",
-     ".........###............", "........########........", ".........#######........", "........................"},
-    {"........................", ".......##.....###.......", "......####...#####......", ".....######.#######.....",
-     "....####.######..###....", "...####...####....###...", "..###.....###......###..", ".###.....###........###.",
-     ".####...###........####.", "..####.###........####..", "...######........####...", "....####........####....",
-     "....###........#####....", "...###........#######...", "..###........####..###..", ".###........####....###.",
-     ".###.......####.....###.", ".####.....####.....###..", "..####...#####....###...", "...####.#######..###....",
-     ".....######..######.....", "......####....####......", ".......##......##.......", "........................"},
-    {"........................", "........................", "........................", "........................",
-     "........................", "...........#............", "...........##...........", "...........###..........",
-     "...........##########...", ".##..##....###########..", "..######...############.", "....#####..############.",
-     ".....#.......##########.", "...............########.", ".................######.", "....#####....##########.",
-     "....###....############.", "...####.....##########..", "..####.......#######....", "........................",
-     "........................", "........................", "........................", "........................"},
-};
-
-uint32_t e0c6IconRow(int icon, int row) {
-  static const int8_t GO_ICON[E0C6_ICONS] = {1, -1, 3, 6, 2, 0, 4, 5};  // -1: the light bulb above
-  static uint32_t lightMask[E0C6_ICON_ART], digimonMask[E0C6_ICONS][E0C6_ICON_ART];
-  static bool built = false;
-  if (!built) {
-    for (int y = 0; y < E0C6_ICON_ART; y++)
-      for (int x = 0; x < E0C6_ICON_ART; x++) {
-        if (LIGHT_ART[y][x] == '#')
-          lightMask[y] |= 1u << (E0C6_ICON_ART - 1 - x);
-        for (int i = 0; i < E0C6_ICONS; i++)
-          if (DIGIMON_ART[i][y][x] == '#')
-            digimonMask[i][y] |= 1u << (E0C6_ICON_ART - 1 - x);
-      }
-    built = true;
+// The icons are printed on the LCD glass, not in the ROM, and every toy has its own: the P1 has food, light, play, medicine / toilet,
+// status, discipline, attention, the Angel starts with the status meter, Genjintchi has a balance, a bone, a snake ... Each known toy's
+// own are in e0c6_icons.h (the P1 and P2, the Angel, the Morino, Genjintchi, Umino, Tamaotch): 48 x 48 with soft
+// edges, the size they have on the panel, made from BrickEmuPy's drawings of the glass (Tamaotch's from the icon pictures in its guide).
+// Until 26 November they were 24 x 24 dots drawn double, and every toy showed the P1's order in the Tama-Go's art: right
+// in meaning for the P1 and P2 only. A toy the list does not know gets the P1's set.
+const uint8_t *e0c6IconRow(int icon, int row) {
+  static int set = -1;
+  if (set < 0 && ready) {
+    const int own = e0c6g_icon_set();
+    set = own >= 0 && own < E0C6_ICONSET_COUNT ? own : (int)E0C6_ICONSET_P1;
   }
-  if (ready && e0c6g_is_digimon())
-    return digimonMask[icon][row];
-  return GO_ICON[icon] < 0 ? lightMask[row] : tamagoIconRow(GO_ICON[icon], row);
+  return E0C6_ICON_SETS[set < 0 ? (int)E0C6_ICONSET_P1 : set][icon][row];
 }
 
 void e0c6DrawDimmed(uint16_t *canvas) {
@@ -238,6 +190,8 @@ void e0c6DrawDimmed(uint16_t *canvas) {
   for (int s = 0; s < 4; s++)
     dim[s] = uiBlend(tamagoColour(s), 0, 10);
   for (int y = 0; y < LCD_PX; y++) {
+    if (LCD_Y0 + y < uiClipTop() || LCD_Y0 + y >= uiClipBottom())
+      continue;  // (only the rows being drawn: ui.h)
     uint16_t *row = canvas + (size_t)(LCD_Y0 + y) * UI_W + LCD_X0;
     const int py = y - E0C6_PICTURE_TOP;
     for (int x = 0; x < LCD_PX; x++)
@@ -259,10 +213,9 @@ void e0c6CopyPicture(uint16_t *image) {
   for (int i = 0; i < E0C6_ICONS; i++) {
     const uint16_t c = icons[i] ? tamagoColour(icons[i]) : uiBlend(tamagoColour(0), tamagoColour(1), 4);
     const int x0 = 22 + (i % E0C6_ICONS_PER_ROW) * 26, y0 = i < E0C6_ICONS_PER_ROW ? 10 : 128 - 22;
-    for (int y = 0; y < E0C6_ICON_ART / 2; y++) {
-      const uint32_t bits = e0c6IconRow(i, y * 2) | e0c6IconRow(i, y * 2 + 1);
-      for (int x = 0; x < E0C6_ICON_ART / 2; x++)
-        if (bits & (3u << (E0C6_ICON_ART - 2 - x * 2)))
+    for (int y = 0; y < E0C6_ICON_ART / 4; y++) {  // a quarter of the size: 12 x 12
+      for (int x = 0; x < E0C6_ICON_ART / 4; x++)
+        if (iconArtQuarter(e0c6IconRow, i, x, y) >= 12)  // a quarter of the block or more is ink
           image[(y0 + y) * 128 + x0 + x] = c;
     }
   }
@@ -285,6 +238,7 @@ void e0c6Start() {
   const bool resumed = loadSave();
   e0c6g_sound_on();  // on by default (the owner, 20 November): the game's own mute can still be set while it runs
   soundStartUs = esp_timer_get_time() - 1000000;
+  resyncWanted = true;  // the first pass sets the toy's clock (toyOffset) against this one
   startedUs = esp_timer_get_time();
   prefillActive = true;
   prefillWritten = false;
@@ -384,6 +338,55 @@ static void speedStats(uint64_t runUs, uint64_t ticksRun) {
   ticks = core = statRenderUs = statLostUs = 0;
 }
 
+// ---- the knock sensor: a finger on the touch screen -------------------------------------------------------------------------------
+// The Angel, Morino, Genjintchi, Umino and Tamaotch are tapped on the case at some moments (the Angel's bat, Tamaotch's rehearsal
+// answers ...). The board has no such sensor: its touch screen stands in (the owner, 26 November). A finger anywhere on the lit screen
+// is a knock for as long as it is there, and at least KNOCK_MS, which is what Tamaotch needs to count one (two of its looks, 100 ms
+// apart). The touch chip is asleep in this app (petting.cpp): for these five games it is awake while the game's screen is lit and
+// asleep with it, as for the 4U's store points (storepoint.cpp), so a dark toy in a pocket is not knocked.
+static void sensorPoll(bool dark) {
+  constexpr uint32_t POLL_MS = 30, CHIP_WAKE_MS = 150, KNOCK_MS = 300;
+  if (!e0c6g_has_sensor() || !touchAvailable())
+    return;
+  static bool chipAwake = false, knocking = false;
+  static uint32_t chipReadyAt = 0, lastPoll = 0, knockUntil = 0;
+  const uint32_t ms = millis();
+  if (dark) {
+    if (chipAwake) {
+      touchSleep();
+      chipAwake = false;
+    }
+    if (knocking) {
+      e0c6g_sensor(0);
+      knocking = false;
+    }
+    return;
+  }
+  if (!chipAwake) {
+    touchWake();  // a reset pulse: it answers CHIP_WAKE_MS later
+    chipAwake = true;
+    chipReadyAt = ms + CHIP_WAKE_MS;
+    return;
+  }
+  if ((int32_t)(ms - chipReadyAt) < 0 || ms - lastPoll < POLL_MS)
+    return;
+  lastPoll = ms;
+  int x, y;
+  const bool finger = touchRead(&x, &y);
+  if (finger) {
+    if (!knocking)
+      knockUntil = ms + KNOCK_MS;
+    buttonsNoteActivity();  // the screen stays lit as after a key
+  }
+  const bool want = finger || (knocking && (int32_t)(knockUntil - ms) > 0);
+  if (want == knocking)
+    return;
+  knocking = want;
+  e0c6g_sensor(want);
+  if (want)
+    Serial.println("[e0c6] finger on the screen: the toy's sensor is knocked");
+}
+
 void e0c6Loop() {
   static uint64_t lastUs = 0, lastKeyPollUs = 0, lastRenderUs = 0, remainder = 0;
   static uint32_t keyHeldUntil[3] = {0, 0, 0};
@@ -397,31 +400,34 @@ void e0c6Loop() {
     ticksOwed = 0;
     remainder = 0;
     resyncWanted = false;
+    toyOffset = wallSeconds() - (double)e0c6g_ticks() / E0C6_TICK_HZ;  // the toy's clock starts again from now
   }
-  uint64_t due = now - lastUs;
-  if (due > RUN_MAX_US) {
-    statLostUs += due - RUN_MAX_US;
-    due = RUN_MAX_US;  // far behind (a menu, a long card write): the Tamagotchi simply lost that time
-  }
+  const uint64_t due = min<uint64_t>(now - lastUs, 3600000000ull);  // (the cap only keeps the sum below in 64 bits)
   lastUs = now;
   const uint64_t scaled = due * E0C6_TICK_HZ + remainder;
   ticksOwed += (int64_t)(scaled / 1000000);
   remainder = scaled % 1000000;
-  const int64_t maxOwed = (int64_t)(RUN_MAX_US * E0C6_TICK_HZ / 1000000);
-  if (ticksOwed > maxOwed)
+  // A short fall behind is run in the next passes instead of dropped (it used to be dropped past 100 ms): dropped, it stretched the note
+  // sounding then. Far behind (a long card write), the toy simply loses that time and its clock stays with the board's.
+  const int64_t maxOwed = (int64_t)(CATCH_UP_MAX_US * E0C6_TICK_HZ / 1000000);
+  if (ticksOwed > maxOwed) {
+    const int64_t lost = ticksOwed - maxOwed;
+    statLostUs += (uint64_t)lost * 1000000 / E0C6_TICK_HZ;
+    toyOffset += (double)lost / E0C6_TICK_HZ;
     ticksOwed = maxOwed;
+  }
 
   const uint32_t ms = millis();
   const bool dark = displayMonoScreenTick();  // before the keys: a key that wakes the screen is not the game's
   const uint8_t tapped = buttonsForGame();  // held now, or tapped since the last pass
   if (tapped && prefillWritten)
     prefillActive = false;  // the player has started: the fields are theirs from here
-  // A key is down while it is held, and a quick tap at least KEY_HOLD_MS from when it went down. The minimum used to restart on
+  // A key is down while it is held, and a quick tap at least e0c6g_min_tap_ms() from when it went down. The minimum used to restart on
   // every pass while the key was held, so each key was let go 120 ms late; these games act when a key is let go (20 November).
   uint8_t held = 0;
   for (int i = 0; i < 3; i++) {
     if ((tapped & (1 << i)) && !(keysDown & (1 << i)) && (int32_t)(keyHeldUntil[i] - ms) <= 0)
-      keyHeldUntil[i] = ms + KEY_HOLD_MS;  // a new press
+      keyHeldUntil[i] = ms + (uint32_t)e0c6g_min_tap_ms();  // a new press
     if ((tapped & (1 << i)) || (int32_t)(keyHeldUntil[i] - ms) > 0)
       held |= (uint8_t)(1 << i);
   }
@@ -430,6 +436,7 @@ void e0c6Loop() {
       e0c6g_key(i, (held >> i) & 1);  // A left, B middle, C right
   }
   keysDown = held;
+  sensorPoll(dark);
 
   const uint64_t runStartUs = esp_timer_get_time();
   uint64_t ticksRun = 0;
@@ -440,7 +447,7 @@ void e0c6Loop() {
     if ((uint64_t)esp_timer_get_time() - runStartUs > RUN_SLICE_US)
       break;
   }
-  E->emu_secs = wallSeconds();  // the audio task follows this clock
+  E->emu_secs = toySeconds();  // the audio task follows this clock: the toy's, as its notes are stamped
   speedStats(esp_timer_get_time() - runStartUs, ticksRun);
 
   if (now - lastKeyPollUs > 12000) {
@@ -465,7 +472,8 @@ void e0c6Loop() {
       Serial.printf("[e0c6] unknown op-code at %04x: the game stopped\n", (unsigned)e0c6g_crash_pc());
     }
   }
-  if (ms - lastSaveMs > SAVE_EVERY_MS) {
+  if (ms - lastSaveMs > SAVE_EVERY_MS &&
+      (audioQuietMs() >= CARD_WRITE_QUIET_MS || ms - lastSaveMs > SAVE_EVERY_MS + CARD_WRITE_GIVE_UP_MS)) {  // not mid-sound (audio.h)
     lastSaveMs = ms;
     e0c6Save();
   }

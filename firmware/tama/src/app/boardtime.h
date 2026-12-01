@@ -3,7 +3,7 @@
 #pragma once
 #include <TamaBoard.h>
 
-// True when this game should take the board time: the owner has not switched it off for this game and the RTC holds a valid time.
+// True when this game should take the board time. Always false since 24 November: every game keeps its own time (boardtime.cpp).
 bool boardTimeFollowed();
 // "13:52  14 Nov", or "Not set".
 void boardTimeText(char *out, size_t size);

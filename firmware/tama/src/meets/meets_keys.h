@@ -25,6 +25,24 @@
  * (meets_keys_first_frame says when). Only that first frame comes sooner: the countdown the firmware starts for the next frame is left
  * alone, and so is every one not started by a key press, and every one the firmware draws a picture before or right after starting
  * (opening the icon menu does: there the next press still has to wait for the redraws, see above).
+ *
+ * And a press that wakes the toy is not lost. Asleep, the toy is powered down; a key powers it up and the firmware starts from cold (a
+ * fresh boot that finds its sleep state in its saved data), and only after its boot (about 55,000 instructions) does it look at the keys,
+ * which then have to stay down about 50 ticks more for it to count a press. Seeing none, it takes the wake-up for one of its own and is
+ * off again within a second ("I have to double click to make it turn on for real", 2026-11-22). On the toy the boot takes 3 ticks and any
+ * real press outlasts it; here it takes 30 to 90, longer than a quick tap. So a press that wakes the toy stays down for the firmware
+ * (meets_keys_woke) until the firmware has read the keys in MEETS_KEY_WAKE_SCANS ticks (meets_keys_scanned, after each tick that read them).
+ *
+ * And a screen that redraws all the time is not waited for. The CONTRAST setting draws about 60 pictures a second, so the redraw "set off
+ * by the press" never ended there: the second press took effect two seconds late and the ones after it were dropped ("brightness setting
+ * ... is laggy", 2026-11-25; on the PC eight presses 0.6 s apart moved the level twice). The firmware takes keys at any time on such a
+ * screen, as it does during the redraws of any animation. So when a press is given after a pause and the firmware has started
+ * MEETS_KEY_ANIM_BURSTS redraws or more in the MEETS_KEY_ANIM_TICKS before it, the screen counts as animated and no press is held back
+ * until the keys have rested again (the room's own animation is one redraw every half second: far below that).
+ * The first build of this only looked when a press came after a pause, so walking into CONTRAST and pressing on without one was held back
+ * as before until the keys had rested once ("it doesn't work at first, then it catches up", the same evening). So it also counts: a press
+ * given without a pause, when MEETS_KEY_ANIM_MANY redraws began in that time (more than any redraw a key sets off: opening the icon menu
+ * is two or three); and while a press is being waited out, that many redraws begun since it was taken.
  * Shared by the firmware (app/meets.cpp) and the PC test (budget.c).
  */
 #ifndef MEETS_KEYS_H
@@ -42,6 +60,13 @@
 #define MEETS_KEY_WATCH_TICKS   30     /* down this long: from here on the firmware may take the press (it does at about 39) */
 #define MEETS_KEY_FRAME_TICKS 300     /* ... and a frame countdown it starts within this long, with nothing drawn since, is run out */
 #define MEETS_KEY_FRAME_COUNT 500     /* the frame countdown: the firmware's slow timer set to this */
+#ifndef MEETS_KEY_WAKE_SCANS
+#define MEETS_KEY_WAKE_SCANS   80     /* a press that woke the toy stays down until the firmware has read the keys in this many ticks */
+#endif
+#define MEETS_KEY_WAKE_MAX   3000     /* ... or this long at most */
+#define MEETS_KEY_ANIM_TICKS  300     /* this long before a press ... */
+#define MEETS_KEY_ANIM_BURSTS   4     /* ... this many redraws begun: the screen redraws all the time, and takes keys while it does */
+#define MEETS_KEY_ANIM_MANY     8     /* ... or this many, when the keys have not rested: no redraw set off by a key has that many */
 #define MEETS_KEY_FRESH_TICKS 100     /* ... and no redraw is waited for this long after it is given: the firmware takes it at 40, and now and then
                                        * draws one more frame of the animation before it acts on it (the menu then came 0.25 s late) */
 
@@ -64,6 +89,13 @@ typedef struct MeetsKeys {
     uint32_t watch_from, watch_pics;/* since which tick; the host's picture count then */
     uint32_t count_before;          /* the slow timer's count after the tick before */
     uint32_t frames_early;          /* statistics: frame countdowns run out for a key press */
+    uint8_t  wake;                  /* the keys that woke the toy: down for the firmware until it has read them for long enough */
+    uint32_t wake_scans, wake_from; /* ticks in which it read them since; the tick it woke */
+    uint32_t wakes_by_key;          /* statistics */
+    uint8_t  redrawing, animated;   /* the tick before paid for a redraw; the screen was redrawing all the time when the press was given */
+    uint32_t burst[MEETS_KEY_ANIM_MANY];  /* the ticks the last redraws began at (newest first; +1 so that 0 means none) */
+    uint8_t  busy_bursts;           /* redraws begun since the press being waited out was taken */
+    uint32_t passed_animated;       /* statistics: presses not held back for that */
 } MeetsKeys;
 
 /* Call once per tick, before the tick runs. `keys`: the real keys now. `redraw`: this tick pays for a redraw (the firmware's main loop
@@ -74,9 +106,16 @@ static inline uint8_t meets_keys_tick(MeetsKeys *k, uint8_t keys, int redraw, in
     const int after_pause = tick - k->last_key >= MEETS_KEY_PAUSE_TICKS;
     k->skip_wait = 0;
     if (redraw) k->quiet = 0; else if (at_gate) k->quiet++;
+    if (redraw && !k->redrawing) {                        /* a redraw begins */
+        for (int i = MEETS_KEY_ANIM_MANY - 1; i > 0; i--) k->burst[i] = k->burst[i - 1];
+        k->burst[0] = tick + 1;
+        if (k->busy && k->busy_bursts < 255) k->busy_bursts++;
+    }
+    k->redrawing = redraw != 0;
     if (k->busy) {
         const uint32_t age = tick - k->busy_from;
         if (redraw) k->busy_redraw = 1;
+        if (k->busy_bursts >= MEETS_KEY_ANIM_MANY) { k->busy = 0; k->animated = 1; }   /* not the redraw of a key: the screen is animated */
         if (k->busy_redraw ? k->quiet >= MEETS_KEY_QUIET_TICKS : age >= MEETS_KEY_START_TICKS) k->busy = 0;
         else if (age >= MEETS_KEY_BUSY_TICKS) { k->busy = 0; if (k->waiting) { k->waiting = 0; k->late++; } }
     }
@@ -85,17 +124,25 @@ static inline uint8_t meets_keys_tick(MeetsKeys *k, uint8_t keys, int redraw, in
         if ((keys & bit) && !(k->before & bit)) { k->waiting |= bit; k->since[i] = tick; k->skip_wait = 1; }   /* pressed: to be given */
         if (k->down & bit) {
             if (tick - k->down_at[i] == MEETS_KEY_WATCH_TICKS) { k->watch = 1; k->watch_new = 1; k->armed = 0; k->watch_from = tick; }
-            if (tick - k->down_at[i] == MEETS_KEY_TAKEN_TICKS) { k->busy = 1; k->busy_redraw = 0; k->busy_from = tick; k->quiet = 0; }
-            if (tick - k->down_at[i] >= MEETS_KEY_HOLD_TICKS && (!(keys & bit) || (k->waiting & bit))) {   /* let go (or the next press waits) */
+            if (tick - k->down_at[i] == MEETS_KEY_TAKEN_TICKS) {
+                if (k->animated) k->passed_animated++;
+                else { k->busy = 1; k->busy_redraw = 0; k->busy_from = tick; k->quiet = 0; k->busy_bursts = 0; }
+            }
+            if (tick - k->down_at[i] >= MEETS_KEY_HOLD_TICKS && !(k->wake & bit) && (!(keys & bit) || (k->waiting & bit))) {   /* let go (or the next press waits) */
                 k->down &= (uint8_t)~bit; k->up_at[i] = tick; k->was_up |= bit;
             }
         }
         if ((k->waiting & bit) && !(k->down & bit) && !k->busy && (!(k->was_up & bit) || tick - k->up_at[i] >= MEETS_KEY_GAP_TICKS)) {
             k->waiting &= (uint8_t)~bit; k->down |= bit; k->down_at[i] = tick;
+            {                                             /* is this a screen that redraws all the time? (fewer redraws say so once the keys have rested) */
+                const uint32_t oldest = k->burst[(after_pause ? MEETS_KEY_ANIM_BURSTS : MEETS_KEY_ANIM_MANY) - 1];
+                k->animated = oldest && tick + 1 - oldest <= MEETS_KEY_ANIM_TICKS;
+            }
             if (tick != k->since[i]) k->held_back++;
             else if (after_pause) { k->fresh = 1; k->fresh_from = tick; }
         }
     }
+    if (k->wake && tick - k->wake_from >= MEETS_KEY_WAKE_MAX) k->wake = 0;
     if (k->fresh) { if (tick - k->fresh_from <= MEETS_KEY_FRESH_TICKS) k->skip_wait = 1; else k->fresh = 0; }
     if (keys || k->down) k->last_key = tick;
     k->before = keys;
@@ -121,6 +168,19 @@ static inline int meets_keys_first_frame(MeetsKeys *k, uint32_t tick, uint32_t c
     }
     k->count_before = count;
     return expire;
+}
+
+/* Call after a tick that woke the toy from sleep (MeetsCore.wakes went up). The keys the firmware saw down then woke it: they stay down
+ * until it has looked at them for long enough (a cold start takes longer than a quick tap). */
+static inline void meets_keys_woke(MeetsKeys *k, uint32_t tick)
+{
+    k->wake = k->down; k->wake_scans = 0; k->wake_from = tick;
+    if (k->wake) k->wakes_by_key++;
+}
+/* Call after each tick in which the firmware read the key register (MeetsCore.key_reads went up). */
+static inline void meets_keys_scanned(MeetsKeys *k)
+{
+    if (k->wake && ++k->wake_scans >= MEETS_KEY_WAKE_SCANS) k->wake = 0;
 }
 
 #endif

@@ -4,13 +4,15 @@
 #include "display.h"
 #include "game.h"
 #include "ui.h"
+#include <board_menu_look.h>
 
 constexpr int POINTS[4][2] = {{60, 60}, {420, 60}, {420, 420}, {60, 420}};
 constexpr float MAX_FIT_ERROR_PX = 30;  // a bigger error means a mis-tap: start again
 constexpr int SAMPLES_PER_POINT = 30;
-constexpr uint16_t COLOUR_TARGET = uiRgb(255, 80, 200);
-constexpr uint16_t COLOUR_SAVE = uiRgb(150, 230, 160);
-constexpr uint16_t COLOUR_INK = uiRgb(18, 14, 38);
+static bool calibrationFirstRun = false;  // the first-run setup's step: the crosses say where to do it again
+constexpr uint16_t COLOUR_INK = MENU_ON_ACCENT;  // the menus' colours (board_menu_look.h)
+#define COLOUR_TARGET MENU_ACCENT  // (the Menu colour setting: read when it is drawn)
+#define COLOUR_SAVE MENU_ACCENT
 
 // Least squares fit of v = a*rx + b*ry + c over n points (solved by Cramer's rule). False when the points are degenerate.
 static bool fitPlane(const float *rx, const float *ry, const float *v, int n, float *out) {
@@ -55,11 +57,14 @@ static void showTarget(uint16_t *canvas, int x, int y, int step) {
   uiFillRect(x - 26, y - 2, 52, 4, UI_WHITE);
   uiFillRect(x - 2, y - 26, 4, 52, UI_WHITE);
   uiStrokeRound(x - 16, y - 16, 32, 32, 16, 3, COLOUR_TARGET);
-  char text[48];
-  snprintf(text, sizeof text, "Tap the centre of the cross  (%d of 4)", step);
-  uiTextCentered(UI_FONT_BODY, 240, 236, text, UI_WHITE);
-  uiTextCentered(UI_FONT_SMALL, 240, 270, "Hold your finger there for a moment", UI_DIM);
-  uiTextCentered(UI_FONT_SMALL, 240, 440, "C key = cancel", UI_DIM);
+  // the menus' text (board_menu_look.h), without a title: the crosses take the corners
+  char count[24];
+  snprintf(count, sizeof count, "Cross %d of 4", step);
+  menuLookEmpty("Tap the centre of the cross", "Hold your finger there for a moment.", count);
+  if (calibrationFirstRun)
+    menuLookHelp("This can be changed later in Settings.", "C cancels.");
+  else
+    menuLookHelp("C cancels.");
   uiPush(canvas, 0, UI_H);
 }
 
@@ -95,10 +100,10 @@ static bool tapRaw(int *x, int *y) {
 // Dots follow the finger; Save (or B) keeps the calibration, C starts again. Returns true to keep it.
 static bool checkScreen(uint16_t *canvas) {
   memset(canvas, 0, (size_t)UI_W * UI_H * 2);
-  uiTextCentered(UI_FONT_HEAD, 240, 60, "Draw to check", UI_WHITE);
-  uiTextCentered(UI_FONT_SMALL, 240, 92, "The dots should land right under your finger", UI_DIM);
-  uiTextCentered(UI_FONT_SMALL, 240, 380, "C key = calibrate again", UI_DIM);
-  uiFillRound(140, 400, 200, 56, 28, COLOUR_SAVE);
+  menuLookTitle("Draw to check");
+  menuLookEmpty("Draw with your finger", "The dots should land right under it.");
+  menuLookHelp("B or Save keeps it.", "C calibrates again.");
+  uiFillRound(140, 400, 200, 56, MENU_BAR_RADIUS, COLOUR_SAVE);
   uiTextCentered(UI_FONT_BODY, 240, 436, "Save", COLOUR_INK);
   uiPush(canvas, 0, UI_H);
   uint8_t previous = buttonsNow();
@@ -132,10 +137,17 @@ static bool checkScreen(uint16_t *canvas) {
   }
 }
 
-bool calibrationRun(uint16_t *given) {
+bool calibrationRun(uint16_t *given, bool firstRun) {
+  calibrationFirstRun = firstRun;
   uint16_t *canvas = given ? given : uiCanvasAlloc();
   if (!canvas)
     return false;
+  if (!uiCanvasWhole(canvas)) {  // it draws where the finger is, straight into the canvas: not made for a strip of it (ui.h)
+    Serial.println("[touch] the calibration needs a whole canvas (461 KB of memory in one piece): not run");
+    if (!given)
+      uiCanvasFree(canvas);
+    return false;
+  }
   uiSetTarget(canvas);
   touchWake();
   delay(250);

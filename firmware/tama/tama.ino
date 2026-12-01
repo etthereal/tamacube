@@ -3,6 +3,7 @@
 // Plays ROM dumps of Tamagotchi handhelds that sit on the microSD card: Plus Color, iD L, iD, 4U, P's and Meets. The
 // emulator cores come from tamaemu by maragotchi (GPL-3.0, src/core) and a Meets core of our own (src/meets); everything
 // else is in src/app. This file only starts things in order and runs the main loop.
+#include "hal/usb_serial_jtag_ll.h"
 #include <Arduino.h>
 #include <TamaBoard.h>
 
@@ -23,6 +24,7 @@
 #include "src/app/preview.h"
 #include "src/app/romcard.h"
 #include "src/app/setup_wizard.h"
+#include "src/app/tutorial.h"
 #include "src/app/snapshot.h"
 #include "src/app/tamago.h"
 #include "src/app/version.h"
@@ -40,20 +42,19 @@ static int loadRom() {
     if (!path[0]) {
       const bool cardReadable = cardScan();
       int pick = -1;
-      for (int i = 0; i < cardRomCount && pick < 0; i++) {
+      const bool filesComing = consoleUsedLately();  // the PC is still putting files on the card: the game waits until it is done
+      for (int i = 0; i < cardRomCount && pick < 0 && !filesComing; i++) {
         if (!strcmp(ROM_PROFILES[cardRoms[i].profile].device, "plus-color"))
           pick = i;
       }
-      if (pick < 0 && cardRomCount > 0)
+      if (pick < 0 && cardRomCount > 0 && !filesComing)
         pick = 0;
       if (pick < 0) {
-        displayMessage(cardReadable ? "Put Tamagotchi ROMs (.bin)" : "No microSD card found.",
-                       cardReadable ? "on the SD card." : NULL);
-        const uint32_t t0 = millis();
-        while (millis() - t0 < 2500) {
-          consolePollWhileWaitingForRom();
-          delay(10);
-        }
+        gameSelect("");  // no game: the menus work without one
+        game.profile = -1;
+        SwitchRequest request;
+        if (menuRunNoGame(&request, cardReadable))
+          lifecycleBootPick(request);
         continue;
       }
       strlcpy(path, cardRoms[pick].path, sizeof path);
@@ -65,12 +66,16 @@ static int loadRom() {
     Serial.printf("[launcher] starting %s\n", path);
     int profile;
     if (romLoad(path, &profile)) {
-      if (strcmp(ROM_PROFILES[profile].device, "meets")) {
+      // Only the Epson games keep snapshots. The Meets / On, Tama-Go / Friends and first-generation games save to the card, so they take
+      // no place, and give back one they hold: until 28 November they each took one, and going through the nine classics pushed the
+      // P's, iD L and Plus Color snapshots out.
+      const char *device = ROM_PROFILES[profile].device;
+      if (strcmp(device, "meets") && strcmp(device, "tamago") && strcmp(device, "friends") && strcmp(device, "e0c6")) {
         if (romIsOpen() && strcmp(path, FLASH_ROM_PATH))
           cardFollowMovedSnapshot(path);
         snapshotSelectGame(game.hash);
       } else {
-        snapshotForgetGame(game.hash);  // the Meets keeps no snapshot: its place goes to a game that does
+        snapshotForgetGame(game.hash);
       }
       return profile;
     }
@@ -121,6 +126,10 @@ static void startEmulator(const DeviceProfile *device) {
 
 void setup() {
   consoleBootMark("begin");
+  // The chip's one USB PHY belongs to the serial / JTAG port again before anything else. "Load files via USB" hands it to the USB drive,
+  // and which controller owns it survives a restart of the program: a restart that did not come through the drive's own way out (a crash)
+  // left the board gone from the PC until its power was cut (27 November). Harmless when it is already there.
+  usb_serial_jtag_ll_phy_enable_external(false);
   Serial.setRxBufferSize(
       8192);  // link frames from the PC bridge arrive at ~20 KB/s; overflow would misalign them into commands
   Serial.begin(115200);
@@ -135,14 +144,21 @@ void setup() {
   displayBegin();
   consoleBootMark("wire");
   boardBegin();
+  boardSetSystemClock();  // the card's files get the real date when the board writes them
   consoleBootMark("pmu");
   if (!snapshotInit())
     fatalScreen("partition table missing");
   prefs.begin("tama", false);
+  menuLoadLook();  // the Menu colour, before the setup screens draw
   buttonsReloadRotation();
   displayAllocBand();  // the setup screens use the display's band buffer
   touchBegin();
-  setupWizardRunIfNeeded();  // first boot: screen direction, then touch calibration
+  const bool firstSetup = boardNeedsFirstRunSetup();
+  setupWizardRunIfNeeded();  // first boot: screen direction, menu colour, then touch calibration
+  if (!prefs.getBool("tutdone", false)) {  // the short tour, once: after the first setup, and once on a board updated from before it
+    tutorialRun(nullptr, !firstSetup);  // its Menu colour page only where the setup has not just asked
+    prefs.putBool("tutdone", true);
+  }
   // A switch named the game: the loading screen again as soon as the panel is up (the restart blanked it), until the game runs. Once:
   // a later power-on names none.
   const String switchedTo = prefs.getString("ldname", "");
@@ -162,6 +178,19 @@ void setup() {
   displayAllocBand();  // the display's band buffer needs internal DMA RAM
   if (!boardLoadingUp())  // (the loading screen stays up)
     gfx->fillScreen(RGB565_BLACK);
+
+#ifndef TAMA_APP_MEETS
+  // "Load files via USB" in the Meets / On, Smart or Pix app's menu: this app has the USB drive. It runs it now, before any game is
+  // loaded, and restarts into the app that asked (menus.cpp). Once: the note is taken off first.
+  const uint8_t usbFrom = prefs.getUChar(BOARD_USB_FROM_KEY, BOARD_USB_FROM_NONE);
+  if (usbFrom != BOARD_USB_FROM_NONE) {
+    prefs.remove(BOARD_USB_FROM_KEY);
+    gameSelect("");  // no game: the menu's screens work without one
+    game.profile = -1;
+    boardLoadingForget();
+    menuRunUsbFor(usbFrom);  // returns only when that app is gone from the chip
+  }
+#endif
 
   if (prefs.getBool("pickgame", false)) {  // "Game selection" in the Smart or Pix app: the list first, before any game is loaded
     prefs.putBool("pickgame", false);
