@@ -16,14 +16,28 @@
 #include "emu.h"
 
 #define IDLE_KEYPORT 0x300380u
+#define IDLE_OTHER_VISITS 16      /* visits with other registers before a candidate is given up (the maze's inner loop has 8 rounds) */
 
 typedef struct IdleDet {
     uint32_t cand_pc, cand_hash, key;
+    uint32_t cand_regs;                   /* the registers' part of the state at the first visit (idle_regs) */
+    uint8_t  other;                       /* how often the candidate came up again with other registers (an inner loop, or busy code) */
     uint64_t cand_cyc;
     uint8_t  armed, seen, mode;
     uint8_t  wait, ticks_armed, misses;   /* misses: candidates in a row that were not idle (each costs two 64 KB hashes) */
     uint32_t visits, hits, ticks_idle;
 } IdleDet;
+
+/* The registers, the flags and the counts of hardware writes: the part of the state that is cheap to look at. */
+static inline uint32_t idle_regs(Emu *e)
+{
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < 16; i++) h = (h ^ e->r[i]) * 16777619u;
+    h = (h ^ e->sp) * 16777619u; h = (h ^ e->alr) * 16777619u; h = (h ^ e->ahr) * 16777619u;
+    h = (h ^ (uint32_t)(e->f_n | (e->f_z << 1) | (e->f_v << 2) | (e->f_c << 3) | (e->f_ie << 4) | (e->il << 8))) * 16777619u;
+    h = (h ^ (uint32_t)(e->lcd_writes + e->io_writes)) * 16777619u;
+    return h;
+}
 
 static inline uint32_t idle_hash(Emu *e)
 {
@@ -51,13 +65,28 @@ static inline void idle_visit(Emu *e, IdleDet *d)
 {
     if (e->hle_stalled) return;               /* waiting out a native renderer's time: pc stands still but this is not a loop */
     if (e->pending_irq && e->f_ie) { idle_disarm(e, d, 0); return; }
-    uint32_t h = idle_hash(e);
-    d->visits++;
     if (!d->seen) {
-        d->cand_hash = h; d->cand_cyc = e->cycles; d->seen = 1;
+        d->visits++;
+        d->cand_hash = idle_hash(e); d->cand_regs = idle_regs(e); d->cand_cyc = e->cycles; d->seen = 1; d->other = 0;
         e->io_rd_n = 0; e->io_rd_on = 1;
         return;
     }
+    /* The candidate is wherever a tick found the CPU, and that is often inside a small inner loop of the polling loop (the iD L 15th's
+     * maze game: eight rounds of an item test in every round of its main loop, 58 % of its instructions). There the same place comes
+     * up again within the round with other registers, and comparing that visit called the loop "not idle": the game then ran free for
+     * the back-off below, 1 to 7 ms at a time, and the board could not keep up (0.6 of real time, 30 November). Only a visit with the
+     * first visit's registers can be the same state, so the others are let go by; they cost no hash. IDLE_OTHER_VISITS of them in a
+     * row and the place is busy code, not an inner loop of an idle one: the miss it always was, without waiting for the ticks to
+     * run out (the 4U's menus lost a little idling to that wait). */
+    if (idle_regs(e) != d->cand_regs) {
+        if (++d->other >= IDLE_OTHER_VISITS) {
+            if (d->misses < 4) d->misses++;
+            idle_disarm(e, d, 8 << d->misses);
+        }
+        return;
+    }
+    uint32_t h = idle_hash(e);
+    d->visits++;
     int quiet = e->f_ie && (e->io_rd_n == 0 || (e->io_rd_n == 1 && e->io_rd[0] == IDLE_KEYPORT));
     if (h == d->cand_hash && quiet) {
         d->hits++;
@@ -81,7 +110,15 @@ static inline void idle_tick(Emu *e, IdleDet *d)
         return;
     }
     if (d->armed) {                           /* candidate not revisited quickly enough: give up */
-        if (++d->ticks_armed > 3) idle_disarm(e, d, 8);
+        if (++d->ticks_armed > 3) {
+            if (d->seen && d->other) {        /* it kept coming up, never in the first visit's state: a miss, with its back-off (before the
+                                               * registers were looked at first, its second visit was that miss) */
+                if (d->misses < 4) d->misses++;
+                idle_disarm(e, d, 8 << d->misses);
+            } else {
+                idle_disarm(e, d, 8);
+            }
+        }
         return;
     }
     if (d->wait) { d->wait--; return; }

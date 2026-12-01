@@ -16,6 +16,14 @@
  * step: at MEETS_SOUND_LAG_FULL notes are played at the length the game counts, so music without a single silence stays that close
  * to the game. Every burst up to 0.64 s long is played exactly as before.
  *
+ * That limit is for keys. A tune the game plays by itself was held to it too until 30 November 2026, and from 0.64 s in its rests
+ * paid for it: in a win tune of 2.5 s the 70 ms rests were played 58 ms and the 35 ms ones 22, the notes at their full length, and
+ * it sounded clipped ("the excellent chime when a user wins a game clips"). So the tight limit holds only while keys keep coming: a
+ * key went down after the burst began, MEETS_SOUND_KEY_RECENT ago at most (meets_sound_key). A burst that plays by itself may fall
+ * MEETS_SOUND_TUNE_LAG_FREE behind (a tune of 2.6 s is played as on the toy, ending a quarter of a second after the game counts
+ * it over), and past that its notes and its rests give way together, to none of the stretch at MEETS_SOUND_TUNE_LAG_FULL: the tune
+ * runs a little quicker, its rhythm stays.
+ *
  * Shared by the firmware (app/meets.cpp onTone) and the PC test. Times in seconds on the audio clock (wall time). */
 #ifndef MEETS_SOUND_H
 #define MEETS_SOUND_H
@@ -25,8 +33,11 @@
 #define MEETS_SOUND_STRETCH          1.094     /* 8.75 ms / 8 ms */
 #define MEETS_SOUND_NEW_BURST_TICKS  240u      /* this long without a tone event: the next note starts a new burst */
 #define MEETS_SOUND_LATE             0.03      /* an event placed this far in the past was held up (a menu, a card write): carry on from now */
-#define MEETS_SOUND_LAG_FREE         0.06      /* behind the game by up to this much: stretched as on the toy */
+#define MEETS_SOUND_LAG_FREE         0.06      /* keys keep coming: behind the game by up to this much, stretched as on the toy */
 #define MEETS_SOUND_LAG_FULL         0.12      /* ... by this much: no stretch any more */
+#define MEETS_SOUND_TUNE_LAG_FREE    0.25      /* a burst that plays by itself: the same two limits */
+#define MEETS_SOUND_TUNE_LAG_FULL    0.40
+#define MEETS_SOUND_KEY_RECENT       1.0       /* a key went down no longer ago than this, after the burst began: keys keep coming */
 #define MEETS_SOUND_REST_MIN         0.5       /* a silence is never played shorter than this part of its length */
 
 typedef struct MeetsSound {
@@ -35,15 +46,26 @@ typedef struct MeetsSound {
     uint32_t last_tick;             /* the game's tick at the event before */
     double   last_out, last_due;    /* where it was placed, and where it would have been with nothing owed */
     double   lead;                  /* this burst's lead over the audio clock (kept for the whole burst: see `lead` below) */
+    double   burst_at, key_at;      /* the audio clock when this burst began, and when the game was last given a key press */
     double   worst_lag;             /* statistics: the furthest behind an event was placed since this was last cleared */
 } MeetsSound;
 
-/* The factor a note is played at, with the output `lag` seconds behind when it began. */
-static inline double meets_sound_factor(double lag)
+/* The factor a note is played at, with the output `lag` seconds behind when it began: the whole stretch up to `free`, none at `full`. */
+static inline double meets_sound_factor_in(double lag, double free, double full)
 {
-    if (lag <= MEETS_SOUND_LAG_FREE) return MEETS_SOUND_STRETCH;
-    const double f = MEETS_SOUND_STRETCH - (MEETS_SOUND_STRETCH - 1.0) * (lag - MEETS_SOUND_LAG_FREE) / (MEETS_SOUND_LAG_FULL - MEETS_SOUND_LAG_FREE);
+    if (lag <= free) return MEETS_SOUND_STRETCH;
+    const double f = MEETS_SOUND_STRETCH - (MEETS_SOUND_STRETCH - 1.0) * (lag - free) / (full - free);
     return f < 1.0 ? 1.0 : f;
+}
+static inline double meets_sound_factor(double lag)                    /* ... while keys keep coming */
+{
+    return meets_sound_factor_in(lag, MEETS_SOUND_LAG_FREE, MEETS_SOUND_LAG_FULL);
+}
+
+/* The game was given a key press (`now`: the audio clock). */
+static inline void meets_sound_key(MeetsSound *s, double now)
+{
+    s->key_at = now;
 }
 
 /* A tone event of the game (`on`: 1 a note starts, 2 its pitch changes, 0 it stops) at the game's `tick`. `now`: the audio clock.
@@ -54,13 +76,16 @@ static inline double meets_sound_place(MeetsSound *s, uint32_t tick, int on, dou
 {
     double t, due;
     if (!s->any || (on == 1 && tick - s->last_tick > MEETS_SOUND_NEW_BURST_TICKS)) {
-        s->lead = lead; due = now + lead;
+        s->lead = lead; due = now + lead; s->burst_at = now;
         t = due > s->last_out + 0.002 ? due : s->last_out + 0.002;      /* a new burst: where the game starts it, after the one before */
     } else {
-        const double span = (double)(tick - s->last_tick) / 1000.0;
+        const double span = (double)(tick - s->last_tick) / 1000.0, lag = s->last_out - s->last_due;
+        const int keyed = s->key_at > s->burst_at && now - s->key_at < MEETS_SOUND_KEY_RECENT;
         due = now + s->lead;
-        if (s->sounding) {                                              /* a note ends, or changes its pitch */
-            t = s->last_out + span * meets_sound_factor(s->last_out - s->last_due);
+        if (!keyed) {                                                   /* the burst plays by itself: notes and rests alike */
+            t = s->last_out + span * meets_sound_factor_in(lag, MEETS_SOUND_TUNE_LAG_FREE, MEETS_SOUND_TUNE_LAG_FULL);
+        } else if (s->sounding) {                                       /* a note ends, or changes its pitch */
+            t = s->last_out + span * meets_sound_factor(lag);
         } else {                                                        /* a silence ends: it gives back what is over the limit */
             const double latest = due + MEETS_SOUND_LAG_FREE, least = s->last_out + span * MEETS_SOUND_REST_MIN;
             t = s->last_out + span * MEETS_SOUND_STRETCH;

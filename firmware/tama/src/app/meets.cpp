@@ -456,6 +456,11 @@ static void runDueTicks(uint64_t *nextTickUs) {
     // when the key is let go), and one made while the firmware is still redrawing for the press before is given when that is over,
     // instead of being thrown away by the firmware.
     const uint8_t pressed = meets_keys_tick(&keyBuffer, buttonsForGame(), budget < 200, endedAtGate, (uint32_t)core->tick_n);
+    // The sound stays close to the keys while they keep coming, and a tune that plays by itself keeps its rests (meets/meets_sound.h).
+    static uint8_t pressedBefore = 0;
+    if (pressed & ~pressedBefore)
+      meets_sound_key(&soundPlace, wallSeconds());
+    pressedBefore = pressed;
     // A key press does not wait for a redraw to be paid for: the picture is on the screen already, and the icon menu opened up to
     // 0.3 s late when the press fell into the room animation's redraw.
     if (keyBuffer.skip_wait && core->debt) {

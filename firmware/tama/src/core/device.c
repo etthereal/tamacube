@@ -169,7 +169,7 @@ static const DeviceProfile devices[] = {
         .ir_gpio_tx_bit = 3,          /* carrier output */
         .ir_gpio_rx_bit = 5,          /* active-low envelope input */
         .ir_code_lo = 0x00C31000u,    /* connect-driver range */
-        .ir_code_hi = 0x00C32400u,
+        .ir_code_hi = 0x00C32250u,
         .flash_top_boot   = true,
         .debug_strap_high = true,     /* retail low; high selects debug */
         .has_sleep_flag = true,
@@ -193,7 +193,7 @@ static const DeviceProfile devices[] = {
         .ir_gpio_tx_bit = 3,
         .ir_gpio_rx_bit = 5,
         .ir_code_lo = 0x00C44300u,    /* connect-driver range */
-        .ir_code_hi = 0x00C45700u,
+        .ir_code_hi = 0x00C45416u,
         .flash_top_boot = true,
         /* false means retail P06 is high. */
         .has_sleep_flag = true,
