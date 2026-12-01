@@ -73,3 +73,5 @@ layout: [`docs/HARDWARE.md`](docs/HARDWARE.md). Serial commands: [`docs/SERIAL.m
 
 The emulator code is GPL-3.0 and contains tamaemu by maragotchi; see [`NOTICE.md`](NOTICE.md). The Smart app is built from code
 generated from your own Smart dump, so it is not in `prebuilt/`.
+
+Logo designed by [Squalius-cephalus](https://github.com/Squalius-cephalus).
