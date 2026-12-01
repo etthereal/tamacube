@@ -1264,6 +1264,14 @@ static int flash_write_hle(MeetsCore *c)
  * one: a 256-byte flash write (13,800 instructions, 0.6 of a tick on the toy) took ten ticks, all with interrupts off, so every save
  * stood the game and its sound still about 16 times longer than on the toy (2026-11-19). It takes the same share of the tick as on the toy. */
 /* The toy's instructions in a tick at the clock it runs at now (see MeetsCore.clock_model): ipt at 24 MHz, four times that at 96 */
+/* What the native renderer's work costs the toy, in its instructions: per pixel and per pass of the compositor's loops. 350 and 18 came
+ * from the toy's redraw times; a video of a real toy's surfing result (1 December 2026) shows its screens lasting longer than that
+ * gave: 2581, 5321, 3374 and 2093 ticks between the result's sounds, against 1760, 4512, 3176 and 1512. These screens draw one
+ * animation frame per 500-tick countdown and spend most of their ticks paying for it, so a frame with time to spare hides a cost
+ * that is too low and a frame without it gets shorter. One factor of 1.55 brings all four within 200 ticks (2384, 5368, 3264,
+ * 2072), and the win tune's first melody then ends before the next screen starts the second, as on the toy. */
+#define MEETS_DRAW_PIXEL 543u
+#define MEETS_DRAW_PASS  28u
 static inline uint32_t ipt_now(const MeetsCore *c) { return c->clock_model && c->cpu_mhz && c->ipt ? (uint32_t)((uint64_t)c->ipt * c->cpu_mhz / 24u) : c->ipt; }
 #define NAT_SHARE(cost) ((c->ipt && c->run_cap && c->run_cap < ipt_now(c)) ? (uint32_t)(((uint64_t)(cost) * c->run_cap + ipt_now(c) - 1) / ipt_now(c)) : (uint32_t)(cost))
 
@@ -1505,7 +1513,7 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
                 uint32_t lr = c->r[14];
                 uint64_t px0 = c->hle_px[0] + c->hle_px[1], it0 = c->hle_iter;
                 if (pc == c->fw->fill_g) meets_hle_fill_g(c, c->r[0] & 0xFF, c->r[1] & 0xFF, c->r[2] & 0xFF, c->r[3] & 0xFF); else meets_hle_fill_pal(c, c->r[0] & 0xFF, c->r[1] & 0xFF, c->r[2] & 0xFF, c->r[3] & 0xFF);
-                if (c->ipt) c->debt += 350u * (c->hle_px[0] + c->hle_px[1] - px0) + 18u * (c->hle_iter - it0);      /* the real chip needed time for this: paid at the next idle gate */
+                if (c->ipt) c->debt += MEETS_DRAW_PIXEL * (c->hle_px[0] + c->hle_px[1] - px0) + MEETS_DRAW_PASS * (c->hle_iter - it0);      /* the real chip needed time for this: paid at the next idle gate */
                 if (lr & 1) { c->cpsr |= F_T; c->r[15] = lr & ~1u; } else { c->cpsr &= ~F_T; c->r[15] = lr & ~3u; }
                 n++; continue;
             }
@@ -1513,7 +1521,7 @@ MEETS_IRAM uint64_t meets_run(MeetsCore *c, uint32_t count)
                 const uint32_t lr = c->r[14], base = (uint32_t)meets_rd8(c, c->r[13]) | (uint32_t)meets_rd8(c, c->r[13] + 1) << 8;
                 const uint64_t px0 = c->hle_px[0], it0 = c->hle_iter;
                 meets_hle_fill_b(c, c->r[0] & 0xFF, c->r[1] & 0xFF, c->r[2] & 0xFF, c->r[3] & 0xFF, base);
-                if (c->ipt) c->debt += 350u * (c->hle_px[0] - px0) + 18u * (c->hle_iter - it0);
+                if (c->ipt) c->debt += MEETS_DRAW_PIXEL * (c->hle_px[0] - px0) + MEETS_DRAW_PASS * (c->hle_iter - it0);
                 if (lr & 1) { c->cpsr |= F_T; c->r[15] = lr & ~1u; } else { c->cpsr &= ~F_T; c->r[15] = lr & ~3u; }
                 n++; continue;
             }

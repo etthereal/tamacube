@@ -23,10 +23,10 @@
 #include "power.h"
 #include "romcard.h"
 
-// The firmware's sound tick (ch2) runs every 8.75 ms on the real toy but is expired every 8 ticks here; a note it holds
-// for 4 of them is 35 ms (measured from a video of the unit), so notes are replayed 8.75/8 longer. The notes of one
-// burst keep their spacing, and a new burst never overlaps the previous one. How far the output may fall behind the game
-// for that is limited: meets/meets_sound.h has the rule and why (key presses in a row, music without a silence).
+// The firmware's sound tick (ch2) is expired every 8 ticks, and a note is played for as long as the game counts it: a real
+// toy plays its tunes at 1.01 ms a tick (a video of 1 December 2026; until then notes were replayed 8.75/8 longer, after the
+// length of one note in an earlier video). The notes of one burst keep their spacing, and a new burst never overlaps the
+// previous one. meets/meets_sound.h places them and has the history of the stretch and of its limits.
 constexpr uint32_t INSTRUCTIONS_PER_MS = 22000;  // what the real CPU runs per ms (from the real unit's redraw times)
 constexpr uint32_t TICK_COUNTER_ADDRESS = 0xF8013200u;
 constexpr uint32_t TICK_US = 1000;
