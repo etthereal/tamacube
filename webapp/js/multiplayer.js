@@ -148,13 +148,21 @@ function readSave(data) {
   return { seq: 0, state: data };
 }
 
-async function newestSave(board, romPath) {
+// progress(fraction): each of the two files is half of the way (a file that is not there counts as copied).
+async function newestSave(board, romPath, progress = () => {}) {
   const base = romPath.replace(/\.bin$/i, "");
+  const endings = [".sav", ".sav2"];
   let best = null;
-  for (const ending of [".sav", ".sav2"]) {
-    let data;
-    try { data = await board.download(base + ending, () => {}); } catch (error) { log(`No ${ending} to copy: ${error.message}`, "dev"); continue; }
-    const found = readSave(data);
+  for (const [index, ending] of endings.entries()) {
+    let data = null;
+    const asked = performance.now();
+    const took = () => `${((performance.now() - asked) / 1000).toFixed(1)} s`;   // (for the log: this copy has taken 15 s and more, and the cause is not known)
+    try {
+      data = await board.download(base + ending, (done, total) => progress((index + (total ? done / total : 1)) / endings.length));
+      log(`Copied ${ending}: ${data.length} bytes in ${took()}`, "dev");
+    } catch (error) { log(`No ${ending} to copy after ${took()}: ${error.message}`, "dev"); }
+    progress((index + 1) / endings.length);
+    const found = data ? readSave(data) : null;
     if (found && (!best || found.seq > best.seq)) best = found;
   }
   return best ? best.state : null;
@@ -405,7 +413,7 @@ async function startTamagoLink() {
   }
   let save = null;
   await busy("Copying the Tamagotchi's save from the board", async () => {
-    save = await newestSave(board, romFile.path);
+    save = await newestSave(board, romFile.path, (fraction) => progressUi.set(fraction));
     return true;
   });
   const option = document.querySelector(`input[name="${friends ? "fgMode" : "tgMode"}"]:checked`).value;
