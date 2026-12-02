@@ -546,7 +546,7 @@ dialog button.primary {
 /* the red X in a picture's top right corner: deletes that border (after asking) */
 .border-cell .border-delete {
   position: absolute;
-  top: -0.4rem;
+  top: -0.7rem;
   right: -0.4rem;
   width: 1.5rem;
   height: 1.5rem;
