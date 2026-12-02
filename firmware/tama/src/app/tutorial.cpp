@@ -89,9 +89,8 @@ static void drawTutorialPage(uint16_t *canvas, int page, float fill = 0) {
   menuLookTitle(p.title);
   char count[8];
   snprintf(count, sizeof count, "%d/%d", page + 1, PAGE_COUNT);
-  // beside the title, or a line under it where a long title leaves no room ("Shake to screenshot")
-  const bool room = uiTextWidth(UI_FONT_HEAD, p.title) + 12 + uiTextWidth(UI_FONT_SMALL, count) <= MENU_RIGHT - MENU_LEFT;
-  uiTextRight(UI_FONT_SMALL, MENU_RIGHT, room ? MENU_TITLE_Y : MENU_TITLE_Y + 26, count, MENU_FAINT);
+  // the same place on every page: the sheet's top right corner, above the title line (the owner, 2 December)
+  uiTextRight(UI_FONT_SMALL, MENU_SHEET_X + MENU_SHEET_W - 14, MENU_SHEET_Y + 18, count, MENU_FAINT);
   if (p.colour) {  // the setup's screen: the swatches, a selection bar in the colour, where to change it later
     setupColourDraw();
     menuLookHelp("This can be changed later in Settings.");
