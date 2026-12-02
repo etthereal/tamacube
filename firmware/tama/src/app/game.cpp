@@ -81,6 +81,10 @@ void gameSaveSetting(const char *name, uint8_t value) {
   prefs.putUChar(settingKey(name), value);
 }
 
+uint8_t gameLoadSetting(const char *name, uint8_t otherwise) {
+  return prefs.getUChar(settingKey(name), otherwise);
+}
+
 // The game's own backlight level as it was last seen running ("gbl<hash>", emulation.cpp followGameBacklight keeps it): 255 for a game
 // that has none, or whose level has not been seen yet.
 uint8_t gameSavedBacklight() {

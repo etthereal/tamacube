@@ -47,6 +47,7 @@ static int h_handler(void) { return 0; }
 
 hal_t *g_hal;
 static void clockSelect(const uint16_t *program);
+static void textSelect(const uint16_t *program);
 static const uint16_t *program_words;  /* the ROM: which game this is (e0c6g_sound_on) */
 static hal_t hal = {h_malloc, h_free, h_halt, h_log_on, h_log, h_sleep, h_timestamp, h_update, h_matrix, h_icon, h_frequency, h_play, h_handler};
 
@@ -66,6 +67,7 @@ void e0c6g_init(const uint16_t *program, E0c6Sound sound) {
 	program_words = program;
 	hw_select_device(program);
 	clockSelect(program);
+	textSelect(program);
 	cpu_init(program, NULL, 1000000);
 	hw_init();
 	cpu_set_speed(0);  // as fast as it is asked: the app paces the ticks against the wall clock
@@ -156,7 +158,72 @@ void e0c6g_key(int key, int down) {
 	hw_set_button(key == 0 ? BTN_LEFT : key == 1 ? BTN_MIDDLE : BTN_RIGHT, down ? BTN_STATE_PRESSED : BTN_STATE_RELEASED);
 }
 
-const uint8_t *e0c6g_lcd(void) { return &lcd[0][0]; }
+/* ---- English words in place of the Japanese ------------------------------------------------------------------------------------
+ * The owner, 1 December: the Japanese classic games' few words in English, kept in the firmware (the Umino first, then the Angel,
+ * the Japanese P1, the P2, Genjintchi, the Morino, Mothra and Tamaotch). Its ROM cannot hold them itself: the game draws every
+ * word from one table of 16 letter pictures (page 0x14, picked by a nibble), all 16 are kana, and the English needs 23 of them; the
+ * ROM has 20 unused words. So the picture is changed instead, never the game: wherever a whole Japanese word stands exactly as the game
+ * draws it (e0c6_text.h, cut from its own screens), the English is drawn there, in the English P1's own lettering. The game's memory,
+ * its saves and the ROM file on the card are untouched. */
+#include "e0c6_text.h"
+static const E0c6Word *words;
+static int wordCount, englishOn = 1;
+static uint8_t shown[LCD_HEIGHT][LCD_WIDTH];
+
+static uint32_t programHash(void);
+static void textSelect(const uint16_t *program) {
+	(void)program;
+	words = 0;
+	wordCount = 0;
+	/* By the checksum of the whole program: the Japanese P1 and the English one start alike, and only the Japanese one has words to change */
+	const uint32_t h = programHash();
+	for (int i = 0; i < E0C6_ENGLISH_GAME_COUNT; i++) {
+		if (E0C6_ENGLISH_GAMES[i].hash == h) {
+			words = E0C6_ENGLISH_GAMES[i].words;
+			wordCount = E0C6_ENGLISH_GAMES[i].count;
+		}
+	}
+}
+
+int e0c6g_has_english(void) { return wordCount > 0; }
+void e0c6g_set_english(int on) { englishOn = on != 0; }
+
+const uint8_t *e0c6g_lcd(void) {
+	if (!wordCount || !englishOn) {
+		return &lcd[0][0];
+	}
+	for (int y = 0; y < LCD_HEIGHT; y++) {
+		for (int x = 0; x < LCD_WIDTH; x++) {
+			shown[y][x] = lcd[y][x];
+		}
+	}
+	for (int half = 0; half < 2; half++) {  /* the top 8 rows, then the bottom 8: each word stands in one of them */
+		uint8_t column[LCD_WIDTH];
+		for (int x = 0; x < LCD_WIDTH; x++) {
+			uint8_t v = 0;
+			for (int r = 0; r < 8; r++) {
+				v |= (uint8_t)((lcd[half * 8 + r][x] ? 1 : 0) << r);
+			}
+			column[x] = v;
+		}
+		for (int i = 0; i < wordCount; i++) {
+			const E0c6Word *w = &words[i];
+			int same = w->x + w->n <= LCD_WIDTH;
+			for (int c = 0; same && c < w->n; c++) {
+				same = column[w->x + c] == w->jp[c];
+			}
+			if (!same) {
+				continue;
+			}
+			for (int c = 0; c < w->n; c++) {
+				for (int r = 0; r < 8; r++) {
+					shown[half * 8 + r][w->x + c] = (w->en[c] >> r) & 1;
+				}
+			}
+		}
+	}
+	return &shown[0][0];
+}
 const uint8_t *e0c6g_icons(void) { return icons; }
 int e0c6g_crashed(void) { return crashed; }
 uint32_t e0c6g_crash_pc(void) { return crashPc; }
