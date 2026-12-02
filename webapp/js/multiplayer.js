@@ -215,7 +215,7 @@ const SHEETS = {
   [GAME_ID_L]: { url: null, names: IDL_BY_ID, groups: IDL_GROUPS, devices: "idlDevices", note: "idlNote" },
   [GAME_PS]: { url: null, names: PS_ROM_NAMES, devices: "psDevices", note: "psNote" },
   // drawn by the game itself (character-art.js); cell 0 is "the same as the board's", then TAMAGO_CHARACTERS in order (1 Kinotchi ... 36 Otokitchi)
-  [GAME_TAMA_GO]: { url: null, names: ["Same as my board's", ...TAMAGO_CHARACTERS.map((c) => c[1])], groups: TAMAGO_GROUPS, devices: "tamagoDevices", note: "tamagoNote" },
+  [GAME_TAMA_GO]: { url: null, names: ["Same as my device's", ...TAMAGO_CHARACTERS.map((c) => c[1])], groups: TAMAGO_GROUPS, devices: "tamagoDevices", note: "tamagoNote" },
 };
 
 // Pixel art stays crisp only when each of its pixels covers a whole number of the screen's pixels: with the display scaled to 125 % a picture twice the size would
@@ -325,9 +325,9 @@ function renderPanel(game) {
       input.maxLength = 5;
       input.autocomplete = "off";
       input.spellcheck = false;
-      input.placeholder = idl ? "your board's" : psFiveLetters(PS_ROM_NAMES[chosen]);
+      input.placeholder = idl ? "your device's" : psFiveLetters(PS_ROM_NAMES[chosen]);
       input.value = psTypedName(idl ? state.idlName : state.psNames[device]);
-      input.title = idl ? "Up to 5 letters (A to Z). Empty: the name your board's own iD L has." : "Up to 5 letters (A to Z). Empty: named after the character.";
+      input.title = idl ? "Up to 5 letters (A to Z). Empty: the name your device's own iD L has." : "Up to 5 letters (A to Z). Empty: named after the character.";
       input.addEventListener("input", () => {
         const clean = psTypedName(input.value);
         if (input.value !== clean) input.value = clean;
@@ -399,12 +399,12 @@ function linkFraction(partners, game, count) {
 async function startTamagoLink() {
   const board = state.board;
   const romFile = (state.listing ? state.listing.files : []).find((f) => isPlaying(f) && isTamagoKind(f));
-  if (!board || !romFile) { log("The board has to be playing the Tama-Go or the Friends.", "err"); return; }
+  if (!board || !romFile) { log("The device has to be playing the Tama-Go or the Friends.", "err"); return; }
   const friends = gameKind(romFile) === "friends";
   if (state.tamagoRomPath !== romFile.path) { state.tamagoRom = null; state.tamagoRomPath = romFile.path; }   // (the copy is of the game the board is playing)
   if (!state.tamagoRom) state.tamagoRom = await gameCopy.get(romFile);
   if (!state.tamagoRom) {
-    const ok = await busy(`Copying ${baseName(romFile.path)} from the board (once)`, async () => {
+    const ok = await busy(`Copying ${baseName(romFile.path)} from the device (once)`, async () => {
       state.tamagoRom = await board.download(romFile.path, (done, total) => progressUi.set(done / total, `${megabytes(done)} of ${megabytes(total)}`));
       await gameCopy.put(romFile, state.tamagoRom);
       return true;
@@ -412,7 +412,7 @@ async function startTamagoLink() {
     if (!ok) return;
   }
   let save = null;
-  await busy("Copying the Tamagotchi's save from the board", async () => {
+  await busy("Copying the Tamagotchi's save from the device", async () => {
     save = await newestSave(board, romFile.path, (fraction) => progressUi.set(fraction));
     return true;
   });
@@ -435,7 +435,7 @@ async function startTamagoLink() {
       $("partnerMuteSlot").replaceChildren();
       $("partnerExtra").replaceChildren();
       $("partnerWindow").hidden = false;
-      log(took ? `The other ${friends ? "Friends" : "Tama-Go"} starts from a copy of your Tama's save${friends ? "" : `, as ${character}`}.` : `No usable save was found: the other ${friends ? "Friends" : "Tama-Go"} starts like a new one and cannot link until it has a Tamagotchi.`, took ? "ok" : "err");
+      log(took ? `The other ${friends ? "Friends" : "Tama-Go"} starts from a copy of your device's save${friends ? "" : `, as ${character}`}.` : `No usable save was found: the other ${friends ? "Friends" : "Tama-Go"} starts like a new one and cannot link until it has a Tamagotchi.`, took ? "ok" : "err");
       partner.canvas = $("partnerScreen");
       partner.draw();
       let ended = false;
@@ -462,7 +462,7 @@ async function startPartner() {
   // The pretend Tamagotchi has to play exactly the game file the board is playing (another version of the game cannot link with it).
   const romFile = (state.listing ? state.listing.files : []).find((f) => isPlaying(f));
   const game = romFile ? partnerGameOf(romFile) : undefined;
-  if (!board || !romFile || game === undefined) { log("Your Tama has to be playing Plus Color, iD L, iD L E, P's, Tama-Go or Friends.", "err"); return; }
+  if (!board || !romFile || game === undefined) { log("Your device has to be playing Plus Color, iD L, iD L E, P's, Tama-Go or Friends.", "err"); return; }
   const species = game === GAME_PLUS_COLOR ? state.species : game === GAME_ID_L ? state.idlSpecies : null;   // not for P's yet
   const count = game === GAME_PS ? state.psCount : 1;
   const guestNames = game === GAME_PS ? psGuestNames(state.psSpecies.slice(0, count)) : [];
@@ -473,7 +473,7 @@ async function startPartner() {
   if (state.partnerRomPath !== romFile.path) { state.partnerRom = null; state.partnerRomPath = romFile.path; }   // (a copy of another game: not this one)
   if (!state.partnerRom) state.partnerRom = await gameCopy.get(romFile);
   if (!state.partnerRom) {
-    const ok = await busy(`Copying ${baseName(romFile.path)} from the board (once)`, async () => {
+    const ok = await busy(`Copying ${baseName(romFile.path)} from the device (once)`, async () => {
       state.partnerRom = await board.download(romFile.path, (done, total) => progressUi.set(done / total, `${megabytes(done)} of ${megabytes(total)}`));
       await gameCopy.put(romFile, state.partnerRom);
       return true;
@@ -521,23 +521,23 @@ async function startPartner() {
           partners[i].canvas = canvas;
           partners[i].draw();
         }
-        log(game === GAME_ID_L ? "On your board open Link, then iDL, then Play, and stay on its STAND BY screen (it only lasts about nine seconds)."
-            : game === GAME_PS ? `Go to the connection screen on your board in the next ${NO_LINK_MS / 1000} s: Link, Tama P's, Play, Invite, choose ${count} friend${count > 1 ? "s" : ""} and a game. When it says "PRESS B WHEN READY!" press B yourself (the page does not touch the board's buttons).`
-            : "On your board open Link, then Tamagotchi Color, and stay on its \"Waiting...\" screen.");
+        log(game === GAME_ID_L ? "On your device open Link, then iDL, then Play, and stay on its STAND BY screen (it only lasts about nine seconds)."
+            : game === GAME_PS ? `Go to the connection screen on your device in the next ${NO_LINK_MS / 1000} s: Link, Tama P's, Play, Invite, choose ${count} friend${count > 1 ? "s" : ""} and a game. When it says "PRESS B WHEN READY!" press B yourself (the page does not touch the device's buttons).`
+            : "On your device open Link, then Tamagotchi Color, and stay on its \"Waiting...\" screen.");
         let ended = false;
         done.then(() => { ended = true; });
         const there = await waitForWaitingScreen(link, {
           cancelled: () => ended,
           timeoutMs: NO_LINK_MS,
           steadyChecks: game === GAME_PS ? 4 : 1,   // the P's invitation menus pass through screens that look like its ready screen
-          onTick: (seconds) => { $("partnerStatus").textContent = `waiting for your board to be on ${game === GAME_ID_L ? "Link > iDL > Play > STAND BY" : game === GAME_PS ? `Link > Tama P's > Play > Invite > ${count} friend${count > 1 ? "s" : ""} > a game > PRESS B WHEN READY!` : "Link > Tamagotchi Color > Waiting..."} (${seconds} s)`; if (game === GAME_PS) $("partnerStatus").textContent = `Go to the connection screen on your board now: ${seconds} s left (Link > Tama P's > Play > Invite > ${count} friend${count > 1 ? "s" : ""} > a game)`; },
+          onTick: (seconds) => { $("partnerStatus").textContent = `waiting for your device to be on ${game === GAME_ID_L ? "Link > iDL > Play > STAND BY" : game === GAME_PS ? `Link > Tama P's > Play > Invite > ${count} friend${count > 1 ? "s" : ""} > a game > PRESS B WHEN READY!` : "Link > Tamagotchi Color > Waiting..."} (${seconds} s)`; if (game === GAME_PS) $("partnerStatus").textContent = `Go to the connection screen on your device now: ${seconds} s left (Link > Tama P's > Play > Invite > ${count} friend${count > 1 ? "s" : ""} > a game)`; },
         });
         if (!there) {
-          outcome = ended ? "Stopped." : `Your board was not on its Link "Waiting..." screen within ${NO_LINK_MS / 1000} seconds: stopped.`;
+          outcome = ended ? "Stopped." : `Your device was not on its Link "Waiting..." screen within ${NO_LINK_MS / 1000} seconds: stopped.`;
           log(outcome, ended ? undefined : "err");
           return;
         }
-        log("The board is waiting for a link.");
+        log("The device is waiting for a link.");
         if (game !== GAME_PLUS_COLOR) for (const p of partners) p.enterLinkScreen(game);   // the iD L's STAND BY only lasts about nine seconds, and the P's guests wait for the invitation: they go there now
         await enterBridgeMode(link, game);
         inBridge = true;
@@ -545,7 +545,7 @@ async function startPartner() {
         for (const p of partners) p.go();
         partners.forEach((p, i) => p.setSound(audio && !state.muted[i] ? audio : null));
         $("partnerStatus").textContent = "linking";
-        log(`Linking your board with ${game === GAME_PS ? guestNames.map((n, i) => `${PS_ROM_NAMES[state.psSpecies[i]]} (${n.trim().toLowerCase()})`).join(", ") : name}.`, "ok");
+        log(`Linking your device with ${game === GAME_PS ? guestNames.map((n, i) => `${PS_ROM_NAMES[state.psSpecies[i]]} (${n.trim().toLowerCase()})`).join(", ") : name}.`, "ok");
         // B on "Waiting..." starts the exchange. The P's host shows "POINT AT TAMAGOTCHI YOU WANT TO INVITE" until the guest has answered over the link, then
         // "PRESS B WHEN READY!": a B before that does nothing, so it is pressed every few seconds until the exchange has begun.
         // (With P's the page leaves the board's keys to the person: they press B themselves once the board says "PRESS B WHEN READY!".)
@@ -635,7 +635,7 @@ window.addEventListener("tamacube:listing", (event) => {
   if (!document.getElementById("panel-multiplayer").hidden) getGameReady();
 });
 
-// Connected from this tab, the card read: the game the Tama plays is copied to this browser now, inside the connection's bar, so Start link
+// Connected from this tab, the card read: the game the device plays is copied to this browser now, inside the connection's bar, so Start link
 // does not have to (the owner, 26 November). Kept in the browser (gameCopy): the next connection with the same game skips this.
 async function copyGame(listing, board, from) {
   if (!listing || !board || board.waitingForRom) return;
@@ -687,12 +687,12 @@ async function getGameReady() {
   if (!state.board || !state.listing || state.busy || state.partnerRun) return;
   const romFile = state.listing.files.find((f) => isPlaying(f));
   if (!romFile || !(partnerGameOf(romFile) !== undefined || isTamagoKind(romFile)) || gameReady(romFile)) return;
-  await runJob("Connecting to your Tama", () => copyGame(state.listing, state.board, 0.02), "multi");
+  await runJob("Connecting to your device", () => copyGame(state.listing, state.board, 0.02), "multi");
   render();
 }
 window.addEventListener("tamacube:tab", (event) => { if (event.detail === "multiplayer") getGameReady(); });
 
-// Connected from this tab and the Tama plays a game that cannot be linked: no point staying connected (the owner, 26 November).
+// Connected from this tab and the device plays a game that cannot be linked: no point staying connected (the owner, 26 November).
 async function refuseUnsupported() {
   if (!connectedHere || !state.board || state.board.waitingForRom || !state.listing) return;
   const file = state.listing.files.find((f) => isPlaying(f));
@@ -700,7 +700,7 @@ async function refuseUnsupported() {
   const name = (file && file.game) || state.listing.nowPlaying || "";
   connectedHere = false;
   await disconnectBoard();
-  $("multi-message").textContent = `Not connected: your Tama is playing an unsupported game${name ? ` (${name})` : ""}. Open one of the games above on it, then connect again.`;
+  $("multi-message").textContent = `Not connected: your device is playing an unsupported game${name ? ` (${name})` : ""}. Open one of the games above on it, then connect again.`;
   $("multi-message").className = "error";
 }
 window.addEventListener("tamacube:disconnected", () => {
@@ -734,10 +734,10 @@ function render() {
   $("detected").hidden = !connected;
   // The game's name: the board's reading of the file, else the name the board gives what it runs (a game it does not list, the Smart or Pix app).
   const playingName = playingGame || (state.listing && state.listing.nowPlaying) || "";
-  $("detected").textContent = !connected ? "" : !board ? "Connected, but the board did not answer." : board.waitingForRom ? "Board connected: it is waiting for a game on its card."
+  $("detected").textContent = !connected ? "" : !board ? "Connected, but the device did not answer." : board.waitingForRom ? "Device connected: it is waiting for a game on its card."
     : !state.listing ? ""   // connected, its games not read yet: unsupported would be a guess (the owner's screenshot, 26 November)
-    : supported ? `Board connected, playing ${playingGame}.`
-    : `Board connected, but it is playing an unsupported game${playingName ? `: ${playingName}` : ""}.`;
+    : supported ? `Device connected, playing ${playingGame}.`
+    : `Device connected, but it is playing an unsupported game${playingName ? `: ${playingName}` : ""}.`;
   $("linkSection").hidden = !supported || !(playingFile && gameReady(playingFile));   // the link once the game is copied
   window.dispatchEvent(new CustomEvent("tamacube:linkstate", { detail: !!state.partnerRun || state.busy }));
 }

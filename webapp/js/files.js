@@ -18,6 +18,15 @@ const tell = (name, detail) => window.dispatchEvent(new CustomEvent("tamacube:" 
 window.addEventListener("tamacube:linkstate", (event) => { state.linking = !!event.detail; render(); });
 const locked = () => state.busy || state.linking;
 
+// A browser without Web Serial (Safari, a Firefox before 151, most phones) cannot reach the device at all: the page says so at once, in a banner at its
+// top, and nothing in its parts can be pressed: the buttons are grey (the owner, 2 December). The tabs still turn, so the page can be
+// read. ?noserial shows the page as such a browser sees it.
+export const NO_SERIAL = "This browser cannot connect to the device. Use Chrome or Edge on a computer.";
+export const noSerial = params.has("noserial") || (!("serial" in navigator) && !params.has("fake"));
+$("browser-banner").textContent = NO_SERIAL;
+$("browser-banner").hidden = !noSerial;
+document.querySelector("main").inert = noSerial;   // (style.css greys what is inert; the checks further down stay for a browser too old to know the word)
+
 // For install.js.
 export const page = {
   get link() { return state.link; },
@@ -43,7 +52,7 @@ export function showConnection(text) {
 // ---- where the page tells what it is doing: the section the action was started from ------------------------------------------------------
 // "games" (step 2), "borders" (step 3's list), "dialog" (the border window), "multi" (the multiplayer tab). Each has a plain bar ("Working...
 // 42 %") and a message line; nothing shows anywhere else. The bar only moves forward: steps that know how far they are set it, and between
-// them it creeps on towards 90 %, so it never stands still while the Tama works.
+// them it creeps on towards 90 %, so it never stands still while the device works.
 const MESSAGE_IDS = { games: "file-message", borders: "border-list-status", dialog: "border-status", multi: "multi-message", dlc: "dlc-message" };
 let place = "games";
 let barCeiling = 90;
@@ -349,7 +358,7 @@ async function showUpdateStatus(boardVersion) {
     $("install-button").textContent = update ? "Update Tamacube" : "Install Tamacube";
   };
   if (!boardVersion) {
-    line.textContent = "Connect your board to check for updates.";
+    line.textContent = "Connect your device to check for updates.";
     needsInstall(true);
     return;
   }
@@ -380,20 +389,24 @@ function connectionLost(text) {
 
 // showGames: the games list opens with the connection (Connect board in step 2); from the border window it stays folded.
 // What the bar says while a connection is made, by the section it was made from (the owner, 26 November).
-const CONNECT_LABELS = { games: "Reading your games", borders: "Reading your borders", dialog: "Connecting to your Tama", multi: "Connecting to your Tama", dlc: "Checking your game" };
+const CONNECT_LABELS = { games: "Reading your games", borders: "Reading your borders", dialog: "Connecting to your device", multi: "Connecting to your device", dlc: "Checking your game" };
 
 async function connect(showGames = true, where = "games") {
-  const connecting = CONNECT_LABELS[where] || "Connecting to your Tama";
+  const connecting = CONNECT_LABELS[where] || "Connecting to your device";
   state.showGames = showGames;
   connectSpan = where === "multi" && afterConnect ? 0.45 : 1;   // the rest of the bar: copying the game
-  state.connectPlace = where;   // (the multiplayer tab lets go again when the Tama plays a game it cannot link)
+  state.connectPlace = where;   // (the multiplayer tab lets go again when the device plays a game it cannot link)
+  if (noSerial) {
+    showConnection(NO_SERIAL);
+    return;
+  }
   if (params.has("fake")) {   // a board that is a list in memory, to try the page without hardware
     const { FakeBoard } = await import("./fake-board.js");
     await work(connecting, async () => {   // (as a real connection: the board is set inside the job, a moment for the bar)
       await new Promise((r) => setTimeout(r, 600));
       state.board = new FakeBoard();
       state.link = state.board;
-      showConnection("Connected: a pretend board (no hardware).");
+      showConnection("Connected: a pretend device (no hardware).");
       showUpdateStatus(state.board.version);
       tell("connected", { link: state.link, board: state.board, where: state.connectPlace });
       await refresh();
@@ -402,17 +415,13 @@ async function connect(showGames = true, where = "games") {
     connectSpan = 1;
     return;
   }
-  if (!("serial" in navigator)) {
-    showConnection("This browser cannot talk to the board. Use Chrome or Edge on a computer.");
-    return;
-  }
   // The browser's own window asks for the port: the page shows nothing beside it (the owner, 2 December). The bar starts once a port is picked.
   if (locked()) return;
   let port = null, pickFailed = null;
   try {
     port = await pickPort();
   } catch (error) {
-    if (error && error.name === "NotFoundError") { showConnection("No board chosen."); return; }   // the chooser was closed
+    if (error && error.name === "NotFoundError") { showConnection("No device chosen."); return; }   // the chooser was closed
     pickFailed = error;
   }
   await work(connecting, async () => {
@@ -423,8 +432,8 @@ async function connect(showGames = true, where = "games") {
       await openOn(port);
     } catch (error) {
       if (!error.refusedWithoutReset) throw error;
-      const go = confirm("The browser could not open the board without restarting it. That usually means another tab or program has the board open: close it and try again.\n\nOr go on: the board restarts and reloads its game, which takes a few seconds.");
-      if (!go) { say(""); showConnection("Not connected: the board was left alone."); return false; }
+      const go = confirm("The browser could not open the device without restarting it. That usually means another tab or program has the device open: close it and try again.\n\nOr go on: the device restarts and reloads its game, which takes a few seconds.");
+      if (!go) { say(""); showConnection("Not connected: the device was left alone."); return false; }
       await openOn(port, { plain: true });
     }
     if (where === "multi" && afterConnect) await afterConnect(state.pendingListing, state.board);   // inside the same bar
@@ -439,13 +448,13 @@ export function pickPort() {
 // Opens the port and talks to the board. plain: the way that restarts the board; otherwise the gentle way, which leaves its game alone.
 export async function openOn(port, { plain = false, seconds = 30 } = {}) {
   const link = new SerialLink(port, noticeBoardLine);
-  link.onClosed = () => { if (state.link === link) connectionLost("The board was unplugged."); };
+  link.onClosed = () => { if (state.link === link) connectionLost("The device was unplugged."); };
   await link.open({ plain });
   stepBar(0.05, 0.15);
   const board = new Board(link);
   if (!(await board.handshake(seconds))) {
     await link.close();
-    throw new Error("Connected, but the board did not answer.");
+    throw new Error("Connected, but the device did not answer.");
   }
   state.link = link;
   state.board = board;
@@ -458,21 +467,21 @@ export async function openOn(port, { plain = false, seconds = 30 } = {}) {
   await refresh();
 }
 
-// The Tama restarts when its game is switched (or its menu restarts it), and the port can stay open through that: the page kept the old game
+// The device restarts when its game is switched (or its menu restarts it), and the port can stay open through that: the page kept the old game
 // list (the owner, 26 November). Its boot line is noticed among the lines nobody asked for; once the game has loaded it is read again.
 let restartTimer = null;
 function noticeBoardLine(line) {
   if (!/\[tama\] Tama-emu32 \S+ boot/.test(line) || !state.board) return;
   clearTimeout(restartTimer);
-  restartTimer = setTimeout(readAgainAfterRestart, 6000);   // (a game takes a few seconds to load before the Tama answers)
+  restartTimer = setTimeout(readAgainAfterRestart, 6000);   // (a game takes a few seconds to load before the device answers)
 }
 async function readAgainAfterRestart() {
   if (!state.board) return;
   if (locked()) { restartTimer = setTimeout(readAgainAfterRestart, 2000); return; }
   const where = state.connectPlace || "games";
   connectSpan = where === "multi" && afterConnect ? 0.45 : 1;
-  await work(CONNECT_LABELS[where] || "Connecting to your Tama", async () => {
-    if (!(await state.board.handshake(30))) throw new Error("The Tama restarted and did not answer. Press Disconnect, then connect again.");
+  await work(CONNECT_LABELS[where] || "Connecting to your device", async () => {
+    if (!(await state.board.handshake(30))) throw new Error("The device restarted and did not answer. Press Disconnect, then connect again.");
     showConnection(`Connected: Tamacube firmware ${state.board.version}.`);
     tell("connected", { link: state.link, board: state.board, where });
     await refresh();
@@ -664,7 +673,7 @@ function drawGames(body) {
     actions.append(button("Download", () => download(rom.path), locked()), " ");
     const rename = button("Rename", () => renameGame(rom), locked() || playing || !!rom.app);
     const del = button("Delete", () => removeGame(rom), locked() || playing);
-    if (playing) rename.title = del.title = "The board is playing this game";
+    if (playing) rename.title = del.title = "The device is playing this game";
     else if (rom.app) rename.title = `The ${rom.device === "smart" ? "Smart" : "Pix"} app looks for this exact name`;
     actions.append(rename, " ", del);
   }

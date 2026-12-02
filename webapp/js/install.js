@@ -1,8 +1,8 @@
 // The Install button: writes the firmware of the latest release to the board (esptool-js, through flasher.js). It uses the port the page has open, or
 // asks for one. The running game is saved first when the board can do that and confirms it. Settings and saves in the chip are never erased.
-// A Tama that already has this release's version is left alone unless the owner says otherwise, and only the parts of the chip that differ from
+// A device that already has this release's version is left alone unless the owner says otherwise, and only the parts of the chip that differ from
 // the release are written (each part's checksum read from the chip first): reinstalling the same thing restarted it and rewrote it all (26 November).
-import { page, latestRelease, openOn, releasePort, pickPort, showConnection } from "./files.js";
+import { page, latestRelease, openOn, releasePort, pickPort, showConnection, NO_SERIAL, noSerial } from "./files.js";
 import { fetchImage, offsetOf } from "./updates.js";
 import { compareVersions } from "./board.js";
 import { md5 } from "./checksums.js";
@@ -27,11 +27,11 @@ function progress(fraction) {
 // Saves the running game. Returns what could not be made sure of, or null when all is well.
 async function saveGame() {
   const { board, link } = page;
-  if (!board) return "The board did not answer, so its game could not be saved first. That is normal for a new board.";
+  if (!board) return "The device did not answer, so its game could not be saved first. That is normal for a new device.";
   if (board.waitingForRom) return null;
   const listing = await board.list();
   const playing = (listing.nowPlayingPath && listing.files.find((f) => f.path.toLowerCase() === listing.nowPlayingPath.toLowerCase())) || null;
-  if (!playing || !playing.device) return "The board did not say which game it is playing, so the game could not be saved first.";
+  if (!playing || !playing.device) return "The device did not say which game it is playing, so the game could not be saved first.";
   if (playing.device === "meets") return null;
   if (!SAVED_BY_S.test(playing.device)) return "The page does not know how to save this game first.";
   const saved = await link.exclusive(async () => {
@@ -39,7 +39,7 @@ async function saveGame() {
     await link.write("S");
     return link.waitForLine(SAVED, 10000);
   });
-  return saved ? null : "The board did not confirm that the game was saved.";
+  return saved ? null : "The device did not confirm that the game was saved.";
 }
 
 // The board this firmware is for: the Waveshare ESP32-S3-Touch-AMOLED-2.16, an ESP32-S3R8 (8 MB of PSRAM in the chip: the games' files and the
@@ -48,7 +48,7 @@ async function saveGame() {
 // board's chip, PSRAM and flash: anything else stops here. Returns what it found, as text; throws when it is not that board.
 const SUPPORTED_BOARD = "Tamacube runs on the Waveshare ESP32-S3-Touch-AMOLED-2.16.";
 async function checkDevice(session) {
-  const stop = (found) => new Error(`${SUPPORTED_BOARD} This board ${found}. Nothing was downloaded or written.`);
+  const stop = (found) => new Error(`${SUPPORTED_BOARD} This device ${found}. Nothing was downloaded or written.`);
   const chip = String(session.chip || "unknown");
   if (!/ESP32-S3/.test(chip)) throw stop(`is an ${chip}, not an ESP32-S3`);
   let features = [];
@@ -65,8 +65,8 @@ async function checkDevice(session) {
 
 async function install() {
   if (page.busy || page.linking) return;
-  if (!page.link && !("serial" in navigator)) { say("This browser cannot talk to the board. Use Chrome or Edge on a computer.", "error"); return; }
-  if (page.fake) { say("This is the pretend board: there is nothing to install on."); return; }
+  if (!page.link && noSerial) { say(NO_SERIAL, "error"); return; }
+  if (page.fake) { say("This is the pretend device: there is nothing to install on."); return; }
   let port = null;
   if (!page.link) {   // asked for first: the browser only shows its chooser right after a click
     try {
@@ -85,32 +85,32 @@ async function install() {
     const { connectLoader, writeImages, blankOtadata, finish } = await import("./flasher.js");
 
     if (!page.link) {   // a board that is running answers here, and its game can be saved; a new one does not
-      say("Looking at the board...");
-      try { await openOn(port, { seconds: 5 }); } catch (error) { /* a new board: nothing to save */ }
+      say("Looking at the device...");
+      try { await openOn(port, { seconds: 5 }); } catch (error) { /* a new device: nothing to save */ }
     }
     if (page.board && compareVersions(page.board.version, manifest.version) >= 0) {
       const same = compareVersions(page.board.version, manifest.version) === 0;
       const question = same
-        ? `Your Tama already has version ${manifest.version}.\n\nInstall it again anyway? Only parts that are different get written.`
-        : `Your Tama has version ${page.board.version}, newer than this release (${manifest.version}).\n\nInstall the older one anyway?`;
-      if (!confirm(question)) { say(`Your Tama already has version ${page.board.version}. Nothing was installed.`); return; }
+        ? `Your device already has version ${manifest.version}.\n\nInstall it again anyway? Only parts that are different get written.`
+        : `Your device has version ${page.board.version}, newer than this release (${manifest.version}).\n\nInstall the older one anyway?`;
+      if (!confirm(question)) { say(`Your device already has version ${page.board.version}. Nothing was installed.`); return; }
     }
     say("Saving the game...");
     const unsure = await saveGame();
     if (unsure && !confirm(`${unsure}\n\nInstall anyway?`)) { say("Nothing was installed."); return; }
 
     port = (await releasePort()) || port;
-    say("Starting the board's loader...");
+    say("Starting the device's loader...");
     let session;
     try {
       session = await connectLoader(port, () => {});
     } catch (error) {
-      throw new Error(`Could not reach the board's loader (${error.message}). Unplug it, hold A (BOOT) while you plug it back in, then press Install again.`);
+      throw new Error(`Could not reach the device's loader (${error.message}). Unplug it, hold A (BOOT) while you plug it back in, then press Install again.`);
     }
     try {
-      say("Checking the board...");
+      say("Checking the device...");
       const found = await checkDevice(session);
-      say(`Board: ${found}. Getting the firmware...`);
+      say(`Device: ${found}. Getting the firmware...`);
       const images = [];
       for (const [name, fallback] of IMAGES) {
         images.push({ name, address: offsetOf(manifest, name, fallback), data: await fetchImage(source, manifest, name + ".bin") });
@@ -121,7 +121,7 @@ async function install() {
           images.push({ name: "smart", address: offsetOf(manifest, "smart", 0x310000), data: await fetchImage(source, manifest, "smart.bin") });
         } catch (error) { /* not next to this page: installed without it */ }
       }
-      say("Checking what is on the Tama...");
+      say("Checking what is on the device...");
       const changed = [];
       for (const image of images) {
         let have = "";
@@ -129,23 +129,23 @@ async function install() {
         if (have !== md5(image.data).toLowerCase()) changed.push(image);
       }
       if (!changed.length) {
-        say(`Your Tama already has everything in version ${manifest.version}. Nothing was written.`);
-        return;   // (finally: the loader lets go and the Tama starts again as it was)
+        say(`Your device already has everything in version ${manifest.version}. Nothing was written.`);
+        return;   // (finally: the loader lets go and the device starts again as it was)
       }
       changed.push(blankOtadata());   // the board starts the Tamagotchi app, whichever app it was in
-      await writeImages(session.loader, changed, (fraction) => { progress(fraction); say(`Writing Tama: ${Math.round(fraction * 100)}%. Do not unplug the board.`); });
+      await writeImages(session.loader, changed, (fraction) => { progress(fraction); say(`Writing to your device: ${Math.round(fraction * 100)}%. Do not unplug your device.`); });
       flashed = true;
     } finally {
       await finish(session.loader, session.transport);
     }
     progress(null);
-    say(`Installed version ${manifest.version}. The board is restarting...`);
+    say(`Installed version ${manifest.version}. The device is restarting...`);
     await new Promise((resolve) => setTimeout(resolve, 3000));
     try {
       await openOn(port, { plain: true, seconds: 25 });
       say(`Installed version ${manifest.version}.`);
     } catch (error) {
-      say(`Installed version ${manifest.version}. Press Connect board to carry on. If the screen stays off, press the power button.`);
+      say(`Installed version ${manifest.version}. Press Connect device to carry on. If the screen stays off, press the power button.`);
     }
   } catch (error) {
     say((flashed ? "The firmware was written, but: " : "") + (error && error.message ? error.message : String(error)), "error");

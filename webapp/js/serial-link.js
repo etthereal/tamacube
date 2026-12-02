@@ -26,7 +26,7 @@ export class SerialLink {
         await this.port.open({ baudRate: 115200, bufferSize: 1 << 16, flowControl: "hardware" });
       } catch (error) {
         if (error && error.name === "InvalidStateError") throw error;   // already open: not a reason to try again
-        const refused = new Error("The browser could not open the board without restarting it.");
+        const refused = new Error("The browser could not open the device without restarting it.");
         refused.refusedWithoutReset = true;
         refused.original = error;
         throw refused;
@@ -110,9 +110,9 @@ export class SerialLink {
   async readExact(count, timeoutMs) {
     const end = Date.now() + timeoutMs;
     while (this.buffer.length < count) {
-      if (this.closed) throw new Error("The board was unplugged.");
+      if (this.closed) throw new Error("The device was unplugged.");
       const left = end - Date.now();
-      if (left <= 0) throw new Error("The board stopped answering.");
+      if (left <= 0) throw new Error("The device stopped answering.");
       await this.waitForData(left);
     }
     const out = this.buffer.slice(0, count);
@@ -130,7 +130,7 @@ export class SerialLink {
         this.buffer = this.buffer.slice(newline + 1);
         return line.replace(/[^\x20-\x7e]/g, "").trim();
       }
-      if (this.closed) throw new Error("The board was unplugged.");
+      if (this.closed) throw new Error("The device was unplugged.");
       const left = end - Date.now();
       if (left <= 0) return null;
       await this.waitForData(left);

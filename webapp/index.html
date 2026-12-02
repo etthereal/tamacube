@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <p id="browser-banner" class="banner" role="alert" hidden>This browser cannot connect to the device. Use Chrome or Edge on a computer.</p>
   <header>
     <h1>Tamacube</h1>
     <p class="tagline">Tamagotchi emulator for the Waveshare ESP32-S3-Touch-AMOLED-2.16. Install it from your browser.</p>
@@ -22,7 +23,7 @@
       <section id="install" class="step">
         <h2>1. Install Tamacube</h2>
         <p>Plug in the ESP32-S3 and press Install.</p>
-        <p id="update-line">Connect your board to check for updates.</p>
+        <p id="update-line">Connect your device to check for updates.</p>
         <p><button type="button" id="install-button" class="main">Install Tamacube</button></p>
         <progress id="install-progress" max="100" value="0" hidden></progress>
         <p id="install-status" role="status"></p>
@@ -30,12 +31,12 @@
 
       <section id="roms" class="step">
         <h2>2. Add your games</h2>
-        <p id="roms-hint">Put a microSD card in the board, press Connect board, then upload your ROMs.</p>
+        <p id="roms-hint">Put a microSD card in the device, press Connect device, then upload your ROMs.</p>
         <p class="connect-row">
           <button type="button" id="upload-button" hidden>Upload ROM</button>
           <input type="file" id="upload-input" multiple hidden>
           <button type="button" id="refresh-button" hidden>Refresh</button>
-          <button type="button" class="connect-button">Connect board</button>
+          <button type="button" class="connect-button">Connect device</button>
           <button type="button" class="disconnect-button" hidden>Disconnect</button>
           <span class="connection-status" role="status">Not connected.</span>
         </p>
@@ -52,7 +53,7 @@
 
       <section id="borders" class="step">
         <h2>3. Border Manager</h2>
-        <p>The borders round the game screen. Make one from any picture, or rename and remove the ones on your Tama. On the Tama they are in Settings, Border.</p>
+        <p>Make a border from any picture, or manage the ones on your device.</p>
         <p class="buttons"><button type="button" id="borders-manage">Manage borders</button> <button type="button" id="border-open">Make a border</button></p>
       </section>
     </div>
@@ -61,9 +62,9 @@
       <section id="dlc" class="step">
         <h2>Load DLC</h2>
         <p><strong>Works with:</strong> P's (with VDP pierces), iD L, iD and 4U downloads, Tama-Go figures and Smart TamaSma Cards.</p>
-        <p id="dlc-hint">Press Connect board, then say which Tamagotchi your downloads are for. The game does not have to be open.</p>
+        <p id="dlc-hint">Press Connect device, then say which Tamagotchi your downloads are for. The game does not have to be open.</p>
         <p class="connect-row">
-          <button type="button" class="connect-button">Connect board</button>
+          <button type="button" class="connect-button">Connect device</button>
           <button type="button" class="disconnect-button" hidden>Disconnect</button>
           <span class="connection-status" role="status">Not connected.</span>
         </p>
@@ -88,7 +89,7 @@
             <legend>3. Put them on the card</legend>
             <table><tbody id="dlc-counts"></tbody></table>
             <p id="dlc-left-out"></p>
-            <p><button type="button" id="dlc-put" class="main">Put on the Tama</button></p>
+            <p><button type="button" id="dlc-put" class="main">Put on the device</button></p>
           </fieldset>
         </div>
         <p id="dlc-message" role="status"></p>
@@ -99,9 +100,9 @@
       <section id="connectivity" class="step">
         <h2>Simulate multiplayer (beta)</h2>
         <p id="supported"><strong>Fully supported:</strong> Tamagotchi Plus Color, iD L, iD L E, P's, Tama-Go and Friends.</p>
-        <p id="connectivity-hint">Open the game you want to link on your Tamacube, then press Connect board.</p>
+        <p id="connectivity-hint">Open the game you want to link on your Tamacube, then press Connect device.</p>
         <p class="connect-row">
-          <button type="button" class="connect-button">Connect board</button>
+          <button type="button" class="connect-button">Connect device</button>
           <button type="button" class="disconnect-button" hidden>Disconnect</button>
           <span class="connection-status" role="status">Not connected.</span>
         </p>
@@ -135,7 +136,7 @@
           <section id="friendsPanel" class="gamepanel" hidden>
             <h3>Link with Friends</h3>
             <p>Press Start link, then on your Tamacube open the fifth icon (heart with waves), choose VISIT BUMP and VISIT (or HOST), or BFF BUMP, and stay on the CONNECT screen.</p>
-            <p class="buttons">Play: <label><input type="radio" name="fgMode" value="visit" checked> VISIT BUMP, my board visits</label> <label><input type="radio" name="fgMode" value="host"> VISIT BUMP, my board hosts</label> <label><input type="radio" name="fgMode" value="bff"> BFF BUMP</label></p>
+            <p class="buttons">Play: <label><input type="radio" name="fgMode" value="visit" checked> VISIT BUMP, my device visits</label> <label><input type="radio" name="fgMode" value="host"> VISIT BUMP, my device hosts</label> <label><input type="radio" name="fgMode" value="bff"> BFF BUMP</label></p>
           </section>
           <p class="buttons">
             <button id="partnerStartBtn" disabled>Start link</button>
@@ -173,21 +174,24 @@
 
   <dialog id="borders-dialog">
     <h3>Manage borders</h3>
-    <p id="borders-hint">The borders on your Tama.</p>
-    <div id="border-list" class="border-grid"></div>
+    <p id="borders-hint">The borders on your device.</p>
+    <div id="border-manager" class="border-manager" hidden>
+      <div id="border-list" class="border-names"></div>
+      <div id="border-side" class="border-side"></div>
+    </div>
     <div class="work" id="work-borders" role="status" hidden><span class="work-text"></span><progress max="100" value="0"></progress></div>
     <p id="border-list-status" role="status"></p>
-    <p class="buttons"><button type="button" id="borders-make">Make a border</button> <button type="button" id="borders-delete-selected" hidden>Delete selected</button> <button type="button" id="borders-close">Close</button></p>
+    <p class="buttons"><button type="button" id="borders-make" class="main">Make a border</button> <button type="button" id="borders-delete-selected" hidden>Delete selected</button> <button type="button" id="borders-close">Close</button></p>
   </dialog>
 
   <dialog id="border-dialog">
     <h3>Make a border</h3>
     <p><label>Picture <input type="file" id="border-picture" accept="image/*"></label></p>
-    <p>Drag the picture to move it. The slider or the mouse wheel resizes it.</p>
+    <p>Drag the picture to move it. To draw your own, <a href="border_template_480.png" download>download the template</a>.</p>
     <canvas id="border-canvas" width="480" height="480"></canvas>
     <p class="buttons"><label>Size <input type="range" id="border-zoom" min="100" max="400" value="100"></label> <button type="button" id="border-fit">Fill the panel</button></p>
     <p><label>Name <input type="text" id="border-name" maxlength="24"></label></p>
-    <p class="buttons"><button type="button" id="border-save" class="main">Put on the Tama</button> <button type="button" id="border-close">Close</button></p>
+    <p class="buttons"><button type="button" id="border-save" class="main">Put on the device</button> <button type="button" id="border-close">Close</button></p>
     <div class="work" id="work-dialog" role="status" hidden><span class="work-text"></span><progress max="100" value="0"></progress></div>
     <p id="border-status" role="status"></p>
   </dialog>
@@ -203,7 +207,7 @@
   <dialog id="progressDialog">
     <h3 id="progressTitle">Working</h3>
     <p id="progressText"></p>
-    <p>Do not unplug the board or close this page.</p>
+    <p>Do not unplug your device or close this page.</p>
     <progress id="progressBar" max="100" value="0"></progress>
   </dialog>
 
