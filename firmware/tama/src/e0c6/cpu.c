@@ -2024,7 +2024,12 @@ static void build_op_cache(void)
 int cpu_step(void)
 {
 	u12_t op;
-	u8_t i;
+	/* The row of the instruction run in this step; set only when one is run. While the processor is halted none is, and the test
+	 * below ("not after a PSET or EI") read this variable without a value: whatever the stack held. It mostly held the last row (the
+	 * HALT's), so interrupts got through and woke the processor; with other code around the call it held 0 and the processor never
+	 * woke again (on the PC, 2 December 2026: a change in e0c6_glue.c's loop, and the Angel and the Morino stood still after their
+	 * first halt). Halted, an interrupt must always be taken: any value but 0 and 58. */
+	u8_t i = 0xFF;
 	breakpoint_t *bp = g_breakpoints;
 	static u8_t previous_cycles = 0;
 

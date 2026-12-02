@@ -845,7 +845,7 @@ enum SettingsRow {
   ROW_BRIGHTNESS,
   ROW_VOLUME,  // for every game (one setting for the board, as in the Smart and Pix apps)
   ROW_LANGUAGE,  // the Japanese classic games with English words only (e0c6_text.h): English or the game's own Japanese (the owner, 1 December)
-  ROW_CPU_SPEED,  // the first-generation games only: the toy's processor at its own speed, or fast menus (the owner, 2 December)
+  ROW_CPU_SPEED,  // the Angel only: the toy's processor at its own speed, or fast menus (the owner, 2 December)
   ROW_TOUCH_OFF,  // the 4U and 4U+ only: "Disable touch screen", no store point from a finger on the screen (the owner, 28 November)
   ROW_BEZEL,
   ROW_BEZEL_LEVEL,
@@ -879,7 +879,7 @@ static void buildVisibleRows() {
       continue;
     if (r == ROW_LANGUAGE && !(game.isE0c6 && e0c6HasEnglish()))
       continue;
-    if (r == ROW_CPU_SPEED && !game.isE0c6)
+    if (r == ROW_CPU_SPEED && !(game.isE0c6 && e0c6HasFastMenus()))
       continue;
     if (r == ROW_TOUCH_CAL && !TOUCH_FEATURE)
       continue;

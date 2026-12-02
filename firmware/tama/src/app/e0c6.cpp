@@ -168,8 +168,14 @@ void e0c6SetEnglish(bool english) {
 // anything faster is a choice. The whole game faster was tried on a board and taken out the same day: 2 x and 4 x ("The game is
 // unplayable on the angel at 2x, 4x speed"), then 1.5 x beside fast menus ("remove the 1.5x option for the menu, its not needed").
 // The numbers those left in a game's settings (2, 4, 15) read as the toy's own. What fast menus does: e0c6g_set_fast_menus.
+// The Angel only (the owner, 2 December: "it only needs to be on angel"): the first build with it gave every first-generation game
+// the row, and an 8 that one of the others kept from then reads as the toy's own too.
+bool e0c6HasFastMenus() {
+  return e0c6g_icon_set() == E0C6_ICONSET_ANGEL;
+}
+
 bool e0c6FastMenus() {
-  return gameLoadSetting("cpu", 1) == 8;
+  return e0c6HasFastMenus() && gameLoadSetting("cpu", 1) == 8;
 }
 
 void e0c6SetFastMenus(bool on) {

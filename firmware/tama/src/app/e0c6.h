@@ -23,6 +23,8 @@ void e0c6SetEnglish(bool english);  // kept per game
 
 // Settings > Processor speed, kept per game: the toy's own ("Normal", the default) or "Fast menus": a key is answered sooner, the
 // rest keeps the toy's pace, and the toy's clock and timers stay (e0c6g_set_fast_menus).
+// Offered on the Angel only (e0c6HasFastMenus): the other toys always run at their own pace.
+bool e0c6HasFastMenus();
 bool e0c6FastMenus();
 void e0c6SetFastMenus(bool on);
 
