@@ -196,6 +196,22 @@ $("borders-manage").addEventListener("click", openManager);
 $("borders-close").addEventListener("click", () => $("borders-dialog").close());
 $("borders-make").addEventListener("click", () => { $("borders-dialog").close(); $("border-dialog").showModal(); draw(); });
 
+// Every border on the Tama at once (the owner, 2 December: "KILL THE DUMB ASS BORDERS"), after one question.
+$("borders-kill").addEventListener("click", () => {
+  const borders = currentBorders();
+  if (!borders.length) return;
+  if (!confirm(`Delete all ${borders.length} border${borders.length === 1 ? "" : "s"} on your Tama?
+
+This cannot be undone.`)) return;
+  borderJob("Deleting", async () => {
+    for (let i = 0; i < borders.length; i++) {
+      setProgress(`${i + 1} of ${borders.length}`, i / borders.length);
+      await page.board.remove(borders[i].path);
+      await thumbDrop(thumbKey(borders[i]));
+    }
+  }, `Deleted all ${borders.length} border${borders.length === 1 ? "" : "s"}.`);
+});
+
 async function borderJob(label, job, done) {
   if (!page.board) return;
   if (page.busy || page.linking) { listSay("The Tama is busy with something else: try again in a moment.", "error"); return; }
@@ -374,6 +390,7 @@ function render() {
   grid.replaceChildren();
   const borders = currentBorders();
   $("borders-hint").textContent = !page.board ? "Connect to your Tama to see its borders." : borders.length ? `${borders.length} border${borders.length === 1 ? "" : "s"} on your Tama. Press a name to rename it.` : "No borders on your Tama yet. Make one from a picture.";
+  $("borders-kill").hidden = !page.board || !borders.length;
   grid.style.gridTemplateColumns = "repeat(10, minmax(0, 1fr))";
   $("borders-dialog").style.width = "min(1100px, calc(100vw - 2rem))";
   for (const entry of borders) {
