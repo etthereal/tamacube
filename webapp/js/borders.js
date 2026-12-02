@@ -209,7 +209,7 @@ async function borderJob(label, job, done) {
 }
 
 // ---- Manage borders: a grid of the borders on the Tama (the owner, 2 December): each one's picture, its name (press it to rename it on
-// the Tama) and Delete. About as many across as down: 2 x 2 for four, 3 x 3 for nine, at most 10 across.
+// the Tama) and a red X to delete it. Ten across (the owner, 2 December: 10 x 10), as many rows as it takes.
 // The pictures come from the border files themselves (/borders/<name>.bdr, 166 KB each), fetched one at a time in the background while
 // the window is open, and kept in this browser (IndexedDB "tamacube-borders", by path and size) so the next opening shows them at once.
 const THUMB = 160;   // the kept picture's size in pixels (the grid shows it smaller)
@@ -374,9 +374,8 @@ function render() {
   grid.replaceChildren();
   const borders = currentBorders();
   $("borders-hint").textContent = !page.board ? "Connect to your Tama to see its borders." : borders.length ? `${borders.length} border${borders.length === 1 ? "" : "s"} on your Tama. Press a name to rename it.` : "No borders on your Tama yet. Make one from a picture.";
-  const across = Math.min(10, Math.max(1, Math.ceil(Math.sqrt(borders.length))));
-  grid.style.gridTemplateColumns = `repeat(${across}, minmax(0, 1fr))`;
-  $("borders-dialog").style.width = `min(${Math.max(480, across * 130 + 48)}px, calc(100vw - 2rem))`;
+  grid.style.gridTemplateColumns = "repeat(10, minmax(0, 1fr))";
+  $("borders-dialog").style.width = "min(1100px, calc(100vw - 2rem))";
   for (const entry of borders) {
     const name = entry.path.slice("/borders/".length, -4);
     const cell = document.createElement("div");
@@ -391,15 +390,20 @@ function render() {
     label.textContent = name;
     label.title = `${name}: press to rename it on the Tama`;
     label.addEventListener("click", () => startRename(entry, name, label));
-    const del = document.createElement("button");
+    const del = document.createElement("button");   // a red X in the picture's corner (the owner, 2 December)
     del.type = "button";
     del.className = "border-delete";
-    del.textContent = "Delete";
+    del.textContent = "×";
+    del.title = `Delete ${name}`;
+    del.setAttribute("aria-label", `Delete ${name}`);
     del.addEventListener("click", () => {
       if (!confirm(`Delete the border ${name}?\n\nThis cannot be undone.`)) return;
       borderJob("Removing", async () => { await page.board.remove(entry.path); await thumbDrop(thumbKey(entry)); }, `Deleted ${name}.`);
     });
-    cell.append(picture, label, del);
+    const frame = document.createElement("div");
+    frame.className = "border-pic";
+    frame.append(picture, del);
+    cell.append(frame, label);
     grid.append(cell);
     if (thumbs.has(thumbKey(entry))) showThumb(entry);
   }

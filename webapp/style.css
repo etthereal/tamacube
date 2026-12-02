@@ -482,7 +482,7 @@ dialog button.primary {
   width: min(480px, calc(100vw - 2rem));
 }
 
-/* Manage borders: a grid of the borders, about as many across as down (2 x 2 for four, up to 10 across) */
+/* Manage borders: a grid of the borders, ten across */
 .border-grid {
   display: grid;
   gap: 0.75rem;
@@ -531,9 +531,31 @@ dialog button.primary {
   text-align: center;
 }
 
+.border-pic {
+  position: relative;
+  width: 100%;
+}
+
+/* the red X in a picture's top right corner: deletes that border (after asking) */
 .border-cell .border-delete {
-  padding: 0.2rem 0.6rem;
-  font-size: var(--dense);
+  position: absolute;
+  top: -0.4rem;
+  right: -0.4rem;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--error);
+  color: #ffffff;
+  font-size: var(--body);
+  font-weight: 700;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+}
+
+.border-cell .border-delete:hover {
+  filter: brightness(1.2);
 }
 
 #border-dialog {
