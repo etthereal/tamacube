@@ -4,6 +4,7 @@
 #include "display.h"
 #include "menus.h"
 #include "setup_wizard.h"
+#include "shake.h"
 #include "ui.h"
 #include <board_menu_look.h>
 
@@ -17,21 +18,24 @@ struct Page {
   const char *under[3];  // the word under each key in the picture (A, B, C), or nullptr
   bool holdC;            // the menu page: holding C fills its key for as long as it takes to open the menu, then the tour goes on
   bool colour;           // the Menu colour page: the setup's swatches, A steps through them
+  bool shake;            // the Shake page: the owner shakes it and the shake limit is set from how hard (shake.cpp); boards with the sensor only
 };
 
 const Page PAGES[] = {
-    {"Welcome!", {"Your Tamacube is ready."}, 0, {}, false, false},
-    {"The menu", {"Hold C for 1.5 seconds.", "Opens the menu in any game.", "Try it now."}, KEY_C, {nullptr, nullptr, "hold"}, true, false},
-    {"In the menus", {"Hold C to go back."}, KEY_A | KEY_B | KEY_C, {"down", "select", "up"}, false, false},
+    {"Welcome!", {"Your Tamacube is almost ready."}, 0, {}, false, false},
+    {"The menu", {"Hold C to open the menu.", "Works in any game.", "Give it a go."}, KEY_C, {nullptr, nullptr, "hold"}, true, false},
+    {"In the menus", {"Holding C takes you back."}, KEY_A | KEY_B | KEY_C, {"down", "select", "up"}, false, false},
     {"Menu colour", {}, 0, {}, false, true},
-    {"Games and DLC", {"They live on the SD card.", "Add more with the web app", "or Load files via USB."}, 0, {}, false, false},
+    {"Games and DLC", {"They are stored on the SD card.", "Add more with the web app", "or Load files via USB."}, 0, {}, false, false},
+    {"Shake to screenshot", {"Calibrate shake sensitivity", "Screenshots are taken by", "shaking the Tamacube.", "These are saved on the SD card."}, 0, {}, false, false, true},
     {"Saving and power", {"Progress saves by itself.", "Power off is in the menu.", "B wakes it up."}, KEY_B, {nullptr, "wake", nullptr}, false, false},
     {"All set!", {"Have fun!", "Settings \xE2\x86\x92 Tutorial shows this again."}, 0, {}, false, false},
 };
 constexpr int ALL_PAGES = sizeof PAGES / sizeof PAGES[0];
-// The pages of this run, in order: all of them, or all but the Menu colour (tutorialRun).
+// The pages of this run, in order: all of them, or all but the Menu colour (tutorialRun), and the Shake page only with the sensor.
 uint8_t shownPages[ALL_PAGES];
 int PAGE_COUNT = 0;
+int shakesCounted = 0;  // the Shake page: the hard movements counted so far (shakeCalibrateStep)
 
 // The picture of the three keys, where they sit under the screen (MENU_KEY_*_X): a lit key is filled in the menus' colour. On the
 // menu page C starts empty and fills from the left while it is held (`fill`, 0..1).
@@ -85,11 +89,22 @@ static void drawTutorialPage(uint16_t *canvas, int page, float fill = 0) {
   menuLookTitle(p.title);
   char count[8];
   snprintf(count, sizeof count, "%d/%d", page + 1, PAGE_COUNT);
-  uiTextRight(UI_FONT_SMALL, MENU_RIGHT, MENU_TITLE_Y, count, MENU_FAINT);
+  // the same place on every page: the sheet's top right corner, above the title line (the owner, 2 December)
+  uiTextRight(UI_FONT_SMALL, MENU_SHEET_X + MENU_SHEET_W - 14, MENU_SHEET_Y + 18, count, MENU_FAINT);
   if (p.colour) {  // the setup's screen: the swatches, a selection bar in the colour, where to change it later
     setupColourDraw();
     menuLookHelp("This can be changed later in Settings.");
     uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "change", MENU_QUIET);
+  } else if (p.shake) {  // its lines, what to do (or that it is done), and a dot per shake, filled in the menu colour as each counts
+    menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], p.lines[3]);  // (no line for the progress: the dots are it, the owner, 2 December)
+    constexpr int DOT_D = 18, DOT_STEP = 36, DOT_Y = 282;
+    for (int i = 0; i < SHAKE_CALIBRATE_MOVES; i++) {
+      const int x = UI_W / 2 + (i - (SHAKE_CALIBRATE_MOVES - 1) / 2.0f) * DOT_STEP - DOT_D / 2;
+      if (i < shakesCounted)
+        uiFillRound(x, DOT_Y, DOT_D, DOT_D, DOT_D / 2, MENU_ACCENT);
+      else
+        uiStrokeRound(x, DOT_Y, DOT_D, DOT_D, DOT_D / 2, 2, MENU_THUMB);
+    }
   } else {
     menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], p.lines[3]);
   }
@@ -123,7 +138,7 @@ void tutorialRun(uint16_t *given, bool askColour) {
     return;
   PAGE_COUNT = 0;
   for (int i = 0; i < ALL_PAGES; i++) {
-    if (askColour || !PAGES[i].colour)
+    if ((askColour || !PAGES[i].colour) && (!PAGES[i].shake || shakeAvailable()))
       shownPages[PAGE_COUNT++] = (uint8_t)i;
   }
   Serial.printf("[tutorial] start, %d pages\n", PAGE_COUNT);
@@ -134,8 +149,25 @@ void tutorialRun(uint16_t *given, bool askColour) {
   uint32_t cSince = 0, lastMs = millis();  // the menu page: when C went down (0: not held)
   float level = 0;  // how full its C key is: what the hold reached, or going down after an early let-go
   int shownRows = 0;
+  int calibrating = -1;  // the Shake page being shown: its index (the sensor is on and counting), else -1
   for (;;) {
     menuServiceSerial(canvas);  // serial a / b / c / C and U, as in the menus
+    if (PAGES[shownPages[page]].shake) {
+      if (calibrating != page) {
+        calibrating = page;
+        shakeCalibrateBegin();
+        shakesCounted = 0;
+        showPage(canvas, page);
+      }
+      const int counted = shakeCalibrateStep();
+      if (counted != shakesCounted) {
+        shakesCounted = counted;
+        showPage(canvas, page);
+      }
+    } else if (calibrating >= 0) {
+      calibrating = -1;
+      shakeCalibrateEnd();
+    }
     const uint8_t ev = menuKeysPoll(&keys);
     if (PAGES[shownPages[page]].holdC) {
       const bool cDown = (buttonsNow() & (KEY_A | KEY_B | KEY_C)) == KEY_C;
@@ -187,6 +219,8 @@ void tutorialRun(uint16_t *given, bool askColour) {
     }
     delay(10);
   }
+  if (calibrating >= 0)
+    shakeCalibrateEnd();
   Serial.printf("[tutorial] done at page %d of %d\n", min(page + 1, PAGE_COUNT), PAGE_COUNT);
   if (!given)
     uiCanvasFree(canvas);

@@ -1155,7 +1155,7 @@ static bool changeSetting(int row) {
       return false;
     case ROW_LANGUAGE:
       e0c6SetEnglish(!e0c6English());
-      return false;
+      return true;  // the game behind the sheet shows the other words now
     case ROW_TOUCH_OFF:
       gameSettings.touchOff = gameSettings.touchOff ? 0 : 1;
       gameSaveSetting("tch", gameSettings.touchOff);

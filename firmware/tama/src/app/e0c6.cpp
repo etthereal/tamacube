@@ -420,9 +420,10 @@ void e0c6Loop() {
   if (!englishAsked) {
     englishAsked = true;
     if (e0c6g_has_english() && gameLoadSetting("eng", 0) == 0) {
-      const bool english = setupAskEnglish();
-      gameSaveSetting("eng", english ? 1 : 2);
-      e0c6g_set_english(english);
+      const EnglishAnswer answer = setupAskEnglish();
+      if (answer != ENGLISH_NOT_ANSWERED)  // not answered: English for now, nothing kept, asked again next start
+        gameSaveSetting("eng", answer == ENGLISH_YES ? 1 : 2);
+      e0c6g_set_english(answer != ENGLISH_NO);
       lifecycleResume();
       resyncWanted = true;  // the game stood still while the question was up: no catching up on that time
     }
