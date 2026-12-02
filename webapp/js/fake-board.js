@@ -1,6 +1,27 @@
 // A board that is a list in memory, for trying the page without hardware: open the page with ?fake. Same methods as Board (board.js).
 const TITLES = { "plus_color": ["Plus Color", "plus-color"], "ps_en": ["P's", "ps"], "idl": ["iD L E", "idl"], "meets": ["Meets", "meets"], "tamago": ["Tama-Go", "tamago"], "p1_japan": ["Classic", "e0c6"], "friends": ["Friends", "friends"] };
 
+// A border file (borders.js): "TBDR", 480, 48, then the frame's four strips in RGB565, here stripes in two colours with a dot pattern.
+function fakeBorder(n) {
+  const SIZE = 480, FRAME = 48, hue = (n * 47) % 360;
+  const rgb = (h, l) => { const f = (k) => { const a = 0.6 * Math.min(l, 1 - l), m = (k + h / 30) % 12; return l - a * Math.max(-1, Math.min(m - 3, 9 - m, 1)); }; return [f(0), f(8), f(4)].map((v) => Math.round(v * 255)); };
+  const a = rgb(hue, 0.6), b = rgb((hue + 40) % 360, 0.35);
+  const strips = [[0, 0, SIZE, FRAME], [0, SIZE - FRAME, SIZE, FRAME], [0, FRAME, FRAME, SIZE - 2 * FRAME], [SIZE - FRAME, FRAME, FRAME, SIZE - 2 * FRAME]];
+  const out = new Uint8Array(8 + 2 * (2 * SIZE * FRAME + 2 * FRAME * (SIZE - 2 * FRAME)));
+  out.set([0x54, 0x42, 0x44, 0x52, SIZE & 255, SIZE >> 8, FRAME, 0]);
+  let o = 8;
+  for (const [x0, y0, w, h] of strips) {
+    for (let y = y0; y < y0 + h; y++) {
+      for (let x = x0; x < x0 + w; x++) {
+        const c = ((x + y) >> 4) % 2 ? a : b;
+        const v = ((c[0] & 0xf8) << 8) | ((c[1] & 0xfc) << 3) | (c[2] >> 3);
+        out[o++] = v & 255; out[o++] = v >> 8;
+      }
+    }
+  }
+  return out;
+}
+
 export class FakeBoard {
   constructor() {
     this.version = "1.2.0";
@@ -19,12 +40,20 @@ export class FakeBoard {
     add("/kernel.img", 6291456);
     add("/roms/Meets/ON Magic.bin", 8388608);
     add("/roms/not_a_game.bin", 4096);
+    this.data = new Map();   // file contents where the page reads them back (the borders)
+    const borderCount = Number(new URLSearchParams(location.search).get("borders") ?? 5);   // ?fake&borders=9: that many borders
+    const names = ["Egg Yellow", "Egg Pink", "Blue Meets", "cherry blossoms", "Melon Soda", "rainbow", "Wonder Garden", "Red Hexa", "4U Classic", "Cow", "TMGCC White", "Some Purple"];
+    for (let i = 0; i < borderCount; i++) {
+      const path = `/borders/${i < names.length ? names[i] : `Border ${i + 1}`}.bdr`;
+      this.data.set(path, fakeBorder(i));
+      add(path, this.data.get(path).length);
+    }
     this.kinds = new Map();   // what each game file is (the real board reads it from the file's content, not its name)
     for (const path of this.files.keys()) {
       const name = path.split("/").pop().replace(/\.bin$/i, "");
       if (/\.bin$/i.test(path)) this.kinds.set(path, TITLES[name] || (path.startsWith("/roms/Meets/") ? ["ON Magic", "meets"] : null));
     }
-    this.folders = new Set(["/backups", "/backups/idl", "/dlc", "/dlc/Games", "/overlays", "/roms", "/roms/iD L", "/roms/iD", "/roms/4U", "/roms/Plus Color", "/roms/P's", "/roms/Meets", "/roms/ON", "/roms/Classic", "/roms/Tama-Go", "/roms/Friends"]);
+    this.folders = new Set(["/backups", "/borders", "/backups/idl", "/dlc", "/dlc/Games", "/overlays", "/roms", "/roms/iD L", "/roms/iD", "/roms/4U", "/roms/Plus Color", "/roms/P's", "/roms/Meets", "/roms/ON", "/roms/Classic", "/roms/Tama-Go", "/roms/Friends"]);
   }
 
   async listAll() {
@@ -43,17 +72,20 @@ export class FakeBoard {
   async upload(path, data, progress) {
     for (let i = 1; i <= 4; i++) { await new Promise((r) => setTimeout(r, 120)); if (progress) progress(i * data.length / 4, data.length); }
     this.files.set(path, data.length);
+    this.data.set(path, data);
     if (/\.bin$/i.test(path)) this.kinds.set(path, ["Plus Color", "plus-color"]);   // pretend every uploaded ROM is recognised
   }
 
   async download(path, progress) {
-    if (progress) progress(10, 10);
-    return new Uint8Array(10);
+    await new Promise((r) => setTimeout(r, 300));   // (a border takes about this long on a real board)
+    const data = this.data.get(path) || new Uint8Array(10);
+    if (progress) progress(data.length, data.length);
+    return data;
   }
 
   async remove(path) {
     if (path === this.playing) throw new Error("The board said: that ROM is the one running");
-    if (this.files.delete(path)) return;
+    if (this.files.delete(path)) { this.data.delete(path); return; }
     if (this.folders.has(path)) {
       if ([...this.files.keys(), ...this.folders].some((p) => p !== path && p.startsWith(path + "/"))) throw new Error("The board said: FAILED to delete (is it empty?) folder " + path);
       this.folders.delete(path);
@@ -69,6 +101,7 @@ export class FakeBoard {
       this.folders.add(to.slice(0, to.lastIndexOf("/")));
       this.files.set(to, this.files.get(from));
       this.files.delete(from);
+      if (this.data.has(from)) { this.data.set(to, this.data.get(from)); this.data.delete(from); }
       if (this.kinds.has(from)) { this.kinds.set(to, this.kinds.get(from)); this.kinds.delete(from); }
       return;
     }

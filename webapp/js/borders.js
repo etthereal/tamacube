@@ -170,7 +170,11 @@ $("border-save").addEventListener("click", async () => {
       return false;   // (the bar stops: the message says why)
     }
   }, "dialog");
-  if (done) say(`${name} is on the Tama. On the Tama: Settings, Border.`);
+  if (done) {
+    say(`${name} is on the Tama. On the Tama: Settings, Border.`);
+    const url = thumbFromFile(data);   // its picture for Manage borders, so it need not be fetched back
+    if (url) thumbPut(`${path}|${data.length}`, url);
+  }
   else say(`It did not go onto the card. ${problem || "Is the board connected and its card in?"}`, "error");
   render();
 });
@@ -178,7 +182,7 @@ $("border-save").addEventListener("click", async () => {
 $("border-open").addEventListener("click", () => { $("border-dialog").showModal(); draw(); });
 $("border-close").addEventListener("click", () => $("border-dialog").close());
 
-// ---- Manage borders: the borders on the Tama, each with Rename and Delete ----------------------------------------------------------
+// ---- Manage borders: the window ------------------------------------------------------------------------------------------------------
 async function openManager() {
   $("borders-dialog").showModal();
   listSay("");
@@ -204,38 +208,202 @@ async function borderJob(label, job, done) {
   render();
 }
 
-function render() {
-  const list = $("border-list");
-  list.replaceChildren();
-  const borders = cardEntries().filter((e) => e.type === "file" && /^\/borders\/[^/]+\.bdr$/i.test(e.path))
+// ---- Manage borders: a grid of the borders on the Tama (the owner, 2 December): each one's picture, its name (press it to rename it on
+// the Tama) and Delete. About as many across as down: 2 x 2 for four, 3 x 3 for nine, at most 10 across.
+// The pictures come from the border files themselves (/borders/<name>.bdr, 166 KB each), fetched one at a time in the background while
+// the window is open, and kept in this browser (IndexedDB "tamacube-borders", by path and size) so the next opening shows them at once.
+const THUMB = 160;   // the kept picture's size in pixels (the grid shows it smaller)
+const thumbs = new Map();   // "<path>|<size>" -> a data: URL of the picture
+const noPicture = new Set();   // ones that could not be read this time (shown as "No picture")
+const thumbKey = (entry) => `${entry.path}|${entry.size}`;
+
+let thumbStore = null;
+function thumbDb() {
+  if (!thumbStore) {
+    thumbStore = new Promise((resolve) => {
+      try {
+        const request = indexedDB.open("tamacube-borders", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("thumbs");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve(null);
+      } catch { resolve(null); }
+    });
+  }
+  return thumbStore;
+}
+async function thumbDo(mode, fn) {
+  const db = await thumbDb();
+  if (!db) return undefined;
+  return new Promise((resolve) => {
+    try {
+      const request = fn(db.transaction("thumbs", mode).objectStore("thumbs"));
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(undefined);
+    } catch { resolve(undefined); }
+  });
+}
+const thumbGet = (key) => thumbDo("readonly", (s) => s.get(key));
+const thumbPut = (key, url) => { thumbs.set(key, url); return thumbDo("readwrite", (s) => s.put(url, key)); };
+const thumbDrop = (key) => { thumbs.delete(key); return thumbDo("readwrite", (s) => s.delete(key)); };
+
+// A border file as a small picture: its frame on the panel's shape, the game's square left dark (null when it is not a border file).
+function thumbFromFile(data) {
+  if (!data || data.length < 8 || data[0] !== 0x54 || data[1] !== 0x42 || data[2] !== 0x44 || data[3] !== 0x52) return null;   // "TBDR"
+  const width = data[4] | (data[5] << 8), frame = data[6] | (data[7] << 8);
+  if (width !== SIZE || frame !== FRAME || data.length < 8 + 2 * (2 * SIZE * FRAME + 2 * FRAME * (SIZE - 2 * FRAME))) return null;
+  const full = new ImageData(SIZE, SIZE);
+  const strips = [[0, 0, SIZE, FRAME], [0, SIZE - FRAME, SIZE, FRAME], [0, FRAME, FRAME, SIZE - 2 * FRAME], [SIZE - FRAME, FRAME, FRAME, SIZE - 2 * FRAME]];
+  let o = 8;
+  for (const [x0, y0, w, h] of strips) {
+    for (let y = y0; y < y0 + h; y++) {
+      for (let x = x0; x < x0 + w; x++) {
+        const v = data[o] | (data[o + 1] << 8);
+        o += 2;
+        const i = (y * SIZE + x) * 4;
+        full.data[i] = ((v >> 11) & 31) * 255 / 31;
+        full.data[i + 1] = ((v >> 5) & 63) * 255 / 63;
+        full.data[i + 2] = (v & 31) * 255 / 31;
+        full.data[i + 3] = 255;
+      }
+    }
+  }
+  const big = document.createElement("canvas");
+  big.width = big.height = SIZE;
+  big.getContext("2d").putImageData(full, 0, 0);
+  const small = document.createElement("canvas");
+  small.width = small.height = THUMB;
+  const g = small.getContext("2d");
+  const k = THUMB / SIZE;
+  g.save();
+  g.beginPath();
+  g.roundRect(0, 0, THUMB, THUMB, CORNER * k);
+  g.clip();
+  g.imageSmoothingQuality = "high";
+  g.drawImage(big, 0, 0, THUMB, THUMB);
+  g.fillStyle = "#111";
+  g.fillRect(FRAME * k, FRAME * k, THUMB - 2 * FRAME * k, THUMB - 2 * FRAME * k);
+  g.restore();
+  return small.toDataURL("image/png");
+}
+
+function currentBorders() {
+  return cardEntries().filter((e) => e.type === "file" && /^\/borders\/[^/]+\.bdr$/i.test(e.path))
     .sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: "base" }));
-  $("borders-hint").textContent = !page.board ? "Connect to your Tama to see its borders." : borders.length ? `${borders.length} border${borders.length === 1 ? "" : "s"} on your Tama.` : "No borders on your Tama yet. Make one from a picture.";
+}
+
+// The picture into its cell, if the cell is on screen.
+function showThumb(entry) {
+  const cell = [...$("border-list").children].find((c) => c.dataset.key === thumbKey(entry));
+  if (!cell) return;
+  const old = cell.querySelector(".border-thumb");
+  const url = thumbs.get(thumbKey(entry));
+  if (url) {
+    const img = document.createElement("img");
+    img.className = "border-thumb";
+    img.alt = "";
+    img.src = url;
+    old.replaceWith(img);
+  } else if (noPicture.has(thumbKey(entry))) {
+    old.textContent = "No picture";
+  }
+}
+
+// One at a time, while the window is open and the Tama is free: kept pictures first, then the border files.
+let fetching = false;
+async function fetchThumbs() {
+  if (fetching) return;
+  fetching = true;
+  try {
+    for (;;) {
+      if (!$("borders-dialog").open || !page.board) break;
+      const next = currentBorders().find((e) => !thumbs.has(thumbKey(e)) && !noPicture.has(thumbKey(e)));
+      if (!next) break;
+      const key = thumbKey(next);
+      const kept = await thumbGet(key);
+      if (kept) { thumbs.set(key, kept); showThumb(next); continue; }
+      if (page.busy || page.linking) { await new Promise((r) => setTimeout(r, 500)); continue; }
+      try {
+        const url = thumbFromFile(await page.board.download(next.path));
+        if (url) await thumbPut(key, url);
+        else noPicture.add(key);
+      } catch {
+        noPicture.add(key);
+      }
+      showThumb(next);
+    }
+  } finally {
+    fetching = false;
+  }
+}
+
+// The name, pressed: a box to type the new one in. Enter (or leaving the box) renames it on the Tama, Escape leaves it as it was.
+function startRename(entry, name, button) {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "border-name-input";
+  input.maxLength = 24;
+  input.value = name;
+  let finished = false;
+  const finish = (keep) => {
+    if (finished) return;
+    finished = true;
+    const next = cleanName(input.value);
+    input.replaceWith(button);
+    if (!keep || !next || next === name) return;
+    const target = `/borders/${next}.bdr`;
+    if (cardEntries().some((e) => e.path.toLowerCase() === target.toLowerCase())) { listSay(`There is already a border called ${next}.`, "error"); return; }
+    const url = thumbs.get(thumbKey(entry));
+    borderJob("Renaming", async () => {
+      await page.board.move(entry.path, target);
+      if (url) await thumbPut(`${target}|${entry.size}`, url);   // the picture goes with it
+      await thumbDrop(thumbKey(entry));
+    }, `${name} is now ${next}.`);
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); finish(true); }
+    else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); }   // (not the window's own Escape)
+  });
+  input.addEventListener("blur", () => finish(true));
+  button.replaceWith(input);
+  input.focus();
+  input.select();
+}
+
+function render() {
+  const grid = $("border-list");
+  grid.replaceChildren();
+  const borders = currentBorders();
+  $("borders-hint").textContent = !page.board ? "Connect to your Tama to see its borders." : borders.length ? `${borders.length} border${borders.length === 1 ? "" : "s"} on your Tama. Press a name to rename it.` : "No borders on your Tama yet. Make one from a picture.";
+  const across = Math.min(10, Math.max(1, Math.ceil(Math.sqrt(borders.length))));
+  grid.style.gridTemplateColumns = `repeat(${across}, minmax(0, 1fr))`;
+  $("borders-dialog").style.width = `min(${Math.max(480, across * 130 + 48)}px, calc(100vw - 2rem))`;
   for (const entry of borders) {
     const name = entry.path.slice("/borders/".length, -4);
-    const tr = list.insertRow();
-    tr.insertCell().textContent = name;
-    const actions = tr.insertCell();
-    actions.className = "actions";
-    const rename = document.createElement("button");
-    rename.type = "button";
-    rename.textContent = "Rename";
-    rename.addEventListener("click", () => {
-      const answer = prompt("New name for this border:", name);
-      const next = answer && cleanName(answer);
-      if (!next || next === name) return;
-      const target = `/borders/${next}.bdr`;
-      if (cardEntries().some((e) => e.path.toLowerCase() === target.toLowerCase())) { listSay(`There is already a border called ${next}.`, "error"); return; }
-      borderJob("Renaming", () => page.board.move(entry.path, target), `${name} is now ${next}.`);
-    });
+    const cell = document.createElement("div");
+    cell.className = "border-cell";
+    cell.dataset.key = thumbKey(entry);
+    const picture = document.createElement("div");
+    picture.className = "border-thumb";
+    picture.textContent = noPicture.has(thumbKey(entry)) ? "No picture" : "";
+    const label = document.createElement("button");
+    label.type = "button";
+    label.className = "border-name";
+    label.textContent = name;
+    label.title = `${name}: press to rename it on the Tama`;
+    label.addEventListener("click", () => startRename(entry, name, label));
     const del = document.createElement("button");
     del.type = "button";
+    del.className = "border-delete";
     del.textContent = "Delete";
     del.addEventListener("click", () => {
       if (!confirm(`Delete the border ${name}?\n\nThis cannot be undone.`)) return;
-      borderJob("Removing", () => page.board.remove(entry.path), `Deleted ${name}.`);
+      borderJob("Removing", async () => { await page.board.remove(entry.path); await thumbDrop(thumbKey(entry)); }, `Deleted ${name}.`);
     });
-    actions.append(rename, " ", del);
+    cell.append(picture, label, del);
+    grid.append(cell);
+    if (thumbs.has(thumbKey(entry))) showThumb(entry);
   }
+  if (borders.length) fetchThumbs();
 }
 
 window.addEventListener("tamacube:listing", render);

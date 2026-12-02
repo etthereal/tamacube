@@ -482,11 +482,58 @@ dialog button.primary {
   width: min(480px, calc(100vw - 2rem));
 }
 
-.border-table td:first-child {
-  max-width: 14rem;
+/* Manage borders: a grid of the borders, about as many across as down (2 x 2 for four, up to 10 across) */
+.border-grid {
+  display: grid;
+  gap: 0.75rem;
+  margin: 1rem 0;
+}
+
+.border-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.border-thumb {
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 8%;
+  background: var(--page);
+  object-fit: contain;
+  display: grid;
+  place-items: center;
+  color: var(--quiet);
+  font-size: var(--dense);
+}
+
+.border-name {
+  max-width: 100%;
+  padding: 0.1rem 0.3rem;
+  background: none;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: var(--dense);
+}
+
+.border-name:hover {
+  text-decoration: underline;
+}
+
+.border-name-input {
+  width: 100%;
+  font: inherit;
+  font-size: var(--dense);
+  text-align: center;
+}
+
+.border-cell .border-delete {
+  padding: 0.2rem 0.6rem;
+  font-size: var(--dense);
 }
 
 #border-dialog {
