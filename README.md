@@ -69,7 +69,10 @@ layout: [`docs/HARDWARE.md`](docs/HARDWARE.md). Serial commands: [`docs/SERIAL.m
 
 ## Credits and licence
 
-The emulator code is GPL-3.0 and contains tamaemu by maragotchi; see [`NOTICE.md`](NOTICE.md). The Smart app is built from code
+Tamacube is made by [maragotchi](https://github.com/maragotchi) and [Cipt](https://github.com/Ciptdom).
+
+The emulator code is GPL-3.0. It contains tamaemu by maragotchi and, for the first-generation games,
+[TamaLIB](https://github.com/jcrona/tamalib) by Jean-Christophe Rona; see [`NOTICE.md`](NOTICE.md). The Smart app is built from code
 generated from your own Smart dump, so it is not in `prebuilt/`.
 
 Logo designed by [Squalius-cephalus](https://github.com/Squalius-cephalus).
