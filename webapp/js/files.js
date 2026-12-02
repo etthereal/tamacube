@@ -18,6 +18,15 @@ const tell = (name, detail) => window.dispatchEvent(new CustomEvent("tamacube:" 
 window.addEventListener("tamacube:linkstate", (event) => { state.linking = !!event.detail; render(); });
 const locked = () => state.busy || state.linking;
 
+// A browser without Web Serial (Safari, a Firefox before 151, most phones) cannot reach the device at all: the page says so at once, in a banner at its
+// top, and nothing in its parts can be pressed: the buttons are grey (the owner, 2 December). The tabs still turn, so the page can be
+// read. ?noserial shows the page as such a browser sees it.
+export const NO_SERIAL = "This browser cannot connect to the device. Use Chrome or Edge on a computer.";
+export const noSerial = params.has("noserial") || (!("serial" in navigator) && !params.has("fake"));
+$("browser-banner").textContent = NO_SERIAL;
+$("browser-banner").hidden = !noSerial;
+document.querySelector("main").inert = noSerial;   // (style.css greys what is inert; the checks further down stay for a browser too old to know the word)
+
 // For install.js.
 export const page = {
   get link() { return state.link; },
@@ -387,6 +396,10 @@ async function connect(showGames = true, where = "games") {
   state.showGames = showGames;
   connectSpan = where === "multi" && afterConnect ? 0.45 : 1;   // the rest of the bar: copying the game
   state.connectPlace = where;   // (the multiplayer tab lets go again when the device plays a game it cannot link)
+  if (noSerial) {
+    showConnection(NO_SERIAL);
+    return;
+  }
   if (params.has("fake")) {   // a board that is a list in memory, to try the page without hardware
     const { FakeBoard } = await import("./fake-board.js");
     await work(connecting, async () => {   // (as a real connection: the board is set inside the job, a moment for the bar)
@@ -400,10 +413,6 @@ async function connect(showGames = true, where = "games") {
       if (where === "multi" && afterConnect) await afterConnect(state.pendingListing, state.board);
     }, where);
     connectSpan = 1;
-    return;
-  }
-  if (!("serial" in navigator)) {
-    showConnection("This browser cannot talk to the device. Use Chrome or Edge on a computer.");
     return;
   }
   // The browser's own window asks for the port: the page shows nothing beside it (the owner, 2 December). The bar starts once a port is picked.

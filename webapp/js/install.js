@@ -2,7 +2,7 @@
 // asks for one. The running game is saved first when the board can do that and confirms it. Settings and saves in the chip are never erased.
 // A device that already has this release's version is left alone unless the owner says otherwise, and only the parts of the chip that differ from
 // the release are written (each part's checksum read from the chip first): reinstalling the same thing restarted it and rewrote it all (26 November).
-import { page, latestRelease, openOn, releasePort, pickPort, showConnection } from "./files.js";
+import { page, latestRelease, openOn, releasePort, pickPort, showConnection, NO_SERIAL, noSerial } from "./files.js";
 import { fetchImage, offsetOf } from "./updates.js";
 import { compareVersions } from "./board.js";
 import { md5 } from "./checksums.js";
@@ -65,7 +65,7 @@ async function checkDevice(session) {
 
 async function install() {
   if (page.busy || page.linking) return;
-  if (!page.link && !("serial" in navigator)) { say("This browser cannot talk to the device. Use Chrome or Edge on a computer.", "error"); return; }
+  if (!page.link && noSerial) { say(NO_SERIAL, "error"); return; }
   if (page.fake) { say("This is the pretend device: there is nothing to install on."); return; }
   let port = null;
   if (!page.link) {   // asked for first: the browser only shows its chooser right after a click

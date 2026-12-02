@@ -52,6 +52,16 @@ h1, h2, h3, h4, p, table, pre, fieldset, legend {
   padding: 0;
 }
 
+/* the banner at the page's top when the browser cannot reach the device: the menu yellow, from edge to edge of the window */
+.banner {
+  padding: 0.75rem 0;
+  background: var(--accent);
+  color: #111111;
+  font-weight: 700;
+  box-shadow: 0 0 0 100vmax var(--accent);
+  clip-path: inset(0 -100vmax);
+}
+
 h1 {
   padding-top: 2rem;
   font-size: var(--title);
@@ -143,10 +153,17 @@ button.primary {
   font-weight: 700;
 }
 
-button:disabled {
+/* a button that cannot be pressed; in a browser that cannot reach the device the whole page is inert, and every button in it looks so */
+button:disabled,
+[inert] button {
   background: var(--panel);
   color: var(--quiet);
   font-weight: 400;
+  cursor: default;
+}
+
+[inert] summary {
+  color: var(--quiet);
   cursor: default;
 }
 

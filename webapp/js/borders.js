@@ -2,7 +2,7 @@
 // The picture can be moved (drag) and resized (slider, or the mouse wheel) inside the 480 x 480 panel; what lies in the 48 px frame round
 // the game's 384 x 384 square is the border. The file: "TBDR", width 480 and frame 48 (16-bit, little-endian), then the frame's strips in
 // RGB565 (little-endian): top 480x48, bottom 480x48, left 48x384, right 48x384 (firmware/tama/src/app/bezel.h).
-import { page, cardEntries, refreshCard, runJob, connectBoard, setProgress } from "./files.js";
+import { page, cardEntries, refreshCard, runJob, connectBoard, setProgress, NO_SERIAL, noSerial } from "./files.js";
 
 const $ = (id) => document.getElementById(id);
 const SIZE = 480, FRAME = 48, CORNER = 40;
@@ -152,6 +152,7 @@ $("border-save").addEventListener("click", async () => {
   const name = cleanName($("border-name").value);
   if (!view.image) { say("Choose a picture first.", "error"); return; }
   if (!name) { say("Give the border a name (letters, numbers, spaces).", "error"); return; }
+  if (!page.board && noSerial) { say(NO_SERIAL, "error"); return; }
   if (!page.board) {   // not connected: the connect window first (it has to open straight from this click), then on
     say("Choose your device in the window that opens.");
     await connectBoard();
@@ -181,7 +182,13 @@ $("border-save").addEventListener("click", async () => {
   render();
 });
 
-$("border-open").addEventListener("click", () => { $("border-dialog").showModal(); draw(); });
+// The Make a border window. In a browser that cannot reach the device it says so at once, before any work is put into a border.
+function openMaker() {
+  $("border-dialog").showModal();
+  draw();
+  if (noSerial) say(NO_SERIAL, "error");
+}
+$("border-open").addEventListener("click", openMaker);
 $("border-close").addEventListener("click", () => $("border-dialog").close());
 
 // ---- Manage borders: the window ------------------------------------------------------------------------------------------------------
@@ -191,14 +198,14 @@ async function openManager() {
   asking = null;
   renaming = false;
   render();
-  if (!page.board) {   // not connected: the connect window first (straight from this click), the list once the card has been read
+  if (!page.board && !noSerial) {   // not connected: the connect window first (straight from this click), the list once the card has been read
     await connectBoard("borders");
     render();
   }
 }
 $("borders-manage").addEventListener("click", openManager);
 $("borders-close").addEventListener("click", () => $("borders-dialog").close());
-$("borders-make").addEventListener("click", () => { $("borders-dialog").close(); $("border-dialog").showModal(); draw(); });
+$("borders-make").addEventListener("click", () => { $("borders-dialog").close(); openMaker(); });
 
 // The two Delete buttons ("Delete selected (n)" among the window's buttons, Delete under the shown picture) ask on themselves: pressed,
 // the button says "Sure?" (the owner, 2 December: not a question with Delete and Keep beside it); pressed again it deletes. A press
@@ -535,7 +542,7 @@ function render() {
     renaming = false;
     if (asking === "one") asking = null;
   }
-  $("borders-hint").textContent = !page.board ? "Connect to your device to see its borders." : borders.length ? `${borders.length} border${borders.length === 1 ? "" : "s"} on your device.` : "No borders on your device yet. Make one from a picture.";
+  $("borders-hint").textContent = !page.board && noSerial ? NO_SERIAL : !page.board ? "Connect to your device to see its borders." : borders.length ? `${borders.length} border${borders.length === 1 ? "" : "s"} on your device.` : "No borders on your device yet. Make one from a picture.";
   $("border-manager").hidden = !page.board || !borders.length;
   renderList();
   renderSide();
