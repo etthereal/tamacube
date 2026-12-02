@@ -196,6 +196,29 @@ $("borders-manage").addEventListener("click", openManager);
 $("borders-close").addEventListener("click", () => $("borders-dialog").close());
 $("borders-make").addEventListener("click", () => { $("borders-dialog").close(); $("border-dialog").showModal(); draw(); });
 
+// "Delete selected (n)": shown while any picture is selected.
+function showSelected() {
+  const button = $("borders-delete-selected");
+  button.hidden = !page.board || !selected.size;
+  button.textContent = `Delete selected (${selected.size})`;
+}
+$("borders-delete-selected").addEventListener("click", () => {
+  const picked = currentBorders().filter((e) => selected.has(e.path));
+  if (!picked.length) return;
+  const names = picked.map((e) => e.path.slice("/borders/".length, -4));
+  if (!confirm(`Delete ${picked.length === 1 ? `the border ${names[0]}` : `these ${picked.length} borders: ${names.join(", ")}`}?
+
+This cannot be undone.`)) return;
+  borderJob("Deleting", async () => {
+    for (let i = 0; i < picked.length; i++) {
+      setProgress(`${i + 1} of ${picked.length}`, i / picked.length);
+      await page.board.remove(picked[i].path);
+      await thumbDrop(thumbKey(picked[i]));
+      selected.delete(picked[i].path);
+    }
+  }, `Deleted ${picked.length === 1 ? names[0] : `${picked.length} borders`}.`);
+});
+
 // Every border on the Tama at once (the owner, 2 December: "KILL THE DUMB ASS BORDERS"), after one question.
 $("borders-kill").addEventListener("click", () => {
   const borders = currentBorders();
@@ -232,6 +255,7 @@ const THUMB = 160;   // the kept picture's size in pixels (the grid shows it sma
 const thumbs = new Map();   // "<path>|<size>" -> a data: URL of the picture
 const noPicture = new Set();   // ones that could not be read this time (shown as "No picture")
 const thumbKey = (entry) => `${entry.path}|${entry.size}`;
+const selected = new Set();   // paths of the borders picked by pressing their pictures, for Delete selected
 
 let thumbStore = null;
 function thumbDb() {
@@ -318,7 +342,7 @@ function showThumb(entry) {
     img.className = "border-thumb";
     img.alt = "";
     img.src = url;
-    old.replaceWith(img);
+    old.replaceWith(img);   // (the press that selects it is on the frame round it, so it carries over)
   } else if (noPicture.has(thumbKey(entry))) {
     old.textContent = "No picture";
   }
@@ -391,6 +415,8 @@ function render() {
   const borders = currentBorders();
   $("borders-hint").textContent = !page.board ? "Connect to your Tama to see its borders." : borders.length ? `${borders.length} border${borders.length === 1 ? "" : "s"} on your Tama. Press a name to rename it.` : "No borders on your Tama yet. Make one from a picture.";
   $("borders-kill").hidden = !page.board || !borders.length;
+  for (const path of [...selected]) if (!borders.some((e) => e.path === path)) selected.delete(path);   // gone from the card
+  showSelected();
   grid.style.gridTemplateColumns = "repeat(10, minmax(0, 1fr))";
   $("borders-dialog").style.width = "min(1100px, calc(100vw - 2rem))";
   for (const entry of borders) {
@@ -419,6 +445,15 @@ function render() {
     });
     const frame = document.createElement("div");
     frame.className = "border-pic";
+    frame.title = "Press to select it";
+    frame.classList.toggle("selected", selected.has(entry.path));
+    frame.addEventListener("click", (event) => {   // the picture: select it, or let it go (the red X has its own press)
+      if (event.target === del) return;
+      if (selected.has(entry.path)) selected.delete(entry.path);
+      else selected.add(entry.path);
+      frame.classList.toggle("selected", selected.has(entry.path));
+      showSelected();
+    });
     frame.append(picture, del);
     cell.append(frame, label);
     grid.append(cell);
