@@ -154,7 +154,7 @@ static void chooseColour(uint16_t *canvas) {
   }
 }
 
-// "Japanese detected": the first time a Japanese game that has its words in English (the Umino, the Angel: e0c6_text.h) starts, the
+// "Japanese detected": the first time a Japanese game that has its words in English (e0c6_text.h) starts, the
 // board asks which to show (the owner, 1 December). English is the first row and the one selected. A moves down, C up, B picks.
 static int englishChoice = 0;  // 0 English, 1 Japanese
 static void drawEnglishQuestion(uint16_t *canvas) {
@@ -175,19 +175,30 @@ static void drawEnglishQuestion(uint16_t *canvas) {
   uiPush(canvas, 0, UI_H);
 }
 
-bool setupAskEnglish() {
+// Left alone for a minute (the board's screen timer) it goes away unanswered, so a board switched to the game in a bag does not keep
+// its screen lit: the game runs in English and asks again on its next start. The same when there is no memory to draw it.
+constexpr uint32_t ENGLISH_QUESTION_MS = 60000;
+EnglishAnswer setupAskEnglish() {
   uint16_t *canvas = uiCanvasAlloc();
-  if (!canvas)
-    return true;  // no memory for the question: English, the answer nearly everyone gives
+  if (!canvas) {
+    Serial.println("[setup] Japanese game: no memory for the question, asked next start");
+    return ENGLISH_NOT_ANSWERED;
+  }
   englishChoice = 0;
   drawEnglishQuestion(canvas);
   MenuKeys keys;
   menuKeysBegin(&keys);
-  for (;;) {
+  uint32_t lastKeyMs = millis();
+  bool answered = false;
+  while (millis() - lastKeyMs < ENGLISH_QUESTION_MS) {
     menuServiceSerial(canvas);
     const uint8_t events = menuKeysPoll(&keys);
-    if (events & MENU_CHOOSE)
+    if (events)
+      lastKeyMs = millis();
+    if (events & MENU_CHOOSE) {
+      answered = true;
       break;
+    }
     if (events & (MENU_DOWN | MENU_UP)) {
       englishChoice = 1 - englishChoice;  // two rows: either key goes to the other one
       drawEnglishQuestion(canvas);
@@ -195,8 +206,12 @@ bool setupAskEnglish() {
     delay(10);
   }
   uiCanvasFree(canvas);
+  if (!answered) {
+    Serial.println("[setup] Japanese game: not answered in a minute, English for now, asked next start");
+    return ENGLISH_NOT_ANSWERED;
+  }
   Serial.printf("[setup] Japanese game: %s\n", englishChoice == 0 ? "English" : "Japanese");
-  return englishChoice == 0;
+  return englishChoice == 0 ? ENGLISH_YES : ENGLISH_NO;
 }
 
 void setupDirectionRun(uint16_t *canvas) {
