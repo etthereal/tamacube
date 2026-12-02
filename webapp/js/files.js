@@ -343,18 +343,28 @@ export async function latestRelease() {
   }
 }
 
-// Compares the version the board runs with the latest release.
+// Compares the version the board runs with the latest release. The Install button is the coloured one while there may be something to
+// install (no board read yet, a new version, or the check failed) and a plain one once the board is known to be up to date. With a new
+// version for a board that runs an older one it says "Update Tamacube".
 async function showUpdateStatus(boardVersion) {
   const line = $("update-line");
+  const needsInstall = (yes, update = false) => {
+    $("install-button").classList.toggle("main", yes);
+    $("install-button").textContent = update ? "Update Tamacube" : "Install Tamacube";
+  };
   if (!boardVersion) {
     line.textContent = "Connect your board to check for updates.";
+    needsInstall(true);
     return;
   }
   try {
     const { manifest } = await latestRelease();
-    line.textContent = compareVersions(boardVersion, manifest.version) < 0 ? `New version ${manifest.version} available` : "Currently up to date";
+    const behind = compareVersions(boardVersion, manifest.version) < 0;
+    line.textContent = behind ? `New version ${manifest.version} available` : "Currently up to date";
+    needsInstall(behind, behind);
   } catch (error) {
     line.textContent = "Could not check for updates.";
+    needsInstall(true);
   }
 }
 
@@ -636,7 +646,7 @@ function drawGames(body) {
     name.textContent = baseName(withoutBin(rom.path));
     if (parentOf(rom.path) !== "/") {
       const where = document.createElement("span");
-      where.className = "note";
+      where.className = "quiet";
       where.textContent = "  " + parentOf(rom.path);
       name.append(where);
     }
@@ -672,6 +682,7 @@ function render() {
     return;
   }
   $("files").hidden = !connected || !state.showGames;
+  for (const id of ["upload-button", "refresh-button"]) $(id).hidden = $("files").hidden;   // (they sit in the connection's row)
   $("roms-hint").hidden = connected;
   $("games-folded").hidden = !connected || state.showGames;
   if (connected && !state.showGames)

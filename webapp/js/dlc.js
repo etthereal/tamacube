@@ -218,7 +218,8 @@ function drawDevices() {
     radio.addEventListener("change", () => pick(key, true));
     label.append(radio, g.name);
     if (state.playing === key) {
-      const now = document.createElement("small");
+      const now = document.createElement("span");
+      now.className = "quiet";
       now.textContent = "playing now";
       label.append(now);
     }
