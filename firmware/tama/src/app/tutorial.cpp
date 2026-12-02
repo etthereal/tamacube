@@ -23,8 +23,9 @@ struct Page {
 
 const Page PAGES[] = {
     {"Welcome!", {"Your Tamacube is almost ready."}, 0, {}, false, false},
-    {"The menu", {"Hold C to open the menu.", "Works in any game.", "Give it a go."}, KEY_C, {nullptr, nullptr, "hold"}, true, false},
-    {"In the menus", {"Holding C takes you back."}, KEY_A | KEY_B | KEY_C, {"down", "select", "up"}, false, false},
+    // "The menu" and "In the menus" as one page (the owner, 2 December): A and B lit with their words, C fills while it is held
+    {"The menu", {"Hold C to open the menu.", "Works in any game.", "Holding C takes you back.", "Give it a go."}, KEY_A | KEY_B | KEY_C,
+     {"down", "select", "hold"}, true, false},
     {"Menu colour", {}, 0, {}, false, true},
     {"Games and DLC", {"They are stored on the SD card.", "Add more with the web app", "or Load files via USB."}, 0, {}, false, false},
     {"Shake to screenshot", {"Calibrate shake sensitivity", "Screenshots are taken by", "shaking the Tamacube.", "These are saved on the SD card."}, 0, {}, false, false, true},

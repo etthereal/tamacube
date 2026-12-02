@@ -65,9 +65,9 @@ B accepts. 2. *Menu colour* — the eight colours of Settings -> Menu colour as 
 old values; either way the wizard is marked done. Settings has a row for each step (*Screen direction*, *Touch calibration* under it).
 Menus work by touch as well as keys; both apps read the stored direction and calibration.
 
-After the setup comes an eight-page tour (`src/app/tutorial.cpp`), shown once per `TUTORIAL_VERSION` (`tama.ino`, NVS `tutver`): a board
+After the setup comes a seven-page tour (`src/app/tutorial.cpp`), shown once per `TUTORIAL_VERSION` (`tama.ino`, NVS `tutver`): a board
 updated from a build with an older version sees it once more (version 2, 2 December: every board, as the pages changed). *Settings ->
-Tutorial* shows it again. Pages: welcome, the menu (holding C fills the C key for the 1.5 s it takes), the menus' keys, menu colour (not
+Tutorial* shows it again. Pages: welcome, the menu and its keys on one page (A down, B select; holding C fills the C key for the 1.5 s it takes), menu colour (not
 when the setup has just asked), games and DLC on the SD card, *Shake to screenshot* (boards with the motion sensor only), saving and power,
 all set. B next, C back, C held skips it.
 
