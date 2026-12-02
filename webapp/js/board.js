@@ -159,6 +159,7 @@ export class Board {
       const size = Number(ready[2]);
       const out = new Uint8Array(size);
       const pieces = Math.ceil(size / CHUNK);
+      const every = pieces > 64 ? 16 : 1;   // a small file (a save) reports every piece: every sixteenth would be its start and its end only
       let asked = 0;
       const ask = async () => { if (asked < pieces) { asked++; await link.write("n"); } };
       for (let i = 0; i < CREDITS_IN_FLIGHT; i++) await ask();
@@ -166,7 +167,7 @@ export class Board {
         const piece = await link.readExact(Math.min(CHUNK, size - offset), 15000);
         out.set(piece, offset);
         await ask();
-        if (progress && (offset / CHUNK) % 16 === 0) progress(offset, size);
+        if (progress && (offset / CHUNK) % every === 0) progress(offset, size);
       }
       const done = await link.waitForLine(/^\[sdget\] (done|FAILED)\b.*$/, 15000);
       if (!done || done[1] !== "done") throw new Error("The board reports: " + (done ? done[0].replace("[sdget] ", "") : "no ending"));

@@ -58,8 +58,8 @@ picks up the card file of the same name.
 
 Each section has its own bar ("Reading your games", "Reading your borders", "Connecting to your Tama", "Uploading", "Removing" ... and a
 percentage) and its own message line; nothing shows anywhere else. The bar only moves forward and glides; when the work is done it reaches 100 %
-and then what was loaded is shown; when it fails it stops at once and the message says why. While the browser's port window is open it says
-"Pick the port your ESP is on".
+and then what was loaded is shown; when it fails it stops at once and the message says why. While the browser's port window is open the page
+shows nothing of its own: the bar starts once a port is picked.
 
 The board answers the page's commands (`v`, `J`, `l`, `f`, `F`, `E`, `m`) also while one of its menus is open (`consoleServeFromMenu` in
 `firmware/tama/src/app/console.cpp`).
@@ -81,7 +81,7 @@ with their checksums) and push. The page compares the version in the manifest wi
 * `js/install.js`: Install. `js/flasher.js` + `vendor/esptool-js.js`: writing the chip.
 * `js/borders.js`: Border Manager (make, list, rename, delete).
 * `js/multiplayer.js` with `partner.js`, `partner-link.js`, `tamago-link.js`, `link-frames.js`, `poll-split.js`, `ps-characters.js`,
-  `idl-characters.js`, `tamago-icons.js`, `wasm/partner.wasm`, `wasm/tamago.wasm`: Simulate multiplayer.
+  `idl-characters.js`, `wasm/partner.wasm`, `wasm/tamago.wasm`: Simulate multiplayer.
 * `js/board.js`, `js/serial-link.js`, `js/checksums.js`, `js/updates.js`: the board's serial protocol and the update source.
 * `js/tabs.js`: the two tabs. `js/fake-board.js`: the pretend board for `?fake`.
 * `img/*-characters.png` (not in the repository: cut from the game files, see below) for the character pickers. Make them from your own dumps with

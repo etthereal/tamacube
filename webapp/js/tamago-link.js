@@ -2,7 +2,6 @@
 // (web/wasm/tamago.c), started from a copy of the game file and the board's save, so it is a twin of the Tamagotchi on the board. The two
 // exchange the game's infrared packets (32 bytes each, see docs/notes/tamago.md "Connection"): the board prints "[tglink] tx <hex>", the
 // page answers with "Z<hex>", and "[tglink] polling 1" says the board is on its connection screen.
-import { TAMAGO_ICON_ART, FRIENDS_ICON_ART } from "./tamago-icons.js";
 
 const CLOCK_KHZ = 8000;                 // the toy's CPU runs at 8 MHz
 const KEY_A = 1, KEY_B = 2, KEY_C = 4;
@@ -107,13 +106,12 @@ export class TamagoPartner {
     if (this.friends) this.x.t_link_give_bytes(n); else this.x.t_link_give();
   }
 
-  // The toy's screen as the board draws it (tamagoCopyPicture in app/tamago.cpp): the 48 x 31 picture in the middle of a 128 x 128 square, the ten icons
-  // at half size above and below it (lit ones in their shade, the others faint).
+  // The toy's screen: the 48 x 31 picture in the middle of a 128 x 128 square. The ten menu icons around it are not drawn: nobody steers this toy by
+  // them (toStandBy asks the game which icon is lit).
   draw() {
     if (!this.canvas) return;
     const x = this.x;
     const px = new Uint8Array(x.memory.buffer, x.t_picture(), 48 * 31);
-    const icons = new Uint8Array(x.memory.buffer, x.t_icons(), 10);
     const g = this.canvas.getContext("2d");
     const image = g.createImageData(128, 128);
     const put = (X, Y, c) => { const o = (Y * 128 + X) * 4; image.data[o] = c[0]; image.data[o + 1] = c[1]; image.data[o + 2] = c[2]; image.data[o + 3] = 255; };
@@ -121,18 +119,6 @@ export class TamagoPartner {
     const height = Math.floor(31 * 128 / 48), top = Math.floor((128 - height) / 2);
     for (let Y = 0; Y < height; Y++) {
       for (let X = 0; X < 128; X++) put(X, top + Y, PALETTE[px[Math.floor(Y * 31 / height) * 48 + Math.floor(X * 48 / 128)] & 3]);
-    }
-    const faint = PALETTE[0].map((v, k) => Math.round(v + (PALETTE[1][k] - v) * 0.25));
-    for (let i = 0; i < 10; i++) {
-      const icon = (this.friends ? FRIENDS_ICON_ART : TAMAGO_ICON_ART)[i];
-      const colour = icons[i] ? PALETTE[icons[i] & 3] : faint;
-      const x0 = 14 + (i % 5) * 22, y0 = i < 5 ? 7 : 128 - 15;
-      for (let y = 0; y < 12; y++) {
-        for (let xx = 0; xx < 12; xx++) {
-          const set = [0, 1].some((dy) => [0, 1].some((dx) => icon[y * 2 + dy][xx * 2 + dx] === "#"));
-          if (set) put(x0 + xx, y0 + y, colour);
-        }
-      }
     }
     g.putImageData(image, 0, 0);
   }

@@ -55,7 +55,7 @@ function stepBar(fraction, upTo) {
 // What the multiplayer tab does once a connection made there has read the card (multiplayer.js: the game is copied, inside the same bar).
 let afterConnect = null;
 export function setAfterConnect(job) { afterConnect = job; }   // the creep stops below this: the step running now ends there (the next step moves it on)
-let barValue = 0, creep = null, hideTimer = null, barRunning = false, barPlace = "games", barLabel = "Working", barWaiting = false;
+let barValue = 0, creep = null, hideTimer = null, barRunning = false, barPlace = "games", barLabel = "Working";
 // What the bar shows glides towards barValue (where the work is) at an even pace, every screen frame: a step that finishes never makes it
 // jump (the owner: "nice and smooth", 26 November).
 let shown = 0, frame = 0, ending = false, lastFrameMs = 0, atFull = null;   // atFull: resolves the promise endProgress gave
@@ -67,7 +67,7 @@ function drawBar(nowMs) {
   lastFrameMs = nowMs;
   const gap = barValue - shown;
   if (gap > 0) shown += Math.min(gap, Math.max(1.5 * seconds, gap * 4 * seconds), (ending ? 70 : 30) * seconds);   // at most 30 % a second (70 at the end), on any screen
-  bar.querySelector(".work-text").textContent = barWaiting ? barLabel : `${barLabel}... ${Math.floor(shown)}%`;   // (waiting for the owner: no number)
+  bar.querySelector(".work-text").textContent = `${barLabel}... ${Math.floor(shown)}%`;
   bar.querySelector("progress").value = shown;
   if (ending && shown >= 99.9) {   // full: what was loaded shows now (atFull), the bar a moment later goes away
     ending = false;
@@ -88,29 +88,26 @@ function showBar() {
   if (!frame) frame = requestAnimationFrame(drawBar);
 }
 // label: what the bar says it is doing ("Uploading"), from the job's own text without its dots.
-// waiting: the page waits for the owner (the browser's port window), so the bar stands still and says what to do, until progressStep.
-export function startProgress(where = place, label = "Working", waiting = false) {
+export function startProgress(where = place, label = "Working") {
   clearTimeout(hideTimer);
   document.querySelectorAll(".work").forEach((bar) => { bar.hidden = true; });
   barPlace = where;
   barRunning = true;
-  barValue = waiting ? 0 : 2;
+  barValue = 2;
   shown = 0;
   ending = false;
   lastFrameMs = 0;
   barCeiling = 90;
   clearInterval(creep);
   creep = null;
-  barWaiting = waiting;
-  barLabel = waiting ? label : label.replace(/[.\s]+$/, "") || "Working";
+  barLabel = label.replace(/[.\s]+$/, "") || "Working";
   showBar();
-  if (!waiting) progressStep(barLabel);
+  progressStep(barLabel);
 }
 // The page works on its own again (or does the next thing): the bar says so and creeps on.
 // fraction: where the bar is now; upTo: how far it may creep while this step runs (both 0..1).
 export function progressStep(label, fraction, upTo) {
   if (!barRunning) return;
-  barWaiting = false;
   barLabel = label;
   setProgress(label, fraction, upTo);
   if (!creep) creep = setInterval(() => { if (barValue < barCeiling) barValue += (barCeiling - barValue) * 0.012; showBar(); }, 50);
@@ -126,7 +123,6 @@ export function setProgress(text, fraction, upTo) {
 export function endProgress(done = true) {
   clearInterval(creep);
   creep = null;
-  barWaiting = false;
   barRunning = false;
   if (!done) {
     cancelAnimationFrame(frame);
@@ -198,13 +194,13 @@ function saveBlob(name, data) {
 }
 
 // One job at a time: the board's serial line does one thing at once.
-async function work(startText, job, where = "games", waiting = false) {
+async function work(startText, job, where = "games") {
   if (locked()) return;
   place = where;
   state.busy = true;
   render();
   say("");
-  startProgress(where, startText, waiting);
+  startProgress(where, startText);
   let done = true;   // a job that gives up returns false
   try {
     done = (await job()) !== false;
@@ -410,16 +406,19 @@ async function connect(showGames = true, where = "games") {
     showConnection("This browser cannot talk to the board. Use Chrome or Edge on a computer.");
     return;
   }
-  await work("Pick the port your ESP is on", async () => {
+  // The browser's own window asks for the port: the page shows nothing beside it (the owner, 2 December). The bar starts once a port is picked.
+  if (locked()) return;
+  let port = null, pickFailed = null;
+  try {
+    port = await pickPort();
+  } catch (error) {
+    if (error && error.name === "NotFoundError") { showConnection("No board chosen."); return; }   // the chooser was closed
+    pickFailed = error;
+  }
+  await work(connecting, async () => {
+    if (pickFailed) throw pickFailed;
     showConnection("Connecting...");
-    let port;
-    try {
-      port = await pickPort();
-      progressStep(connecting, 0, 0.05 * connectSpan);
-    } catch (error) {
-      if (error && error.name === "NotFoundError") { say(""); showConnection("No board chosen."); return false; }   // the chooser was closed
-      throw error;
-    }
+    progressStep(connecting, 0, 0.05 * connectSpan);
     try {
       await openOn(port);
     } catch (error) {
@@ -429,7 +428,7 @@ async function connect(showGames = true, where = "games") {
       await openOn(port, { plain: true });
     }
     if (where === "multi" && afterConnect) await afterConnect(state.pendingListing, state.board);   // inside the same bar
-  }, where, true);
+  }, where);
   connectSpan = 1;
 }
 
