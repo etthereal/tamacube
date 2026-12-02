@@ -20,191 +20,174 @@
   <main>
     <div id="panel-home" role="tabpanel" aria-labelledby="tab-home">
       <section id="install" class="step">
-        <h2><span class="number">1</span> Install Tamacube</h2>
-        <div class="card">
-          <p>Plug in the ESP32-S3 and press Install.</p>
-          <p><button type="button" id="install-button" class="main">Install Tamacube</button></p>
-          <progress id="install-progress" max="100" value="0" hidden></progress>
-          <p id="install-status" role="status"></p>
-          <p class="note" id="update-line">Connect your board to check for updates.</p>
-        </div>
+        <h2>1. Install Tamacube</h2>
+        <p>Plug in the ESP32-S3 and press Install.</p>
+        <p id="update-line">Connect your board to check for updates.</p>
+        <p><button type="button" id="install-button" class="main">Install Tamacube</button></p>
+        <progress id="install-progress" max="100" value="0" hidden></progress>
+        <p id="install-status" role="status"></p>
       </section>
 
       <section id="roms" class="step">
-        <h2><span class="number">2</span> Add your games</h2>
-        <div class="card">
+        <h2>2. Add your games</h2>
         <p id="roms-hint">Put a microSD card in the board, press Connect board, then upload your ROMs.</p>
-          <p class="connect-row">
-            <button type="button" class="connect-button">Connect board</button>
-            <button type="button" class="disconnect-button" hidden>Disconnect</button>
-            <span class="connection-status" role="status">Not connected.</span>
-          </p>
-
+        <p class="connect-row">
+          <button type="button" id="upload-button" hidden>Upload ROM</button>
+          <input type="file" id="upload-input" multiple hidden>
+          <button type="button" id="refresh-button" hidden>Refresh</button>
+          <button type="button" class="connect-button">Connect board</button>
+          <button type="button" class="disconnect-button" hidden>Disconnect</button>
+          <span class="connection-status" role="status">Not connected.</span>
+        </p>
         <div class="work" id="work-games" role="status" hidden><span class="work-text"></span><progress max="100" value="0"></progress></div>
-        <p id="games-folded" hidden><span id="games-count"></span> <button type="button" id="show-games">Show games</button></p>
+        <p id="games-folded" class="buttons" hidden><span id="games-count"></span> <button type="button" id="show-games">Show games</button></p>
         <div id="files" hidden>
-          <p>
-            <button type="button" id="upload-button">Upload ROM</button>
-            <input type="file" id="upload-input" multiple hidden>
-            <button type="button" id="refresh-button">Refresh</button>
-          </p>
           <table>
             <thead id="file-head"></thead>
             <tbody id="file-rows"></tbody>
           </table>
-          <p class="note">You can also drop ROM files on the list to upload them. A new game goes into its family's folder on the card (iD L, Meets, Classic ...).</p>
         </div>
         <p id="file-message" role="status"></p>
-        </div>
       </section>
 
       <section id="borders" class="step">
-        <h2><span class="number">3</span> Border Manager</h2>
-        <div class="card">
-          <p>The borders round the game screen. Make one from any picture, or rename and remove the ones on your Tama. On the Tama they are in Settings, Border.</p>
-          <p><button type="button" id="borders-manage">Manage borders</button> <button type="button" id="border-open">Make a border</button></p>
-        </div>
+        <h2>3. Border Manager</h2>
+        <p>The borders round the game screen. Make one from any picture, or rename and remove the ones on your Tama. On the Tama they are in Settings, Border.</p>
+        <p class="buttons"><button type="button" id="borders-manage">Manage borders</button> <button type="button" id="border-open">Make a border</button></p>
       </section>
     </div>
 
     <div id="panel-dlc" role="tabpanel" aria-labelledby="tab-dlc" hidden>
       <section id="dlc" class="step">
         <h2>Load DLC</h2>
-        <div class="card">
         <p><strong>Works with:</strong> P's (with VDP pierces), iD L, iD and 4U downloads, Tama-Go figures and Smart TamaSma Cards.</p>
         <p id="dlc-hint">Press Connect board, then say which Tamagotchi your downloads are for. The game does not have to be open.</p>
-          <p class="connect-row">
-            <button type="button" class="connect-button">Connect board</button>
-            <button type="button" class="disconnect-button" hidden>Disconnect</button>
-            <span class="connection-status" role="status">Not connected.</span>
-          </p>
+        <p class="connect-row">
+          <button type="button" class="connect-button">Connect board</button>
+          <button type="button" class="disconnect-button" hidden>Disconnect</button>
+          <span class="connection-status" role="status">Not connected.</span>
+        </p>
         <div class="work" id="work-dlc" role="status" hidden><span class="work-text"></span><progress max="100" value="0"></progress></div>
         <div id="dlc-section" hidden>
           <fieldset id="dlc-devices" class="dlc-step">
-            <legend><span class="number">1</span> Which Tamagotchi are they for?</legend>
+            <legend>1. Which Tamagotchi are they for?</legend>
+            <p id="dlc-game"></p>
             <div id="dlc-device-list" class="choices"></div>
-            <p id="dlc-game" class="note"></p>
           </fieldset>
           <fieldset id="dlc-pick" class="dlc-step" disabled>
-            <legend><span class="number">2</span> Choose your downloads</legend>
-            <p>
+            <legend>2. Choose your downloads</legend>
+            <p id="dlc-what">Choose a Tamagotchi first.</p>
+            <p class="buttons">
               <button type="button" id="dlc-folder-button">A whole folder</button>
               <button type="button" id="dlc-files-button">One or more files</button>
               <input type="file" id="dlc-folder" webkitdirectory multiple hidden>
               <input type="file" id="dlc-files" multiple hidden>
             </p>
-            <p id="dlc-what" class="note">Choose a Tamagotchi first.</p>
           </fieldset>
           <fieldset id="dlc-plan" class="dlc-step" hidden>
-            <legend><span class="number">3</span> Put them on the card</legend>
+            <legend>3. Put them on the card</legend>
             <table><tbody id="dlc-counts"></tbody></table>
-            <p class="note" id="dlc-left-out"></p>
+            <p id="dlc-left-out"></p>
             <p><button type="button" id="dlc-put" class="main">Put on the Tama</button></p>
           </fieldset>
         </div>
         <p id="dlc-message" role="status"></p>
-        </div>
       </section>
     </div>
 
     <div id="panel-multiplayer" role="tabpanel" aria-labelledby="tab-multiplayer" hidden>
       <section id="connectivity" class="step">
         <h2>Simulate multiplayer (beta)</h2>
-        <div class="card">
         <p id="supported"><strong>Fully supported:</strong> Tamagotchi Plus Color, iD L, iD L E, P's, Tama-Go and Friends.</p>
         <p id="connectivity-hint">Open the game you want to link on your Tamacube, then press Connect board.</p>
-          <p class="connect-row">
-            <button type="button" class="connect-button">Connect board</button>
-            <button type="button" class="disconnect-button" hidden>Disconnect</button>
-            <span class="connection-status" role="status">Not connected.</span>
-          </p>
+        <p class="connect-row">
+          <button type="button" class="connect-button">Connect board</button>
+          <button type="button" class="disconnect-button" hidden>Disconnect</button>
+          <span class="connection-status" role="status">Not connected.</span>
+        </p>
         <div class="work" id="work-multi" role="status" hidden><span class="work-text"></span><progress max="100" value="0"></progress></div>
         <p id="multi-message" role="status"></p>
         <p id="detected" class="detected" hidden></p>
 
         <div id="linkSection" hidden>
-        <section id="plusPanel" class="gamepanel" hidden>
-          <h3>Link with Plus Color</h3>
-          <div id="plusDevices" class="devices"></div>
-          <p id="plusNote" class="note"></p>
-        </section>
-        <section id="idlPanel" class="gamepanel" hidden>
-          <h3>Link with iD L</h3>
-          <div id="idlDevices" class="devices"></div>
-          <p id="idlNote" class="note"></p>
-        </section>
-        <section id="psPanel" class="gamepanel" hidden>
-          <h3>Link with P's</h3>
-          <p>How many friends: <label><input type="radio" name="psCount" value="1" checked> 1</label> <label><input type="radio" name="psCount" value="2"> 2</label> <label><input type="radio" name="psCount" value="3"> 3</label></p>
-          <div id="psDevices" class="devices"></div>
-          <p id="psNote" class="note"></p>
-        </section>
-        <section id="tamagoPanel" class="gamepanel" hidden>
-          <h3>Link with Tama-Go</h3>
-          <p>Play: <label><input type="radio" name="tgMode" value="game" checked> GAME</label> <label><input type="radio" name="tgMode" value="visit"> VISIT</label></p>
-          <div id="tamagoDevices" class="devices"></div>
-          <p id="tamagoNote" class="note"></p>
-        </section>
-        <section id="friendsPanel" class="gamepanel" hidden>
-          <h3>Link with Friends</h3>
-          <p>Play: <label><input type="radio" name="fgMode" value="visit" checked> VISIT BUMP, my board visits</label> <label><input type="radio" name="fgMode" value="host"> VISIT BUMP, my board hosts</label> <label><input type="radio" name="fgMode" value="bff"> BFF BUMP</label></p>
-          <p class="note">Press Start link, then on your Tamacube open the fifth icon (heart with waves), choose VISIT BUMP and VISIT (or HOST), or BFF BUMP, and stay on the CONNECT screen.</p>
-        </section>
-        <p>
-          <button id="partnerStartBtn" disabled>Start link</button>
-          <button id="partnerStopBtn" hidden>Stop</button>
-          <label title="Plays the linked Tamagotchis' sounds while a link is running; each one also has its own Mute button"><input type="checkbox" id="partnerSound" checked> Sound</label>
-        </p>
-        <p id="partnerGameNote" class="note" hidden></p>
-        <div id="partnerStatus" role="status"></div>
-        <progress id="partnerProgress" max="100" hidden></progress>
-        <div id="partnerWindow" class="linkwindow" hidden>
-          <canvas id="partnerScreen" width="128" height="128"></canvas>
-          <span id="partnerWindowArt"></span>
-          <div>
-            <b id="partnerWindowName"></b>
-            <span id="partnerMuteSlot"></span>
+          <section id="plusPanel" class="gamepanel" hidden>
+            <h3>Link with Plus Color</h3>
+            <p id="plusNote"></p>
+            <div id="plusDevices" class="devices"></div>
+          </section>
+          <section id="idlPanel" class="gamepanel" hidden>
+            <h3>Link with iD L</h3>
+            <p id="idlNote"></p>
+            <div id="idlDevices" class="devices"></div>
+          </section>
+          <section id="psPanel" class="gamepanel" hidden>
+            <h3>Link with P's</h3>
+            <p id="psNote"></p>
+            <p class="buttons">How many friends: <label><input type="radio" name="psCount" value="1" checked> 1</label> <label><input type="radio" name="psCount" value="2"> 2</label> <label><input type="radio" name="psCount" value="3"> 3</label></p>
+            <div id="psDevices" class="devices"></div>
+          </section>
+          <section id="tamagoPanel" class="gamepanel" hidden>
+            <h3>Link with Tama-Go</h3>
+            <p id="tamagoNote"></p>
+            <p class="buttons">Play: <label><input type="radio" name="tgMode" value="game" checked> GAME</label> <label><input type="radio" name="tgMode" value="visit"> VISIT</label></p>
+            <div id="tamagoDevices" class="devices"></div>
+          </section>
+          <section id="friendsPanel" class="gamepanel" hidden>
+            <h3>Link with Friends</h3>
+            <p>Press Start link, then on your Tamacube open the fifth icon (heart with waves), choose VISIT BUMP and VISIT (or HOST), or BFF BUMP, and stay on the CONNECT screen.</p>
+            <p class="buttons">Play: <label><input type="radio" name="fgMode" value="visit" checked> VISIT BUMP, my board visits</label> <label><input type="radio" name="fgMode" value="host"> VISIT BUMP, my board hosts</label> <label><input type="radio" name="fgMode" value="bff"> BFF BUMP</label></p>
+          </section>
+          <p class="buttons">
+            <button id="partnerStartBtn" disabled>Start link</button>
+            <button id="partnerStopBtn" hidden>Stop</button>
+            <label title="Plays the linked Tamagotchis' sounds while a link is running; each one also has its own Mute button"><input type="checkbox" id="partnerSound" checked> Sound</label>
+          </p>
+          <p id="partnerGameNote" hidden></p>
+          <div id="partnerStatus" role="status"></div>
+          <progress id="partnerProgress" max="100" hidden></progress>
+          <div id="partnerWindow" class="linkwindow" hidden>
+            <canvas id="partnerScreen" width="128" height="128"></canvas>
+            <span id="partnerWindowArt"></span>
+            <div>
+              <b id="partnerWindowName"></b>
+              <span id="partnerMuteSlot"></span>
+            </div>
           </div>
-        </div>
-        <div id="partnerExtra"></div>
-
-
+          <div id="partnerExtra"></div>
         </div>
 
         <details>
           <summary>Trouble?</summary>
-          <p><button id="forgetCopyBtn" title="The page keeps one copy of the game file in this browser; forget it if you change the game on the card">Forget game copy</button> <span class="note">Use this after you change the game on the card.</span></p>
+          <p>The page keeps one copy of the game file in this browser. Press Forget game copy after you change the game on the card.</p>
+          <p class="buttons"><button id="forgetCopyBtn">Forget game copy</button></p>
           <pre class="log" id="log" aria-live="polite"></pre>
-          <p><button id="copyLogBtn">Copy log</button> <button id="clearLogBtn">Clear</button></p>
+          <p class="buttons"><button id="copyLogBtn">Copy log</button> <button id="clearLogBtn">Clear</button></p>
         </details>
-        </div>
       </section>
     </div>
   </main>
 
   <footer>
-    <p>Tamacube meow &middot; <a href="https://github.com/maragotchi/tamacube">GitHub</a></p>
+    <p>Tamagotchi is a trademark of Bandai. Non-commercial project. <a href="https://github.com/maragotchi/tamacube">GitHub</a></p>
   </footer>
-
-
 
   <dialog id="borders-dialog">
     <h3>Manage borders</h3>
-    <p class="note" id="borders-hint">The borders on your Tama.</p>
+    <p id="borders-hint">The borders on your Tama.</p>
     <table class="border-table"><tbody id="border-list"></tbody></table>
     <div class="work" id="work-borders" role="status" hidden><span class="work-text"></span><progress max="100" value="0"></progress></div>
     <p id="border-list-status" role="status"></p>
-    <p><button type="button" id="borders-make">Make a border</button> <button type="button" id="borders-close">Close</button></p>
+    <p class="buttons"><button type="button" id="borders-make">Make a border</button> <button type="button" id="borders-close">Close</button></p>
   </dialog>
 
   <dialog id="border-dialog">
     <h3>Make a border</h3>
     <p><label>Picture <input type="file" id="border-picture" accept="image/*"></label></p>
+    <p>Drag the picture to move it. The slider or the mouse wheel resizes it.</p>
     <canvas id="border-canvas" width="480" height="480"></canvas>
-    <p class="note">Drag the picture to move it. The slider or the mouse wheel resizes it.</p>
-    <p><label>Size <input type="range" id="border-zoom" min="100" max="400" value="100"></label> <button type="button" id="border-fit">Fill the panel</button></p>
+    <p class="buttons"><label>Size <input type="range" id="border-zoom" min="100" max="400" value="100"></label> <button type="button" id="border-fit">Fill the panel</button></p>
     <p><label>Name <input type="text" id="border-name" maxlength="24"></label></p>
-    <p><button type="button" id="border-save" class="main">Put on the Tama</button> <button type="button" id="border-close">Close</button></p>
+    <p class="buttons"><button type="button" id="border-save" class="main">Put on the Tama</button> <button type="button" id="border-close">Close</button></p>
     <div class="work" id="work-dialog" role="status" hidden><span class="work-text"></span><progress max="100" value="0"></progress></div>
     <p id="border-status" role="status"></p>
   </dialog>
@@ -213,15 +196,15 @@
     <form method="dialog" id="dialogForm">
       <h3 id="dialogTitle"></h3>
       <div id="dialogBody"></div>
-      <p id="dialogButtons"></p>
+      <p id="dialogButtons" class="buttons"></p>
     </form>
   </dialog>
-  
+
   <dialog id="progressDialog">
     <h3 id="progressTitle">Working</h3>
     <p id="progressText"></p>
-    <progress id="progressBar" max="100" value="0"></progress>
     <p>Do not unplug the board or close this page.</p>
+    <progress id="progressBar" max="100" value="0"></progress>
   </dialog>
 
   <script type="module" src="js/tabs.js"></script>
