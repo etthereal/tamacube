@@ -13,3 +13,9 @@ void shakeShootNow();        // serial o: a screenshot as if shaken
 bool shakeAvailable();       // the board has the motion sensor (Settings shows the row only then)
 bool shakeEnabled();         // Settings > Shake screenshot (NVS "shakeshot", on unless turned off)
 void shakeSetEnabled(bool on);
+
+// The tutorial's Shake page: the owner shakes it SHAKE_CALIBRATE_MOVES times and the limit is set from how hard (kept in NVS "shakepeak").
+constexpr int SHAKE_CALIBRATE_MOVES = 4;
+void shakeCalibrateBegin();  // the sensor on, nothing counted yet
+int shakeCalibrateStep();    // reads it: the hard movements counted so far; at SHAKE_CALIBRATE_MOVES the new limit is set and kept
+void shakeCalibrateEnd();    // left the page: the sensor back as shakeStep wants it (fewer than all of them: the limit stays)

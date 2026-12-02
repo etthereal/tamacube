@@ -4,6 +4,7 @@
 #include "display.h"
 #include "menus.h"
 #include "setup_wizard.h"
+#include "shake.h"
 #include "ui.h"
 #include <board_menu_look.h>
 
@@ -17,6 +18,7 @@ struct Page {
   const char *under[3];  // the word under each key in the picture (A, B, C), or nullptr
   bool holdC;            // the menu page: holding C fills its key for as long as it takes to open the menu, then the tour goes on
   bool colour;           // the Menu colour page: the setup's swatches, A steps through them
+  bool shake;            // the Shake page: the owner shakes it and the shake limit is set from how hard (shake.cpp); boards with the sensor only
 };
 
 const Page PAGES[] = {
@@ -25,13 +27,15 @@ const Page PAGES[] = {
     {"In the menus", {"Hold C to go back."}, KEY_A | KEY_B | KEY_C, {"down", "select", "up"}, false, false},
     {"Menu colour", {}, 0, {}, false, true},
     {"Games and DLC", {"They live on the SD card.", "Add more with the web app", "or Load files via USB."}, 0, {}, false, false},
+    {"Shake screenshot", {"Shake for a screenshot.", "Try it now: shake it hard."}, 0, {}, false, false, true},
     {"Saving and power", {"Progress saves by itself.", "Power off is in the menu.", "B wakes it up."}, KEY_B, {nullptr, "wake", nullptr}, false, false},
     {"All set!", {"Have fun!", "Settings \xE2\x86\x92 Tutorial shows this again."}, 0, {}, false, false},
 };
 constexpr int ALL_PAGES = sizeof PAGES / sizeof PAGES[0];
-// The pages of this run, in order: all of them, or all but the Menu colour (tutorialRun).
+// The pages of this run, in order: all of them, or all but the Menu colour (tutorialRun), and the Shake page only with the sensor.
 uint8_t shownPages[ALL_PAGES];
 int PAGE_COUNT = 0;
+int shakesCounted = 0;  // the Shake page: the hard movements counted so far (shakeCalibrateStep)
 
 // The picture of the three keys, where they sit under the screen (MENU_KEY_*_X): a lit key is filled in the menus' colour. On the
 // menu page C starts empty and fills from the left while it is held (`fill`, 0..1).
@@ -90,6 +94,13 @@ static void drawTutorialPage(uint16_t *canvas, int page, float fill = 0) {
     setupColourDraw();
     menuLookHelp("This can be changed later in Settings.");
     uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "change", MENU_QUIET);
+  } else if (p.shake) {  // its lines, then how many shakes so far, or that it is done
+    char progress[32];
+    if (shakesCounted < SHAKE_CALIBRATE_MOVES)
+      snprintf(progress, sizeof progress, "Shakes: %d of %d", shakesCounted, SHAKE_CALIBRATE_MOVES);
+    else
+      snprintf(progress, sizeof progress, "Done: set to your shake.");
+    menuLookEmpty(p.lines[0], p.lines[1], "", progress);
   } else {
     menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], p.lines[3]);
   }
@@ -123,7 +134,7 @@ void tutorialRun(uint16_t *given, bool askColour) {
     return;
   PAGE_COUNT = 0;
   for (int i = 0; i < ALL_PAGES; i++) {
-    if (askColour || !PAGES[i].colour)
+    if ((askColour || !PAGES[i].colour) && (!PAGES[i].shake || shakeAvailable()))
       shownPages[PAGE_COUNT++] = (uint8_t)i;
   }
   Serial.printf("[tutorial] start, %d pages\n", PAGE_COUNT);
@@ -134,8 +145,25 @@ void tutorialRun(uint16_t *given, bool askColour) {
   uint32_t cSince = 0, lastMs = millis();  // the menu page: when C went down (0: not held)
   float level = 0;  // how full its C key is: what the hold reached, or going down after an early let-go
   int shownRows = 0;
+  int calibrating = -1;  // the Shake page being shown: its index (the sensor is on and counting), else -1
   for (;;) {
     menuServiceSerial(canvas);  // serial a / b / c / C and U, as in the menus
+    if (PAGES[shownPages[page]].shake) {
+      if (calibrating != page) {
+        calibrating = page;
+        shakeCalibrateBegin();
+        shakesCounted = 0;
+        showPage(canvas, page);
+      }
+      const int counted = shakeCalibrateStep();
+      if (counted != shakesCounted) {
+        shakesCounted = counted;
+        showPage(canvas, page);
+      }
+    } else if (calibrating >= 0) {
+      calibrating = -1;
+      shakeCalibrateEnd();
+    }
     const uint8_t ev = menuKeysPoll(&keys);
     if (PAGES[shownPages[page]].holdC) {
       const bool cDown = (buttonsNow() & (KEY_A | KEY_B | KEY_C)) == KEY_C;
@@ -187,6 +215,8 @@ void tutorialRun(uint16_t *given, bool askColour) {
     }
     delay(10);
   }
+  if (calibrating >= 0)
+    shakeCalibrateEnd();
   Serial.printf("[tutorial] done at page %d of %d\n", min(page + 1, PAGE_COUNT), PAGE_COUNT);
   if (!given)
     uiCanvasFree(canvas);
