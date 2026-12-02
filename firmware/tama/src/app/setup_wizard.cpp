@@ -94,15 +94,16 @@ static void chooseDirection(uint16_t *canvas) {
   }
 }
 
-// "Menu colour": Mara's seven colours (board_menu_look.h, the list Settings -> Menu colour steps through) as a row of swatches, the one
-// in use ringed, and a selection bar in it with its name. A: the next colour, B keeps it.
-constexpr int SWATCH_D = 36, SWATCH_STEP = (MENU_RIGHT - MENU_LEFT) / MENU_ACCENT_COUNT, SWATCH_Y = 128, SAMPLE_TOP = 196;
+// "Menu colour": the eight colours (board_menu.h, the list Settings -> Menu colour steps through) as swatches in two rows of four (the
+// owner, 2 December), the one in use ringed, and a selection bar in it with its name. A: the next colour, B keeps it.
+constexpr int SWATCH_D = 36, SWATCH_COLUMNS = 4, SWATCH_STEP = (MENU_RIGHT - MENU_LEFT) / SWATCH_COLUMNS, SWATCH_Y = 116,
+              SWATCH_ROW = 52, SAMPLE_TOP = 232;
 void setupColourDraw() {
   for (int i = 0; i < MENU_ACCENT_COUNT; i++) {
-    const int cx = MENU_LEFT + SWATCH_STEP * i + SWATCH_STEP / 2;
-    uiFillRound(cx - SWATCH_D / 2, SWATCH_Y, SWATCH_D, SWATCH_D, SWATCH_D / 2, MENU_ACCENTS[i].colour);
+    const int cx = MENU_LEFT + SWATCH_STEP * (i % SWATCH_COLUMNS) + SWATCH_STEP / 2, y = SWATCH_Y + SWATCH_ROW * (i / SWATCH_COLUMNS);
+    uiFillRound(cx - SWATCH_D / 2, y, SWATCH_D, SWATCH_D, SWATCH_D / 2, MENU_ACCENTS[i].colour);
     if (i == menuAccentIndex)
-      uiStrokeRound(cx - SWATCH_D / 2 - 5, SWATCH_Y - 5, SWATCH_D + 10, SWATCH_D + 10, SWATCH_D / 2 + 5, 2, MENU_TEXT);
+      uiStrokeRound(cx - SWATCH_D / 2 - 5, y - 5, SWATCH_D + 10, SWATCH_D + 10, SWATCH_D / 2 + 5, 2, MENU_TEXT);
   }
   menuLookRow(SAMPLE_TOP, MENU_LIST_ROW_H, true, menuLookAccentName());
 }

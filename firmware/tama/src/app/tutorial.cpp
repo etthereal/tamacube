@@ -22,12 +22,12 @@ struct Page {
 };
 
 const Page PAGES[] = {
-    {"Welcome!", {"Your Tamacube is ready."}, 0, {}, false, false},
+    {"Welcome!", {"Your Tamacube is almost ready."}, 0, {}, false, false},
     {"The menu", {"Hold C for 1.5 seconds.", "Opens the menu in any game.", "Try it now."}, KEY_C, {nullptr, nullptr, "hold"}, true, false},
     {"In the menus", {"Hold C to go back."}, KEY_A | KEY_B | KEY_C, {"down", "select", "up"}, false, false},
     {"Menu colour", {}, 0, {}, false, true},
     {"Games and DLC", {"They live on the SD card.", "Add more with the web app", "or Load files via USB."}, 0, {}, false, false},
-    {"Shake screenshot", {"Shake for a screenshot.", "Try it now: shake it hard."}, 0, {}, false, false, true},
+    {"Shake screenshot", {"Set your shake", "Screenshots are taken by", "shaking the Tamacube."}, 0, {}, false, false, true},
     {"Saving and power", {"Progress saves by itself.", "Power off is in the menu.", "B wakes it up."}, KEY_B, {nullptr, "wake", nullptr}, false, false},
     {"All set!", {"Have fun!", "Settings \xE2\x86\x92 Tutorial shows this again."}, 0, {}, false, false},
 };
@@ -97,10 +97,10 @@ static void drawTutorialPage(uint16_t *canvas, int page, float fill = 0) {
   } else if (p.shake) {  // its lines, then how many shakes so far, or that it is done
     char progress[32];
     if (shakesCounted < SHAKE_CALIBRATE_MOVES)
-      snprintf(progress, sizeof progress, "Shakes: %d of %d", shakesCounted, SHAKE_CALIBRATE_MOVES);
+      snprintf(progress, sizeof progress, "Shake it hard: %d of %d", shakesCounted, SHAKE_CALIBRATE_MOVES);
     else
-      snprintf(progress, sizeof progress, "Done: set to your shake.");
-    menuLookEmpty(p.lines[0], p.lines[1], "", progress);
+      snprintf(progress, sizeof progress, "Done.");
+    menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], progress);
   } else {
     menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], p.lines[3]);
   }

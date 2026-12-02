@@ -59,8 +59,8 @@ bool menuSerialKey(int ch);
 constexpr uint16_t boardRgb(int r, int g, int b) {
   return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
 }
-// The one colour: the selection, marks and loading bars. Settings > Menu colour picks it (the owner, 29 November: these seven from the
-// mock-ups); egg yellow, the owner's pick of 24 November, is the default. All are light, so the text on them stays black. Kept in NVS
+// The one colour: the selection, marks and loading bars. Settings > Menu colour picks it (the owner, 29 November: the first seven from the
+// mock-ups, 2 December: Lime as the eighth); egg yellow, the owner's pick of 24 November, is the default. All are light, so the text on them stays black. Kept in NVS
 // under MENU_ACCENT_KEY in the "tama" namespace every app shares: one choice for all four apps. Each app calls menuLookSetAccent with
 // the saved number once at its start.
 struct MenuAccentPreset {
@@ -69,7 +69,8 @@ struct MenuAccentPreset {
 };
 inline constexpr MenuAccentPreset MENU_ACCENTS[] = {
     {"Egg yellow", boardRgb(255, 212, 71)}, {"Pink", boardRgb(255, 143, 200)},  {"Mint", boardRgb(127, 230, 180)}, {"Sky blue", boardRgb(110, 200, 255)},
-    {"Lavender", boardRgb(187, 166, 255)},  {"Orange", boardRgb(255, 160, 64)}, {"White", boardRgb(242, 242, 242)}};
+    {"Lavender", boardRgb(187, 166, 255)},  {"Orange", boardRgb(255, 160, 64)}, {"White", boardRgb(242, 242, 242)},
+    {"Lime", boardRgb(190, 232, 90)}};  // the eighth (the owner, 2 December: eight make a 2 x 4 grid), last so the saved numbers stay
 inline constexpr int MENU_ACCENT_COUNT = (int)(sizeof MENU_ACCENTS / sizeof MENU_ACCENTS[0]);
 inline constexpr const char *MENU_ACCENT_KEY = "mcol";
 inline uint8_t menuAccentIndex = 0;
