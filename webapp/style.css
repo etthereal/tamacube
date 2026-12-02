@@ -543,12 +543,6 @@ dialog button.primary {
   outline-offset: 2px;
 }
 
-#borders-kill {
-  background: var(--error);
-  color: #ffffff;
-  font-weight: 700;
-}
-
 /* the red X in a picture's top right corner: deletes that border (after asking) */
 .border-cell .border-delete {
   position: absolute;

@@ -219,21 +219,6 @@ This cannot be undone.`)) return;
   }, `Deleted ${picked.length === 1 ? names[0] : `${picked.length} borders`}.`);
 });
 
-// Every border on the Tama at once (the owner, 2 December: "KILL THE DUMB ASS BORDERS"), after one question.
-$("borders-kill").addEventListener("click", () => {
-  const borders = currentBorders();
-  if (!borders.length) return;
-  if (!confirm(`Delete all ${borders.length} border${borders.length === 1 ? "" : "s"} on your Tama?
-
-This cannot be undone.`)) return;
-  borderJob("Deleting", async () => {
-    for (let i = 0; i < borders.length; i++) {
-      setProgress(`${i + 1} of ${borders.length}`, i / borders.length);
-      await page.board.remove(borders[i].path);
-      await thumbDrop(thumbKey(borders[i]));
-    }
-  }, `Deleted all ${borders.length} border${borders.length === 1 ? "" : "s"}.`);
-});
 
 async function borderJob(label, job, done) {
   if (!page.board) return;
@@ -414,7 +399,6 @@ function render() {
   grid.replaceChildren();
   const borders = currentBorders();
   $("borders-hint").textContent = !page.board ? "Connect to your Tama to see its borders." : borders.length ? `${borders.length} border${borders.length === 1 ? "" : "s"} on your Tama. Press a name to rename it.` : "No borders on your Tama yet. Make one from a picture.";
-  $("borders-kill").hidden = !page.board || !borders.length;
   for (const path of [...selected]) if (!borders.some((e) => e.path === path)) selected.delete(path);   // gone from the card
   showSelected();
   grid.style.gridTemplateColumns = "repeat(10, minmax(0, 1fr))";
