@@ -129,20 +129,20 @@ export class Board {
       link.discardInput();
       await link.write(`F${path},${data.length}\n`);
       const ready = await link.waitForLine(/^\[sdput\] (ready|.*)$/, 15000);
-      if (!ready) throw new Error("The board did not answer. Is the memory card in?");
-      if (ready[1] !== "ready") throw new Error("The board said: " + ready[0].replace("[sdput] ", ""));
+      if (!ready) throw new Error("The device did not answer. Is the memory card in?");
+      if (ready[1] !== "ready") throw new Error("The device said: " + ready[0].replace("[sdput] ", ""));
       for (let offset = 0; offset < data.length; offset += CHUNK) {
         await link.write(data.subarray(offset, Math.min(offset + CHUNK, data.length)));
         const ack = await link.readExact(1, 30000); // one "." per chunk: the board drops bytes if we run ahead of it
-        if (ack[0] !== 0x2e) throw new Error("The board lost track of the transfer at " + offset + " bytes.");
+        if (ack[0] !== 0x2e) throw new Error("The device lost track of the transfer at " + offset + " bytes.");
         if (progress && (offset / CHUNK) % 16 === 0) progress(offset, data.length);
       }
       const done = await link.waitForLine(/^\[sdput\] (done|FAILED)\b.*$/, 90000);
-      if (!done) throw new Error("The board never said it was finished.");
-      if (done[1] !== "done") throw new Error("The board reports: " + done[0].replace("[sdput] ", ""));
+      if (!done) throw new Error("The device never said it was finished.");
+      if (done[1] !== "done") throw new Error("The device reports: " + done[0].replace("[sdput] ", ""));
       const crc = (done[0].match(/crc ([0-9a-f]+)/) || [])[1];
       const mine = hex32(crc32(data));
-      if (crc !== mine) throw new Error(`Checksum mismatch (board ${crc}, file ${mine}). Try again.`);
+      if (crc !== mine) throw new Error(`Checksum mismatch (device ${crc}, file ${mine}). Try again.`);
       if (progress) progress(data.length, data.length);
     });
   }
@@ -154,8 +154,8 @@ export class Board {
       link.discardInput();
       await link.write(`f${path}\n`);
       const ready = await link.waitForLine(/^\[sdget\] (ready (\d+)|.*)$/, 20000);
-      if (!ready) throw new Error("The board did not answer.");
-      if (!ready[2]) throw new Error("The board said: " + ready[0].replace("[sdget] ", ""));
+      if (!ready) throw new Error("The device did not answer.");
+      if (!ready[2]) throw new Error("The device said: " + ready[0].replace("[sdget] ", ""));
       const size = Number(ready[2]);
       const out = new Uint8Array(size);
       const pieces = Math.ceil(size / CHUNK);
@@ -170,10 +170,10 @@ export class Board {
         if (progress && (offset / CHUNK) % every === 0) progress(offset, size);
       }
       const done = await link.waitForLine(/^\[sdget\] (done|FAILED)\b.*$/, 15000);
-      if (!done || done[1] !== "done") throw new Error("The board reports: " + (done ? done[0].replace("[sdget] ", "") : "no ending"));
+      if (!done || done[1] !== "done") throw new Error("The device reports: " + (done ? done[0].replace("[sdget] ", "") : "no ending"));
       const crc = (done[0].match(/crc ([0-9a-f]+)/) || [])[1];
       const mine = hex32(crc32(out));
-      if (crc !== mine) throw new Error(`Checksum mismatch (board ${crc}, received ${mine}). Try again.`);
+      if (crc !== mine) throw new Error(`Checksum mismatch (device ${crc}, received ${mine}). Try again.`);
       if (progress) progress(size, size);
       return out;
     });
@@ -185,8 +185,8 @@ export class Board {
       link.discardInput();
       await link.write(`E${path}\n`);
       const reply = await link.waitForLine(/^\[sdrm\] (.*)$/, 10000);
-      if (!reply) throw new Error("The board did not answer.");
-      if (!/^deleted /.test(reply[1])) throw new Error("The board said: " + reply[1]);
+      if (!reply) throw new Error("The device did not answer.");
+      if (!/^deleted /.test(reply[1])) throw new Error("The device said: " + reply[1]);
     });
   }
 
@@ -205,12 +205,12 @@ export class Board {
         if (line === null) { silent++; continue; }
         silent = 0;
         let m;
-        if (/^\[ls\] no card/.test(line)) throw new Error("The board has no memory card in it.");
+        if (/^\[ls\] no card/.test(line)) throw new Error("The device has no memory card in it.");
         if ((m = line.match(/^\[ls\] dir (.+)$/))) entries.push({ type: "dir", path: m[1], size: 0 });
         else if ((m = line.match(/^\[ls\] (\d+) (.+)$/))) entries.push({ type: "file", path: m[2], size: Number(m[1]) });
         else if (/^\[ls\] end:/.test(line)) return entries;
       }
-      throw new Error("The board did not list its card. It may be running firmware from before 25 November.");
+      throw new Error("The device did not list its card. It may be running firmware from before 25 November.");
     });
   }
 
@@ -221,8 +221,8 @@ export class Board {
       link.discardInput();
       await link.write(`m${from},${to}\n`);
       const reply = await link.waitForLine(/^\[sdmv\] (.*)$/, 15000);
-      if (!reply) throw new Error("The board did not answer.");
-      if (!/^moved /.test(reply[1])) throw new Error("The board said: " + reply[1]);
+      if (!reply) throw new Error("The device did not answer.");
+      if (!/^moved /.test(reply[1])) throw new Error("The device said: " + reply[1]);
     });
   }
 
@@ -233,8 +233,8 @@ export class Board {
       link.discardInput();
       await link.write(`F${path}/,0\n`);
       const reply = await link.waitForLine(/^\[sdput\] (made|FAILED|usage|no card).*$/, 10000);
-      if (!reply) throw new Error("The board did not answer.");
-      if (reply[1] !== "made") throw new Error("The board said: " + reply[0].replace("[sdput] ", ""));
+      if (!reply) throw new Error("The device did not answer.");
+      if (reply[1] !== "made") throw new Error("The device said: " + reply[0].replace("[sdput] ", ""));
     });
   }
 

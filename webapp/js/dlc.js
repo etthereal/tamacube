@@ -1,4 +1,4 @@
-// "Load DLC": connects to the Tama, asks which Tamagotchi the downloads are for (the one being played is picked to start with, but any can
+// "Load DLC": connects to the device, asks which Tamagotchi the downloads are for (the one being played is picked to start with, but any can
 // be: the owner, 30 November) and puts them on the card where that game's download menu looks (firmware dlc.cpp / dlc_menu.cpp). The sorting is tools/dlc_card.py's, done here in the browser: each download's record says what it is
 // (a meal, a snack, a game ...) and goes into that category's folder, and the card's names.txt gets its name. Tama-Go figures (.bin) go to
 // /figures. A file already on the card with the same size is not sent again.
@@ -10,14 +10,14 @@ const state = { listing: null, game: null, playing: null, picked: false, plan: n
 
 // ---- which game, and where its downloads go -------------------------------------------------------------------------------------------
 // By the board's profile of the running ROM (the "[device]" of its game list), as the firmware picks the folder (game.cpp gameIsIdl ...).
-// what: the files it takes, for the page; menu: where they show on the Tama; asIs: copied as they are (no record inside to sort by).
+// what: the files it takes, for the page; asIs: copied as they are (no record inside to sort by).
 const GAMES = {
-  ps: { name: "P's", folder: "/dlc", ext: ".jpg", what: "P's downloads and VDP pierces (.jpg)", menu: "Downloads" },
-  idl: { name: "iD L", folder: "/dlc_idl", ext: ".jpg", what: "iD L downloads (.jpg)", menu: "Downloads" },
-  id: { name: "iD", folder: "/dlc_id", ext: ".jpg", what: "iD downloads (.jpg)", menu: "Downloads" },
-  "4u": { name: "4U", folder: "/dlc_4u", ext: ".bin", what: "4U and 4U+ downloads (.bin)", menu: "Downloads" },
-  figures: { name: "Tama-Go", folder: "/figures", ext: ".bin", what: "Tama-Go figures (.bin)", menu: "Load figure", asIs: true },
-  smart: { name: "Smart", folder: "/dlc_smart", ext: ".bin", what: "TamaSma Cards (.bin)", menu: "TamaSma Card", asIs: true },
+  ps: { name: "P's", folder: "/dlc", ext: ".jpg", what: "P's downloads and VDP pierces (.jpg)" },
+  idl: { name: "iD L", folder: "/dlc_idl", ext: ".jpg", what: "iD L downloads (.jpg)" },
+  id: { name: "iD", folder: "/dlc_id", ext: ".jpg", what: "iD downloads (.jpg)" },
+  "4u": { name: "4U", folder: "/dlc_4u", ext: ".bin", what: "4U and 4U+ downloads (.bin)" },
+  figures: { name: "Tama-Go", folder: "/figures", ext: ".bin", what: "Tama-Go figures (.bin)", asIs: true },
+  smart: { name: "Smart", folder: "/dlc_smart", ext: ".bin", what: "TamaSma Cards (.bin)", asIs: true },
 };
 function gameOf(device) {
   if (!device) return null;
@@ -243,7 +243,7 @@ function show() {
   drawDevices();
   const g = state.game && GAMES[state.game];
   const playing = state.listing.nowPlaying || "";
-  $("dlc-game").textContent = state.playing ? "" : playing ? `Your Tama is playing ${playing}, which has no downloads. You can still add them for another game.` : "";
+  $("dlc-game").textContent = state.playing ? "" : playing ? `Your device is playing ${playing}, which has no downloads. You can still add them for another game.` : "";
   $("dlc-pick").disabled = !g;
   $("dlc-what").textContent = g ? `Takes ${g.what}. In a folder, the folders inside it are looked through too.` : "Choose a Tamagotchi first.";
   $("dlc-files").accept = g ? g.ext : "";
@@ -316,7 +316,7 @@ async function putOnTama() {
     setProgress("Reading the card", 0.98, 0.99);
     await refreshCard();   // what is on the card now: a second press skips what this one put there
     const sent = todo.length, already = p.files.length - todo.length;
-    say(`Done: ${sent} put on your Tama${already ? `, ${already} were already there` : ""}. On the Tama, open ${game === "smart" ? "the Smart" : `a ${GAMES[game].name} game`}: they are in the menu under ${GAMES[game].menu}.`);
+    say(`Done: ${sent} put on your device${already ? `, ${already} were already there` : ""}.`);
   }, "dlc");
 }
 

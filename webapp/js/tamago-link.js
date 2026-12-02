@@ -22,7 +22,7 @@ export const CHARACTERS = [
   [35, "Ojitchi"], [36, "Otokitchi"],                                                       // senior
 ];
 // The picker's groups, as positions in its list (position 0 is "the same as my board's", then the characters above in order).
-export const CHARACTER_GROUPS = [["Your board's", 0, 1], ["Baby", 1, 3], ["Child", 3, 7], ["Teen", 7, 13], ["Adult", 13, 35], ["Senior", 35, 37]];
+export const CHARACTER_GROUPS = [["Your device's", 0, 1], ["Baby", 1, 3], ["Child", 3, 7], ["Teen", 7, 13], ["Adult", 13, 35], ["Senior", 35, 37]];
 const SPECIES_ADDRESS = 0x310;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -169,7 +169,7 @@ export async function runTamagoLink({ link, partner, option, log, status, stoppe
   const what = friends ? "Friends" : "Tama-Go";
   await link.write("Y1\n");
   const on = await link.waitForLine(/\[tglink\] (on|not for this game|off)/, 3000);
-  if (!on || on[1] !== "on") throw new Error(`This board's firmware does not have the ${what} link (or it is not playing the ${what}). Update the firmware.`);
+  if (!on || on[1] !== "on") throw new Error(`This device's firmware does not have the ${what} link (or it is not playing the ${what}). Update the firmware.`);
   const where = friends
     ? (option === "bff" ? "the heart-with-waves icon, BFF BUMP (take the left half of the heart: just press B), then CONNECT"
       : `the heart-with-waves icon, VISIT BUMP, ${option === "visit" ? "VISIT" : "HOST"}, then CONNECT`)
@@ -177,8 +177,8 @@ export async function runTamagoLink({ link, partner, option, log, status, stoppe
   let boardPolling = false, sent = 0, received = 0, started = false;
   try {
     // 1. the person puts the board on its waiting screen (the board says so with "[tglink] polling 1")
-    status("waiting for your board to be on its waiting screen");
-    log(`On your board open ${where} and stay there.`);
+    status("waiting for your device to be on its waiting screen");
+    log(`On your device open ${where} and stay there.`);
     const waitEnd = performance.now() + boardWaitMs;
     while (!boardPolling && !stopped() && performance.now() < waitEnd) {
       const line = await link.readLine(150);
@@ -187,8 +187,8 @@ export async function runTamagoLink({ link, partner, option, log, status, stoppe
       partner.draw();
     }
     if (stopped()) return "Stopped.";
-    if (!boardPolling) return `Your board was not on its waiting screen within ${boardWaitMs / 1000} seconds: stopped.`;
-    log("The board is waiting for the link.", "ok");
+    if (!boardPolling) return `Your device was not on its waiting screen within ${boardWaitMs / 1000} seconds: stopped.`;
+    log("The device is waiting for the link.", "ok");
     // 2. the pretend toy goes to its waiting screen as well (faster than real time: the board is waiting)
     status(`taking the other ${what} to its waiting screen`);
     if (!partner.toStandBy(option)) return `The other ${what} could not get to its waiting screen (is its Tamagotchi asleep or sick?): stopped.`;
@@ -206,24 +206,24 @@ export async function runTamagoLink({ link, partner, option, log, status, stoppe
       while ((packet = partner.take())) {   // what the pretend toy sent goes to the board
         await link.write("Z" + packet + "\n");
         sent++; started = true;
-        log("other toy -> your Tama " + packet.slice(0, 16) + (packet.length > 16 ? "..." : ""), "dev");
+        log("other toy -> your device " + packet.slice(0, 16) + (packet.length > 16 ? "..." : ""), "dev");
       }
       for (;;) {                            // what the board sent goes to the pretend toy; its other lines go to the log
         const line = await link.readLine(0);
         if (line === null) break;
         const m = line.match(/\[tglink\] tx ([0-9a-f]+)/);
         if (m) {
-          if (partner.polling()) { partner.give(m[1]); received++; started = true; log("your Tama -> other toy " + m[1].slice(0, 16) + (m[1].length > 16 ? "..." : ""), "dev"); }
-          else log("data from your Tama dropped: the other toy is not waiting", "dev");
+          if (partner.polling()) { partner.give(m[1]); received++; started = true; log("your device -> other toy " + m[1].slice(0, 16) + (m[1].length > 16 ? "..." : ""), "dev"); }
+          else log("data from your device dropped: the other toy is not waiting", "dev");
         } else if (/\[tglink\] polling (\d)/.test(line)) boardPolling = line.endsWith("1");
         else if (line) log(line, "dev");
       }
-      if (now - lastDraw > 66) { lastDraw = now; partner.draw(); status(`linking: ${sent} to the board, ${received} from it`); }
+      if (now - lastDraw > 66) { lastDraw = now; partner.draw(); status(`linking: ${sent} to the device, ${received} from it`); }
       if (partner.crashed()) return `The other ${what} stopped on an unknown opcode.`;
       await sleep(4);
     }
-    return started ? `The link ran (${sent} sent to the board, ${received} from it). Stopped.` : "Stopped.";
+    return started ? `The link ran (${sent} sent to the device, ${received} from it). Stopped.` : "Stopped.";
   } finally {
-    try { await link.write("Y0\n"); } catch (e) { /* the board is gone */ }
+    try { await link.write("Y0\n"); } catch (e) { /* the device is gone */ }
   }
 }

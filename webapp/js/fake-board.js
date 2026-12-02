@@ -84,19 +84,19 @@ export class FakeBoard {
   }
 
   async remove(path) {
-    if (path === this.playing) throw new Error("The board said: that ROM is the one running");
+    if (path === this.playing) throw new Error("The device said: that ROM is the one running");
     if (this.files.delete(path)) { this.data.delete(path); return; }
     if (this.folders.has(path)) {
-      if ([...this.files.keys(), ...this.folders].some((p) => p !== path && p.startsWith(path + "/"))) throw new Error("The board said: FAILED to delete (is it empty?) folder " + path);
+      if ([...this.files.keys(), ...this.folders].some((p) => p !== path && p.startsWith(path + "/"))) throw new Error("The device said: FAILED to delete (is it empty?) folder " + path);
       this.folders.delete(path);
       return;
     }
-    throw new Error("The board said: FAILED to delete " + path);
+    throw new Error("The device said: FAILED to delete " + path);
   }
 
   async move(from, to) {
-    if (from === this.playing) throw new Error("The board said: that ROM is the one running");
-    if (this.files.has(to) || this.folders.has(to)) throw new Error("The board said: already there: " + to);
+    if (from === this.playing) throw new Error("The device said: that ROM is the one running");
+    if (this.files.has(to) || this.folders.has(to)) throw new Error("The device said: already there: " + to);
     if (this.files.has(from)) {
       this.folders.add(to.slice(0, to.lastIndexOf("/")));
       this.files.set(to, this.files.get(from));
@@ -105,7 +105,7 @@ export class FakeBoard {
       if (this.kinds.has(from)) { this.kinds.set(to, this.kinds.get(from)); this.kinds.delete(from); }
       return;
     }
-    throw new Error("The board said: not on the card: " + from);
+    throw new Error("The device said: not on the card: " + from);
   }
 
   async makeFolder(path) {

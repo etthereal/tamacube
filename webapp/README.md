@@ -56,7 +56,7 @@ picks up the card file of the same name.
 
 ## Progress and messages
 
-Each section has its own bar ("Reading your games", "Reading your borders", "Connecting to your Tama", "Uploading", "Removing" ... and a
+Each section has its own bar ("Reading your games", "Reading your borders", "Connecting to your device", "Uploading", "Removing" ... and a
 percentage) and its own message line; nothing shows anywhere else. The bar only moves forward and glides; when the work is done it reaches 100 %
 and then what was loaded is shown; when it fails it stops at once and the message says why. While the browser's port window is open the page
 shows nothing of its own: the bar starts once a port is picked.

@@ -55,7 +55,7 @@ export function blankOtadata() {
 
 // The ESP32-S3's restart from its loader, as Python esptool does it (esp32s3.py hard_reset / watchdog_reset): esptool-js's "hard_reset" only
 // lowers RTS, which is low already on the board's own USB port, so the chip stayed in its loader with the screen black (found on the real
-// board 29 November: after a check that stopped, or "Nothing was written", the Tama did not come back until it was reset from a PC).
+// board 29 November: after a check that stopped, or "Nothing was written", the device did not come back until it was reset from a PC).
 const S3 = {
   OPTION1: 0x6000812c, FORCE_DOWNLOAD_BOOT: 0x1,   // download mode forced over USB: cleared, or the restart lands in the loader again
   WDT_CONFIG0: 0x60008098, WDT_CONFIG1: 0x6000809c, WDT_PROTECT: 0x600080b0, WDT_KEY: 0x50d83aa1,
