@@ -221,6 +221,8 @@ static timestamp_t ref_ts;
 static bool_t cpu_halted = 0;
 static u32_t cpu_frequency = OSC1_FREQUENCY; // in hz
 static u32_t scaled_cycle_accumulator = 0;
+/* What the processor runs at on its slow clock: the toy's 32768 Hz unless cpu_set_osc1_percent says otherwise. */
+static u32_t osc1_cpu_frequency = OSC1_FREQUENCY;
 
 
 static state_t cpu_state = {
@@ -295,6 +297,21 @@ void cpu_free_bp(breakpoint_t **list)
 void cpu_set_speed(u8_t speed)
 {
 	speed_ratio = speed;
+}
+
+/* The processor's speed while the game has it on the slow clock (OSC1), in per cent of the toy's 32768 Hz: 100 or 800.
+ * Only the processor: the tick counter and every timer keep the toy's time. For e0c6_glue.c (e0c6g_set_fast_menus), which says
+ * what it is for and why it is not simply left on. The fast clock (OSC3, which a few games switch to themselves) is not touched,
+ * and none of this is part of a saved game. */
+void cpu_set_osc1_percent(u32_t percent)
+{
+	const u32_t f = (percent == 800u) ? (u32_t)OSC1_FREQUENCY * 8u : (u32_t)OSC1_FREQUENCY;
+
+	if (cpu_frequency != OSC3_FREQUENCY && cpu_frequency != f) {
+		cpu_frequency = f;
+		scaled_cycle_accumulator = 0;
+	}
+	osc1_cpu_frequency = f;
 }
 
 state_t * cpu_get_state(void)
@@ -588,9 +605,9 @@ static void set_io(u12_t n, u4_t v)
 				scaled_cycle_accumulator = 0;
 				//g_hal->log(LOG_INFO, "Switch to OSC3\n");
 			}
-			if (!(v & 0x8) && cpu_frequency != OSC1_FREQUENCY) {
+			if (!(v & 0x8) && cpu_frequency != osc1_cpu_frequency) {
 				/* OSC1 */
-				cpu_frequency = OSC1_FREQUENCY;
+				cpu_frequency = osc1_cpu_frequency;
 				scaled_cycle_accumulator = 0;
 				//g_hal->log(LOG_INFO, "Switch to OSC1\n");
 			}
@@ -1960,7 +1977,7 @@ void cpu_reset(void)
 	SET_IO_MEMORY(memory, REG_LCD_CTRL, 0x8); // LCD control
 	SET_IO_MEMORY(memory, REG_K00_K03_INPUT_RELATION, 0xF); // Active high
 
-	cpu_frequency = OSC1_FREQUENCY;
+	cpu_frequency = osc1_cpu_frequency;
 
 	cpu_sync_ref_timestamp();
 }
@@ -2144,7 +2161,7 @@ void cpu_state_save(u8_t *out)
 	s.prog_timer_timestamp = prog_timer_timestamp;
 	s.prog_timer_enabled = prog_timer_enabled; s.prog_timer_data = prog_timer_data; s.prog_timer_rld = prog_timer_rld;
 	s.cpu_halted = cpu_halted;
-	s.cpu_frequency = cpu_frequency;
+	s.cpu_frequency = (cpu_frequency == OSC3_FREQUENCY) ? OSC3_FREQUENCY : OSC1_FREQUENCY;  /* which clock, not the speed setting */
 	s.scaled_cycle_accumulator = scaled_cycle_accumulator;
 	for (i = 0; i < sizeof(saved_t); i++) {
 		out[i] = ((const u8_t *)&s)[i];
@@ -2186,7 +2203,7 @@ bool_t cpu_state_load(const u8_t *in, u32_t size)
 	prog_timer_timestamp = s.prog_timer_timestamp;
 	prog_timer_enabled = s.prog_timer_enabled & 1; prog_timer_data = s.prog_timer_data; prog_timer_rld = s.prog_timer_rld;
 	cpu_halted = s.cpu_halted & 1;
-	cpu_frequency = (s.cpu_frequency == OSC3_FREQUENCY) ? OSC3_FREQUENCY : OSC1_FREQUENCY;
+	cpu_frequency = (s.cpu_frequency == OSC3_FREQUENCY) ? OSC3_FREQUENCY : osc1_cpu_frequency;
 	scaled_cycle_accumulator = s.scaled_cycle_accumulator;
 	for (i = 0; i < sizeof(memory); i++) {
 		memory[i] = in[sizeof(saved_t) + i];

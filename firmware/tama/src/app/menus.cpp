@@ -845,6 +845,7 @@ enum SettingsRow {
   ROW_BRIGHTNESS,
   ROW_VOLUME,  // for every game (one setting for the board, as in the Smart and Pix apps)
   ROW_LANGUAGE,  // the Japanese classic games with English words only (e0c6_text.h): English or the game's own Japanese (the owner, 1 December)
+  ROW_CPU_SPEED,  // the first-generation games only: the toy's processor at its own speed, or fast menus (the owner, 2 December)
   ROW_TOUCH_OFF,  // the 4U and 4U+ only: "Disable touch screen", no store point from a finger on the screen (the owner, 28 November)
   ROW_BEZEL,
   ROW_BEZEL_LEVEL,
@@ -877,6 +878,8 @@ static void buildVisibleRows() {
     if (r == ROW_TOUCH_OFF && !gameIs4U())
       continue;
     if (r == ROW_LANGUAGE && !(game.isE0c6 && e0c6HasEnglish()))
+      continue;
+    if (r == ROW_CPU_SPEED && !game.isE0c6)
       continue;
     if (r == ROW_TOUCH_CAL && !TOUCH_FEATURE)
       continue;
@@ -948,7 +951,7 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
 
   static const char *const LABELS[ROW_COUNT] = {
       "Game selection", "Downloads", "Load figure", "Load files via USB", "Settings", "Power off", "Back",
-      "Screen", "Brightness", "Volume", "Language", "Disable touch screen", "Border", "Border brightness", "Border for", "Menu colour",
+      "Screen", "Brightness", "Volume", "Language", "Processor speed", "Disable touch screen", "Border", "Border brightness", "Border for", "Menu colour",
       "Shake screenshot", "Screen direction", "Touch calibration", "Tutorial", "Back"};
   keepSelectionShown(selected);
   const int rowH = settingsRowH();
@@ -983,6 +986,9 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
         break;
       case ROW_LANGUAGE:
         snprintf(value, sizeof value, "%s", e0c6English() ? "English" : "Japanese");
+        break;
+      case ROW_CPU_SPEED:
+        snprintf(value, sizeof value, "%s", e0c6FastMenus() ? "Fast menus" : "Normal");
         break;
       case ROW_BEZEL:
         snprintf(value, sizeof value, "%s", bezelName());
@@ -1156,6 +1162,9 @@ static bool changeSetting(int row) {
     case ROW_LANGUAGE:
       e0c6SetEnglish(!e0c6English());
       return true;  // the game behind the sheet shows the other words now
+    case ROW_CPU_SPEED:
+      e0c6SetFastMenus(!e0c6FastMenus());
+      return false;
     case ROW_TOUCH_OFF:
       gameSettings.touchOff = gameSettings.touchOff ? 0 : 1;
       gameSaveSetting("tch", gameSettings.touchOff);

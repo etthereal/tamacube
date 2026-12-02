@@ -21,6 +21,11 @@ bool e0c6HasEnglish();          // the running game is one of them
 bool e0c6English();             // English shown (the default), or the game's own Japanese
 void e0c6SetEnglish(bool english);  // kept per game
 
+// Settings > Processor speed, kept per game: the toy's own ("Normal", the default) or "Fast menus": a key is answered sooner, the
+// rest keeps the toy's pace, and the toy's clock and timers stay (e0c6g_set_fast_menus).
+bool e0c6FastMenus();
+void e0c6SetFastMenus(bool on);
+
 // ---- picture: the LCD drawn 12x in the middle of the square, the eight icons in a row above it and a row below ----
 constexpr int E0C6_SCALE = 12, E0C6_PICTURE_H = E0C6_H * E0C6_SCALE, E0C6_PICTURE_TOP = (384 - E0C6_PICTURE_H) / 2;
 constexpr int E0C6_ICON_ART = 48, E0C6_ICON_SCALE = 1, E0C6_ICON_PX = E0C6_ICON_ART * E0C6_ICON_SCALE, E0C6_ICON_PITCH = 96;

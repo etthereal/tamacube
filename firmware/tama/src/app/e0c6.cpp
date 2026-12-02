@@ -162,6 +162,22 @@ void e0c6SetEnglish(bool english) {
   Serial.printf("[settings] language: %s\n", english ? "English" : "Japanese");
 }
 
+// Settings > Processor speed ("cpu", per game: 8 = fast menus; anything else is the toy's own). These toys work a key press out at
+// about 4,500 instructions a second and take up to two thirds of a second over a menu step (the owner on the Angel, 2 December:
+// "there's a considerable delay, for example, when pressing A to cycle through pie and candy"): that is the toy's own pace, so
+// anything faster is a choice. The whole game faster was tried on a board and taken out the same day: 2 x and 4 x ("The game is
+// unplayable on the angel at 2x, 4x speed"), then 1.5 x beside fast menus ("remove the 1.5x option for the menu, its not needed").
+// The numbers those left in a game's settings (2, 4, 15) read as the toy's own. What fast menus does: e0c6g_set_fast_menus.
+bool e0c6FastMenus() {
+  return gameLoadSetting("cpu", 1) == 8;
+}
+
+void e0c6SetFastMenus(bool on) {
+  gameSaveSetting("cpu", on ? 8 : 1);
+  e0c6g_set_fast_menus(on);
+  Serial.printf("[settings] processor speed: %s\n", on ? "fast menus" : "normal (the toy's)");
+}
+
 void e0c6WipeSave() {
   Serial.printf("[e0c6] %s %s\n", cardSaveWipe(game.path) ? "deleted the saved game of" : "no saved game:", game.path);
 }
@@ -255,6 +271,7 @@ void e0c6Start() {
   // the first pass (e0c6Loop) has been answered.
   if (e0c6g_has_english())
     e0c6g_set_english(gameLoadSetting("eng", 0) != 2);
+  e0c6g_set_fast_menus(e0c6FastMenus());  // before the save is loaded: the core keeps it across that
   const bool resumed = loadSave();
   e0c6g_sound_on();  // on by default (the owner, 20 November): the game's own mute can still be set while it runs
   soundStartUs = esp_timer_get_time() - 1000000;
