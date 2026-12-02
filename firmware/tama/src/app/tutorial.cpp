@@ -26,8 +26,8 @@ const Page PAGES[] = {
     {"The menu", {"Hold C to open the menu.", "Works in any game.", "Give it a go."}, KEY_C, {nullptr, nullptr, "hold"}, true, false},
     {"In the menus", {"Holding C takes you back."}, KEY_A | KEY_B | KEY_C, {"down", "select", "up"}, false, false},
     {"Menu colour", {}, 0, {}, false, true},
-    {"Games and DLC", {"They live on the SD card.", "Add more with the web app", "or Load files via USB."}, 0, {}, false, false},
-    {"Shake screenshot", {"Calibrate shake sensitivity", "Screenshots are taken by", "shaking the Tamacube."}, 0, {}, false, false, true},
+    {"Games and DLC", {"They are stored on the SD card.", "Add more with the web app", "or Load files via USB."}, 0, {}, false, false},
+    {"Shake to screenshot", {"Calibrate shake sensitivity", "Screenshots are taken by", "shaking the Tamacube."}, 0, {}, false, false, true},
     {"Saving and power", {"Progress saves by itself.", "Power off is in the menu.", "B wakes it up."}, KEY_B, {nullptr, "wake", nullptr}, false, false},
     {"All set!", {"Have fun!", "Settings \xE2\x86\x92 Tutorial shows this again."}, 0, {}, false, false},
 };
@@ -89,7 +89,9 @@ static void drawTutorialPage(uint16_t *canvas, int page, float fill = 0) {
   menuLookTitle(p.title);
   char count[8];
   snprintf(count, sizeof count, "%d/%d", page + 1, PAGE_COUNT);
-  uiTextRight(UI_FONT_SMALL, MENU_RIGHT, MENU_TITLE_Y, count, MENU_FAINT);
+  // beside the title, or a line under it where a long title leaves no room ("Shake to screenshot")
+  const bool room = uiTextWidth(UI_FONT_HEAD, p.title) + 12 + uiTextWidth(UI_FONT_SMALL, count) <= MENU_RIGHT - MENU_LEFT;
+  uiTextRight(UI_FONT_SMALL, MENU_RIGHT, room ? MENU_TITLE_Y : MENU_TITLE_Y + 26, count, MENU_FAINT);
   if (p.colour) {  // the setup's screen: the swatches, a selection bar in the colour, where to change it later
     setupColourDraw();
     menuLookHelp("This can be changed later in Settings.");
