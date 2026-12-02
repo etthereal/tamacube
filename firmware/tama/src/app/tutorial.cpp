@@ -27,7 +27,7 @@ const Page PAGES[] = {
     {"In the menus", {"Holding C takes you back."}, KEY_A | KEY_B | KEY_C, {"down", "select", "up"}, false, false},
     {"Menu colour", {}, 0, {}, false, true},
     {"Games and DLC", {"They are stored on the SD card.", "Add more with the web app", "or Load files via USB."}, 0, {}, false, false},
-    {"Shake to screenshot", {"Calibrate shake sensitivity", "Screenshots are taken by", "shaking the Tamacube."}, 0, {}, false, false, true},
+    {"Shake to screenshot", {"Calibrate shake sensitivity", "Screenshots are taken by", "shaking the Tamacube.", "These are saved on the SD card."}, 0, {}, false, false, true},
     {"Saving and power", {"Progress saves by itself.", "Power off is in the menu.", "B wakes it up."}, KEY_B, {nullptr, "wake", nullptr}, false, false},
     {"All set!", {"Have fun!", "Settings \xE2\x86\x92 Tutorial shows this again."}, 0, {}, false, false},
 };
@@ -96,8 +96,10 @@ static void drawTutorialPage(uint16_t *canvas, int page, float fill = 0) {
     menuLookHelp("This can be changed later in Settings.");
     uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "change", MENU_QUIET);
   } else if (p.shake) {  // its lines, what to do (or that it is done), and a dot per shake, filled in the menu colour as each counts
-    menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], shakesCounted < SHAKE_CALIBRATE_MOVES ? "Shake to calibrate." : "Done.");
-    constexpr int DOT_D = 18, DOT_STEP = 36, DOT_Y = 290;
+    menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], p.lines[3]);
+    uiText(UI_FONT_SMALL, MENU_LEFT, MENU_LOADING_LINE_Y + 36 + 3 * 24,  // a fourth line, spaced as menuLookEmpty's
+           shakesCounted < SHAKE_CALIBRATE_MOVES ? "Shake to calibrate." : "Done.", MENU_QUIET);
+    constexpr int DOT_D = 18, DOT_STEP = 36, DOT_Y = 296;
     for (int i = 0; i < SHAKE_CALIBRATE_MOVES; i++) {
       const int x = UI_W / 2 + (i - (SHAKE_CALIBRATE_MOVES - 1) / 2.0f) * DOT_STEP - DOT_D / 2;
       if (i < shakesCounted)
