@@ -95,13 +95,16 @@ static void drawTutorialPage(uint16_t *canvas, int page, float fill = 0) {
     setupColourDraw();
     menuLookHelp("This can be changed later in Settings.");
     uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "change", MENU_QUIET);
-  } else if (p.shake) {  // its lines, then how many shakes so far, or that it is done
-    char progress[32];
-    if (shakesCounted < SHAKE_CALIBRATE_MOVES)
-      snprintf(progress, sizeof progress, "Shake to calibrate: %d of %d", shakesCounted, SHAKE_CALIBRATE_MOVES);
-    else
-      snprintf(progress, sizeof progress, "Done.");
-    menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], progress);
+  } else if (p.shake) {  // its lines, what to do (or that it is done), and a dot per shake, filled in the menu colour as each counts
+    menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], shakesCounted < SHAKE_CALIBRATE_MOVES ? "Shake to calibrate." : "Done.");
+    constexpr int DOT_D = 18, DOT_STEP = 36, DOT_Y = 290;
+    for (int i = 0; i < SHAKE_CALIBRATE_MOVES; i++) {
+      const int x = UI_W / 2 + (i - (SHAKE_CALIBRATE_MOVES - 1) / 2.0f) * DOT_STEP - DOT_D / 2;
+      if (i < shakesCounted)
+        uiFillRound(x, DOT_Y, DOT_D, DOT_D, DOT_D / 2, MENU_ACCENT);
+      else
+        uiStrokeRound(x, DOT_Y, DOT_D, DOT_D, DOT_D / 2, 2, MENU_THUMB);
+    }
   } else {
     menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], p.lines[3]);
   }
