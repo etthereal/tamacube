@@ -1251,7 +1251,9 @@ bool menuRun(SwitchRequest *request) {
   menuKeysBegin(&keys);  // the opening key may still be held
   powerWakePanel();  // opened over serial while the screen timer had the panel asleep
   drawSettings(canvas, selected, true);
+  displayHideMenuPush(true);  // the sheet appears whole over the game, not wiped down it
   uiPush(canvas, 0, UI_H);
+  displayHideMenuPush(false);
   while (!done) {
     serviceSerial(canvas);
     const uint8_t events = menuKeysPoll(&keys);

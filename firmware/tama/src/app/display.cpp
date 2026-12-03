@@ -542,6 +542,22 @@ void displayResumeOutOfSight() {
   hidePainting(true);
 }
 
+// A whole screen of the menus pushed over the game: at 8 rows a push it was seen wiping down the lit panel (the user, 3 December: the
+// menu "comes down diagonally from the top"). The brightness goes to nothing for the push and comes back when it is all there. Unlike
+// hidePainting the battery meter is not painted: the menu's sheet covers it.
+void displayHideMenuPush(bool hide) {
+  if (hide == paintHidden)
+    return;
+  if (hide) {
+    paintHidden = true;
+    gfx->setBrightness(0);
+    delay(BRIGHTNESS_TAKES_MS);
+    return;
+  }
+  gfx->setBrightness(displayBrightnessFull());
+  paintHidden = false;
+}
+
 // The game's screen is lit and its picture is on the panel (not: lit, and the painting still to come or under way).
 bool displayPictureLit() {
   if (paintHidden)
