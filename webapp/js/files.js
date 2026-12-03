@@ -24,7 +24,11 @@ const locked = () => state.busy || state.linking;
 // Chrome on Android has Web Serial (since 148) but finds Bluetooth ports only, no USB ones, so its connect window is always empty:
 // it counts as such a browser too (the owner tried a phone, 3 December).
 export const NO_SERIAL = "This browser cannot connect to the device. Use Chrome or Edge on a computer.";
-const android = /Android/i.test(navigator.userAgent) || navigator.userAgentData?.platform === "Android";
+// Chrome's "Desktop site" (the default on Android tablets) calls itself Linux instead: a Linux browser, not a Chromebook, whose only pointer
+// is a touch screen is taken for Android too.
+const ua = navigator.userAgent;
+const android = /Android/i.test(ua) || navigator.userAgentData?.platform === "Android"
+  || (/Linux/.test(ua) && !/CrOS/.test(ua) && navigator.maxTouchPoints > 0 && matchMedia("(pointer: coarse)").matches);
 export const noSerial = params.has("noserial") || ((!("serial" in navigator) || android) && !params.has("fake"));
 $("browser-banner").textContent = NO_SERIAL;
 $("browser-banner").hidden = !noSerial;
