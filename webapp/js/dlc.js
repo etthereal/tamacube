@@ -17,7 +17,7 @@ const GAMES = {
   id: { name: "iD", folder: "/dlc_id", ext: ".jpg", what: "iD downloads (.jpg)" },
   "4u": { name: "4U", folder: "/dlc_4u", ext: ".bin", what: "4U and 4U+ downloads (.bin)" },
   figures: { name: "Tama-Go", folder: "/figures", ext: ".bin", what: "Tama-Go figures (.bin)", asIs: true },
-  smart: { name: "Smart", folder: "/dlc_smart", ext: ".bin", what: "TamaSma Cards (.bin)", asIs: true },
+  smart: { name: "Smart", folder: "/dlc_smart", ext: ".bin", what: "TamaSma Cards (.bin)", asIs: true, unlisted: true },   // the Smart is not in the release (the owner, 2 December): its choice is not shown
 };
 function gameOf(device) {
   if (!device) return null;
@@ -209,6 +209,7 @@ function drawDevices() {
   const list = $("dlc-device-list");
   list.replaceChildren();
   for (const [key, g] of Object.entries(GAMES)) {
+    if (g.unlisted) continue;
     const label = document.createElement("label");
     const radio = document.createElement("input");
     radio.type = "radio";

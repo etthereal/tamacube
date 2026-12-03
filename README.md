@@ -18,8 +18,6 @@
 - Tamagotchi P's
 - Tamagotchi Meets: Fairy, Magic, Pastel, Sanrio, Fantasy, Sweets
 - Tamagotchi On: Fairy, Magic, Wonder Garden
-- Tamagotchi Smart
-- Tamagotchi Pix, Pix Party
 
 No ROMs are included: you need dumps of handhelds you own.
 
@@ -55,7 +53,7 @@ Needs [arduino-cli](https://arduino.github.io/arduino-cli/). The first build tak
 
 ```
 python tools/build.py --setup     install the ESP32 core and libraries, then build everything
-python tools/build.py tama        only the Tamagotchi app (also: meets, pix, smart)
+python tools/build.py tama        only the Tamagotchi app (also: meets)
 ```
 
 Builds go to `prebuilt/`. Build from a path without brackets in it, as the ESP32 build fails on Windows otherwise. Hardware and flash
@@ -72,7 +70,6 @@ layout: [`docs/HARDWARE.md`](docs/HARDWARE.md). Serial commands: [`docs/SERIAL.m
 Tamacube is made by [maragotchi](https://github.com/maragotchi) and [Cipt](https://github.com/Ciptdom).
 
 The emulator code is GPL-3.0. It contains tamaemu by maragotchi and, for the first-generation games,
-[TamaLIB](https://github.com/jcrona/tamalib) by Jean-Christophe Rona; see [`NOTICE.md`](NOTICE.md). The Smart app is built from code
-generated from your own Smart dump, so it is not in `prebuilt/`.
+[TamaLIB](https://github.com/jcrona/tamalib) by Jean-Christophe Rona; see [`NOTICE.md`](NOTICE.md).
 
 Logo designed by [Squalius-cephalus](https://github.com/Squalius-cephalus).
