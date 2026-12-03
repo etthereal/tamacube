@@ -3,7 +3,7 @@ import { crc32, hex32 } from "./checksums.js";
 
 const CHUNK = 4096;
 const CREDITS_IN_FLIGHT = 3;
-export const FIRST_VERSION_WITH_FILE_COMMANDS = "1.1.0";
+const FIRST_VERSION_WITH_FILE_COMMANDS = "1.1.0";
 
 export function compareVersions(a, b) {
   const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number);
@@ -39,7 +39,6 @@ export class Board {
           const match = line.match(versionLine);
           if (match) {
             this.version = match[1];
-            this.built = match[2];
             this.waitingForRom = match[3] === "waiting for a ROM";
             this.game = this.waitingForRom ? null : match[4];
             return true;
@@ -129,7 +128,7 @@ export class Board {
       link.discardInput();
       await link.write(`F${path},${data.length}\n`);
       const ready = await link.waitForLine(/^\[sdput\] (ready|.*)$/, 15000);
-      if (!ready) throw new Error("The device did not answer. Is the memory card in?");
+      if (!ready) throw new Error("The device did not answer. Is the microSD card in?");
       if (ready[1] !== "ready") throw new Error("The device said: " + ready[0].replace("[sdput] ", ""));
       for (let offset = 0; offset < data.length; offset += CHUNK) {
         await link.write(data.subarray(offset, Math.min(offset + CHUNK, data.length)));
@@ -205,12 +204,12 @@ export class Board {
         if (line === null) { silent++; continue; }
         silent = 0;
         let m;
-        if (/^\[ls\] no card/.test(line)) throw new Error("The device has no memory card in it.");
+        if (/^\[ls\] no card/.test(line)) throw new Error("The device has no microSD card in it.");
         if ((m = line.match(/^\[ls\] dir (.+)$/))) entries.push({ type: "dir", path: m[1], size: 0 });
         else if ((m = line.match(/^\[ls\] (\d+) (.+)$/))) entries.push({ type: "file", path: m[2], size: Number(m[1]) });
         else if (/^\[ls\] end:/.test(line)) return entries;
       }
-      throw new Error("The device did not list its card. It may be running firmware from before 25 November.");
+      throw new Error("The device did not list its card. It may need an update: see step 1.");
     });
   }
 
@@ -223,18 +222,6 @@ export class Board {
       const reply = await link.waitForLine(/^\[sdmv\] (.*)$/, 15000);
       if (!reply) throw new Error("The device did not answer.");
       if (!/^moved /.test(reply[1])) throw new Error("The device said: " + reply[1]);
-    });
-  }
-
-  // Makes a folder (and the ones above it).
-  async makeFolder(path) {
-    const link = this.link;
-    return link.exclusive(async () => {
-      link.discardInput();
-      await link.write(`F${path}/,0\n`);
-      const reply = await link.waitForLine(/^\[sdput\] (made|FAILED|usage|no card).*$/, 10000);
-      if (!reply) throw new Error("The device did not answer.");
-      if (reply[1] !== "made") throw new Error("The device said: " + reply[0].replace("[sdput] ", ""));
     });
   }
 
@@ -259,15 +246,6 @@ export class Board {
       const set = await link.waitForLine(/^\[time\] set .*: (ok|refused)/, 4000);
       const when = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
       return set ? `set to ${when}: ${set[1]} (was ${n[6] === 1 ? off + " s off" : "never set"})` : "set sent, no answer";
-    });
-  }
-
-  // Sends one command and collects what it prints (for the console box).
-  async raw(text) {
-    return this.link.exclusive(async () => {
-      this.link.discardInput();
-      await this.link.write(text);
-      return this.link.collectLines(500, 4000);
     });
   }
 }

@@ -2,9 +2,7 @@
 import { ESPLoader, Transport } from "../vendor/esptool-js.js";
 import { md5 } from "./checksums.js";
 
-export const DEFAULT_OFFSETS = { bootloader: 0x0, partitions: 0x8000, tama: 0x10000, smart: 0x310000 };
 const OTADATA = { address: 0x300000, size: 0x2000 }; // blanked on a fresh install so the board starts the Tamagotchi app first
-const PARTITION_TABLE = { address: 0x8000, size: 0xc00 };
 
 // Puts the chip into its ROM loader and talks to it. `port` must not be open.
 export async function connectLoader(port, log) {
@@ -17,16 +15,6 @@ export async function connectLoader(port, log) {
   } catch (error) {
     try { await transport.disconnect(); } catch (e) { /* nothing to close */ }
     throw error;
-  }
-}
-
-// MD5 of the partition table the board has now, or null when it could not be read.
-export async function partitionTableMd5(loader) {
-  try {
-    const bytes = await loader.readFlash(PARTITION_TABLE.address, PARTITION_TABLE.size);
-    return md5(bytes);
-  } catch (error) {
-    return null;
   }
 }
 

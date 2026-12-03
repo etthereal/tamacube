@@ -10,7 +10,6 @@ export const CHARACTERS = [
 ];
 // The saved Tamagotchi is the 4 KB page at 0x3FE000 of the game file; its first byte is the character (the game copies it to RAM 0x84124 on "Load").
 const SAVE_PAGE = 0x3fe000;
-const RNG_SEED = 0x842c4;  // the game's random number seed in RAM: zero makes the next roll a visit
 // The games the module can play (p_init's argument). Only Plus Color is driven all the way through a link so far.
 export const GAME_PLUS_COLOR = 0, GAME_ID_L = 1, GAME_PS = 2;
 // The English P's keeps its Tamagotchi's character number (an index into the game's own list of 31, see ps-characters.js) in RAM here; it is sent to the other handheld in a link,
@@ -57,7 +56,7 @@ const PS_NAME_OFFSET = 0x5f;
 // block (friend 1's name at 0xAC). Found 28 November on the PC: CIPT written at 0xAC shows in FRIENDS; a friend made by an earlier link with a
 // pretend iD L (a copy of the board's file) carries that file's own name from 0x59. The game stores a short name centred ("  A  ").
 const IDL_NAME_OFFSET = 0x59;
-export function idlNameBytes(name) {
+function idlNameBytes(name) {
   const letters = String(name).toUpperCase().replace(/[^A-Z]/g, "").slice(0, 5);
   const left = Math.floor((5 - letters.length) / 2);
   const text = " ".repeat(left) + letters + " ".repeat(5 - left - letters.length);
@@ -254,12 +253,6 @@ export class Partner {
     this.timer = setInterval(() => this.tick(), TICK_MS);
   }
 
-  // After the game was taken somewhere in one go while the partner was already running (a later friend joining): the emulated time is far ahead of the wall clock now.
-  reanchor() {
-    this.wallStart = performance.now() / 1000;
-    this.emuStart = this.x.p_time();
-  }
-
   // IR bytes of the board's that were meant for another friend and so not passed to this one: they still count as traffic that keeps its link window open.
   // Bytes were withheld from this friend: the host was talking to another friend. A real handheld hears those frames too, and the game takes any frame from the host as
   // a sign the host is still there: its patience timer (a countdown in RAM, reloaded to 492 ticks, about 7 s) starts again. Without that, the friend the host dealt with
@@ -277,14 +270,6 @@ export class Partner {
 
   // True while the game is in its link exchange (it closes the window a few seconds after the infrared goes quiet).
   linkBusy() { return this.x.p_window_open() !== 0; }
-
-  // B on "Waiting..." starts the exchange, and the side that starts it is the one that visits: so the pretend Tamagotchi presses B and calls
-  // on the board's. (The game's random number seed is zeroed first so that the roll is a visit.)
-  startExchange() {
-    if (this.game === GAME_PLUS_COLOR) for (let address = RNG_SEED; address < RNG_SEED + 4; address++) this.x.p_poke(address, 0);
-    this.x.p_keys(2);
-    setTimeout(() => this.x.p_keys(0), 450);
-  }
 
   tick() {
     if (!this.running) return;

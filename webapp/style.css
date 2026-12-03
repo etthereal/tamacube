@@ -153,16 +153,15 @@ button.primary {
   font-weight: 700;
 }
 
-/* a button that cannot be pressed; in a browser that cannot reach the device the whole page is inert, and every button in it looks so */
-button:disabled,
-[inert] button {
+/* a button that cannot be pressed; in a browser that cannot reach the device every button in the page is off, and looks so */
+button:disabled {
   background: var(--panel);
   color: var(--quiet);
   font-weight: 400;
   cursor: default;
 }
 
-[inert] summary {
+.no-serial summary {
   color: var(--quiet);
   cursor: default;
 }
@@ -172,6 +171,42 @@ input[type="checkbox"],
 input[type="range"] {
   margin: 0;
   accent-color: var(--accent);
+}
+
+/* the slider: its track the quiet shade, so it shows on a window in dark as in light; its knob the menu yellow */
+input[type="range"] {
+  appearance: none;
+  background: none;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 0.25rem;
+  border-radius: var(--round);
+  background: var(--quiet);
+}
+
+input[type="range"]::-moz-range-track {
+  height: 0.25rem;
+  border-radius: var(--round);
+  background: var(--quiet);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 1rem;
+  height: 1rem;
+  margin-top: -0.375rem;   /* the knob's middle on the track's */
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 1rem;
+  height: 1rem;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
 }
 
 :focus-visible {
@@ -268,12 +303,10 @@ th {
   font-weight: 400;
 }
 
-/* one line per game: names cut short with "...", everything else kept on its line */
+/* one line per game; a name too long for its column goes on to a second line, so all of it can be read; everything else is kept on its line */
 td.name {
   max-width: 13rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 td.kind,
@@ -294,6 +327,42 @@ td.actions {
 td.actions button {
   padding: 0.25rem 0.75rem;
   font-size: var(--dense);
+}
+
+/* a narrow window: each game on two lines (its name and what it is, then its size and its buttons), so nothing is off to the right */
+@media (max-width: 42rem) {
+  #file-head {
+    display: none;
+  }
+
+  #files table,
+  #file-rows {
+    display: block;
+  }
+
+  #file-rows tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 1rem;
+  }
+
+  #file-rows td.kind,
+  #file-rows td.actions {
+    justify-self: end;
+  }
+
+  #file-rows tr + tr {
+    margin-top: 0.5rem;
+  }
+
+  #file-rows td {
+    padding-right: 0;
+  }
+
+  #file-rows td.name {
+    max-width: none;
+  }
 }
 
 /* Load DLC: three steps, each a group with its number in the legend */
@@ -468,7 +537,8 @@ summary {
 
 /* the windows: the panel shade on a dimmed page, their buttons and fields the page shade */
 dialog {
-  width: min(460px, calc(100vw - 2rem));
+  box-sizing: border-box;   /* the widths and the browser's own height limit count the padding: a window never outgrows the browser's */
+  width: min(508px, calc(100vw - 2rem));
   padding: 1.5rem;
   border: 0;
   border-radius: var(--round);
@@ -496,7 +566,7 @@ dialog button.primary {
 
 /* Manage borders, Make a border */
 #borders-dialog {
-  width: min(480px, calc(100vw - 2rem));
+  width: min(528px, calc(100vw - 2rem));
 }
 
 /* Manage borders: the names in a list that scrolls (a tick in front of each), the pressed one's picture beside it */
@@ -592,21 +662,32 @@ dialog .border-name.on {
 }
 
 #border-dialog {
-  width: min(540px, calc(100vw - 2rem));
+  width: min(588px, calc(100vw - 2rem));
 }
 
 #border-canvas {
   display: block;
   width: 100%;
-  max-width: 480px;
+  max-width: clamp(12rem, calc(100dvh - 27rem), 480px);   /* smaller in a low window, so the buttons under it stay in sight */
   aspect-ratio: 1;
   touch-action: none;
   cursor: grab;
   border-radius: var(--round);
 }
 
+/* the Picture field gives way in a narrow window, so the window never scrolls sideways */
+#border-dialog label {
+  max-width: 100%;
+  margin-right: 0;
+}
+
+#border-picture {
+  min-width: 0;
+}
+
 #border-zoom {
   width: 12rem;
+  height: 1.5rem;   /* room for a finger; the track itself stays thin */
 }
 
 footer {

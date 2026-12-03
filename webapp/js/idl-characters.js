@@ -26,7 +26,6 @@ export const IDL_CHARACTERS = {
     ["Onsenmoguratchi", ""], ["Shurikentchi", ""], ["Rubytchi", ""], ["Kizunatchi", ""],
   ],
 };
-export const IDL_NAMES = Object.values(IDL_CHARACTERS).flat().map(([name]) => name);
 
 // The game's own character numbers (the first byte of its save): 0..47 follow the wiki's Original Version list (babies, children, teens, adults: males
 // then females), checked against the game's sprites. 48..62 are fifteen more adults (from the other two versions) whose names are not matched yet.
