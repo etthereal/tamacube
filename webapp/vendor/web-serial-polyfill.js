@@ -99,30 +99,37 @@ class UsbEndpointUnderlyingSource {
      * @param {ReadableByteStreamController} controller
      */
     pull(controller) {
-        (async () => {
-            var _a;
-            let chunkSize;
-            if (controller.desiredSize) {
-                const d = controller.desiredSize / this.endpoint_.packetSize;
-                chunkSize = Math.ceil(d) * this.endpoint_.packetSize;
-            }
-            else {
-                chunkSize = this.endpoint_.packetSize;
-            }
-            try {
-                const result = await this.device_.transferIn(this.endpoint_.endpointNumber, chunkSize);
-                if (result.status != 'ok') {
-                    controller.error(`USB error: ${result.status}`);
+        // Changed for Tamacube (3 December 2026): the ESP32-S3's own USB port sometimes answers a read with an empty packet. The original
+        // enqueued it, and an empty chunk makes the stream throw ("chunk is empty"), which ended all reading. Empty packets are now skipped
+        // and the read is asked for again, and the read is returned, so one transfer runs at a time.
+        return (async () => {
+            for (;;) {
+                let chunkSize;
+                if (controller.desiredSize) {
+                    const d = controller.desiredSize / this.endpoint_.packetSize;
+                    chunkSize = Math.ceil(d) * this.endpoint_.packetSize;
+                }
+                else {
+                    chunkSize = this.endpoint_.packetSize;
+                }
+                try {
+                    const result = await this.device_.transferIn(this.endpoint_.endpointNumber, chunkSize);
+                    if (result.status != 'ok') {
+                        controller.error(`USB error: ${result.status}`);
+                        this.onError_();
+                        return;
+                    }
+                    if (result.data && result.data.byteLength > 0) {
+                        const chunk = new Uint8Array(result.data.buffer, result.data.byteOffset, result.data.byteLength);
+                        controller.enqueue(chunk);
+                        return;
+                    }
+                }
+                catch (error) {
+                    controller.error(error.toString());
                     this.onError_();
+                    return;
                 }
-                if ((_a = result.data) === null || _a === void 0 ? void 0 : _a.buffer) {
-                    const chunk = new Uint8Array(result.data.buffer, result.data.byteOffset, result.data.byteLength);
-                    controller.enqueue(chunk);
-                }
-            }
-            catch (error) {
-                controller.error(error.toString());
-                this.onError_();
             }
         })();
     }
