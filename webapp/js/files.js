@@ -21,8 +21,11 @@ const locked = () => state.busy || state.linking;
 // A browser without Web Serial (Safari, a Firefox before 151, most phones) cannot reach the device at all: the page says so at once, in a banner at its
 // top, and nothing in its parts can be pressed: the buttons are grey (the owner, 2 December). The tabs still turn, so the page can be
 // read. ?noserial shows the page as such a browser sees it.
+// Chrome on Android has Web Serial (since 148) but finds Bluetooth ports only, no USB ones, so its connect window is always empty:
+// it counts as such a browser too (the owner tried a phone, 3 December).
 export const NO_SERIAL = "This browser cannot connect to the device. Use Chrome or Edge on a computer.";
-export const noSerial = params.has("noserial") || (!("serial" in navigator) && !params.has("fake"));
+const android = /Android/i.test(navigator.userAgent) || navigator.userAgentData?.platform === "Android";
+export const noSerial = params.has("noserial") || ((!("serial" in navigator) || android) && !params.has("fake"));
 $("browser-banner").textContent = NO_SERIAL;
 $("browser-banner").hidden = !noSerial;
 document.querySelector("main").inert = noSerial;   // (style.css greys what is inert; the checks further down stay for a browser too old to know the word)
