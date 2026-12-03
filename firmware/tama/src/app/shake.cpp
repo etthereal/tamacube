@@ -355,15 +355,19 @@ void shakeShootNow() {
 }
 
 // ---- the tutorial's Shake page: the owner shakes it a few times, the limit is set from how hard ------------------------------------
-// Each movement over CAL_FLOOR_G counts once, at its strongest, when it is over (back under 1.3 g, as the movement log above). After
-// SHAKE_CALIBRATE_MOVES of them the limit is 70 % of their middle strength, held between LOWEST_PEAK_G and HIGHEST_PEAK_G: a hard
-// shaker's limit goes up (fewer screenshots by accident), a gentle one's comes down to where their shakes reach.
+// A shake counts once, at its strongest, when it is over: it went over CAL_FLOOR_G, and then the board was held still (between 0.7 and
+// 1.3 g; lying still reads 1.0) for CAL_PAUSE_MS. A shake by hand passes through 1 g between its strokes, but only for a moment, so one
+// shake is one dot. (Counted as soon as each stroke ended, one shake filled all three dots at once: the owner, 3 December, "shake, then
+// pause".) After SHAKE_CALIBRATE_MOVES of them the limit is 70 % of their middle strength, held between LOWEST_PEAK_G and HIGHEST_PEAK_G:
+// a hard shaker's limit goes up (fewer screenshots by accident), a gentle one's comes down to where their shakes reach.
 namespace {
 constexpr float CAL_FLOOR_G = 1.8f, CAL_SHARE = 0.7f;
+constexpr float CAL_STILL_LOW_G = 0.7f, CAL_STILL_HIGH_G = 1.3f;
+constexpr uint32_t CAL_PAUSE_MS = 600;   // held still this long after a shake: the shake is over
 constexpr uint32_t CAL_SETTLE_MS = 100;  // the first readings after the sensor wakes are not settled yet: not counted
 float calTops[SHAKE_CALIBRATE_MOVES], calTop = 0;
 int calCount = 0;
-uint32_t calStartMs = 0;
+uint32_t calStartMs = 0, calStillSinceMs = 0;
 bool calOn = false;
 
 void calibrateKeep() {
@@ -387,6 +391,7 @@ void calibrateKeep() {
 void shakeCalibrateBegin() {
   calCount = 0;
   calTop = 0;
+  calStillSinceMs = 0;
   calOn = chipFound();
   if (!calOn)
     return;
@@ -403,11 +408,17 @@ int shakeCalibrateStep() {
   float g;
   if (ms - calStartMs < CAL_SETTLE_MS || !readStrength(&g))
     return calCount;
-  if (g > CAL_FLOOR_G && g > calTop) {
+  if (g > CAL_FLOOR_G && g > calTop)
     calTop = g;
-  } else if (calTop > 0 && g < 1.3f) {
+  if (g < CAL_STILL_LOW_G || g > CAL_STILL_HIGH_G) {  // moving: the pause starts again
+    calStillSinceMs = 0;
+    return calCount;
+  }
+  if (!calStillSinceMs)
+    calStillSinceMs = ms;
+  if (calTop > 0 && ms - calStillSinceMs >= CAL_PAUSE_MS) {
     calTops[calCount++] = calTop;
-    Serial.printf("[shake] calibration: movement %d of %d, %.1f g\n", calCount, SHAKE_CALIBRATE_MOVES, calTop);
+    Serial.printf("[shake] calibration: shake %d of %d, %.1f g\n", calCount, SHAKE_CALIBRATE_MOVES, calTop);
     calTop = 0;
     if (calCount == SHAKE_CALIBRATE_MOVES)
       calibrateKeep();
