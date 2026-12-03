@@ -15,7 +15,8 @@ bool bezelOn = false;
 uint32_t bezelDraws = 0;
 
 // The borders the firmware drew itself until 26 November, by their old numbers: a game that had one finds the card file of that name
-// (the project's borders/ folder holds them, one .bdr file each, made from the old drawing code). The board has no border of its own any more.
+// (one .bdr file each, made from the old drawing code; the project's borders/ folder held them all until 2 December and now keeps Cow).
+// The board has no border of its own any more.
 static const char *const BUILT_IN_NAMES[] = {"None",       "Shell",    "Candy",    "Hearts",   "Clouds",     "Stars",
                                              "Bubbles",    "Strawberry", "Paws", "Egg Pink", "Egg Mint",   "Egg Lime",
                                              "Egg Blue",   "Egg Purple", "Egg Yellow", "Friends", "Cow"};
