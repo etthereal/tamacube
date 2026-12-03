@@ -532,6 +532,16 @@ static void hidePainting(bool hide) {
   paintHidden = false;
 }
 
+// A menu closing over a classic game or the Tama-Go: the screen is cleared and the shell and the picture painted again, and on the lit
+// panel that was seen being drawn (the user, 3 December, leaving a menu over the Angel). It is painted out of sight as a screen coming
+// on is: the brightness to nothing now, before the clearing, and back once the whole picture is there (renderLcd, comingOn).
+void displayResumeOutOfSight() {
+  if (!(game.isTamago || game.isE0c6) || !panelOn() || webSession)
+    return;
+  monoPaintedDark = true;
+  hidePainting(true);
+}
+
 // The game's screen is lit and its picture is on the panel (not: lit, and the painting still to come or under way).
 bool displayPictureLit() {
   if (paintHidden)

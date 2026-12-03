@@ -273,6 +273,7 @@ void lifecycleResume() {
   // The game comes back at once; a key still held from closing the menu counts again once let go. C closes it by its hold, B by the
   // menu's Back row or by picking the running game in the list (24 November: only C was held back, and that B pressed B in the game).
   buttonsSwallowUntilReleased(KEY_A | KEY_B | KEY_C);
+  displayResumeOutOfSight();  // classic games and the Tama-Go: shown when whole, not drawn before the eyes
   gfx->fillScreen(RGB565_BLACK);
   bezelDirty = true;
   emuReanchorClock();
