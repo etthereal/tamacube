@@ -2,7 +2,7 @@
 // asks for one. The running game is saved first when the board can do that and confirms it. Settings and saves in the chip are never erased.
 // A device that already has this release's version is left alone unless the owner says otherwise, and only the parts of the chip that differ from
 // the release are written (each part's checksum read from the chip first): reinstalling the same thing restarted it and rewrote it all (26 November).
-import { page, latestRelease, openOn, releasePort, pickPort, showConnection, NO_SERIAL, noSerial } from "./files.js";
+import { page, latestRelease, openOn, releasePort, pickPort, portAgain, showConnection, NO_SERIAL, noSerial } from "./files.js";
 import { fetchImage, offsetOf } from "./updates.js";
 import { compareVersions } from "./board.js";
 import { md5 } from "./checksums.js";
@@ -142,6 +142,7 @@ async function install() {
     say(`Installed version ${manifest.version}. The device is restarting...`);
     await new Promise((resolve) => setTimeout(resolve, 3000));
     try {
+      port = await portAgain(port);
       await openOn(port, { plain: true, seconds: 25 });
       say(`Installed version ${manifest.version}.`);
     } catch (error) {
