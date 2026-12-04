@@ -4,13 +4,6 @@
 
 ## Supported handhelds
 
-- Tamagotchi P1, P2
-- Tamagotchi Angel
-- Morino (Mori de Hakken), Umino (Umi de Hakken)
-- Genjintchi, Mothra
-- Tamaotch
-- Tama-Go
-- Tamagotchi Friends
 - Tamagotchi Plus Color, Hexagontchi
 - Tamagotchi iD, iD Melody
 - Tamagotchi iD L (Japanese and English), iD L Spacey, iD L 15th
@@ -18,18 +11,23 @@
 - Tamagotchi P's
 - Tamagotchi Meets: Fairy, Magic, Pastel, Sanrio, Fantasy, Sweets
 - Tamagotchi On: Fairy, Magic, Wonder Garden
-- Tamagotchi Smart
-- Tamagotchi Pix, Pix Party
+- Tamagotchi P1, P2
+- Tamagotchi Angel
+- Morino, Umino
+- Genjintchi, Mothra
+- Tamaotch
+- Tama-Go
+- Tamagotchi Friends
 
-No ROMs are included: you need dumps of handhelds you own.
+No ROMs are included.
 
 ## Installing
 
 The easiest way is the web app, in Chrome or Edge on a computer:
 
-1. Plug the board in with a USB cable.
-2. Open the web app and press **Install Tamacube**. Your saves and settings are kept.
-3. Use **Add your games** to put your ROMs on the microSD card (FAT32).
+1. Plug the board in with a USB-C cable.
+2. Open the web app and press **Install Tamacube**. 
+3. Use **Add your games** to put your ROMs on the microSD card. We recommend size 8-16GB microSD card and they must be formatted in FAT32.
 
 To run the web app yourself: `python webapp/serve.py`, then open http://127.0.0.1:8210. More in [`webapp/README.md`](webapp/README.md).
 
@@ -38,16 +36,25 @@ the ROMs from `roms/` to the card. Which file is which handheld: [`roms/README.m
 
 ## Using it
 
-The keys along the top are **A** (left), **B** (middle, also power) and **C** (right).
+There's three buttons on the waveshare, and they're coded to be as similar to the Tamagotchi as they can be.
+
+**A** (left), **B** (middle, also power) and **C** (right).
 
 - **Hold C** in a game to open the menu. It has *Game selection*, *Settings* (screen, brightness, volume, border, menu colour,
   shake screenshot, screen direction) and *Power off*.
 - In the menu, **A** goes down, **B** selects, **C** goes up and holding **C** goes back.
-- **Power off** saves first. Press **B** to turn it back on and the game carries on where it was.
-- **Shake the board twice** to take a screenshot. It is saved on the card as `/screenshots/<game>_0001.png`.
-- Games are saved inside their ROM file on the card, the same as the real toy.
+- **Power off** will always save your current Tamagotchis state. A single **B** press will turn it back on.
+- **Shake the board twice** to take a screenshot. It is saved on the card as `/screenshots/<game>_0001.png`. You can remove these by utilizing the "Load files via USB" setting. 
 
-The Meets connects to the Mixing Meets app over Bluetooth, and two boards can link over Wi-Fi for games that have a link.
+## Additional features
+
+- Meets/ON can connect to mixing-meets and mymeets. Only the official applications for mixing-meets has been tested. Marriage (up to 25 generations), item transfer and gotchi transfer has been tested. 
+- 4U/4U+ supports NFC touch spots by replacing the NFC requirement with a touch requirement instead. This can be turned on/off as needed in settings.
+- All color models can have their DLC added to the device (via the webapp) and installed directly without any wifi/bluetooth required. Meets/ON are excluded from this to respect mymeets + mixing meets development.
+- Tama-go figures can be added to the device and utilized in play.
+- The tamagotchi Angel has a "speed up" that just speeds up menuing. This is not implemented in all classic models, but this makes the Angel less of a pain in the ass to play.
+- 
+
 
 ## Building from source
 
@@ -63,13 +70,14 @@ layout: [`docs/HARDWARE.md`](docs/HARDWARE.md). Serial commands: [`docs/SERIAL.m
 
 ## Troubleshooting
 
-- **The board won't connect to the installer:** close any serial monitor, unplug it, hold **A** (BOOT) while plugging it back in, try again.
-- **"No microSD card found":** use a FAT32 card, not exFAT, and push it in until it clicks.
+- **"No microSD card found":** use a FAT32 card, not exFAT, and push it in until it clicks. If this continues, ensure the microSD card isn't corrupted.
 - **The picture is upside down:** menu, *Screen direction*.
+- **USB removed before installation done:** Refresh your page and plug the board back in to start the installation process again.
+- **The device won't connect to the installer:** close any serial monitor and unplug it. Turn it off (menu, Power off). Hold A and plug it back in, then try again.
+- **The device isn't showing as an option to connect to the installer:** Ensure there are no other applications using the serial monitor. If you're unsure, restart your computer. If it still does not show, try another USB-C cable and ensure you're using Chrome or Edge. Firefox works, but requires the latest version.
 
 ## Credits and licence
 
-The emulator code is GPL-3.0 and contains tamaemu by maragotchi; see [`NOTICE.md`](NOTICE.md). The Smart app is built from code
-generated from your own Smart dump, so it is not in `prebuilt/`.
+The emulator code is GPL-3.0 and contains tamaemu by maragotchi; see [`NOTICE.md`](NOTICE.md). 
 
 Logo designed by [Squalius-cephalus](https://github.com/Squalius-cephalus).
