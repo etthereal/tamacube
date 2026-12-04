@@ -38,6 +38,22 @@ constexpr uint32_t HOLD_MUTE_SAMPLES = AUDIO_RATE / 16;  // 62 ms
 // for a second, their pitch is unchanged.
 constexpr double CATCH_UP_FROM = 0.005, CATCH_UP_GAIN = 0.8, CATCH_UP_MAX = 0.08;
 
+// The 4U: a sound waits for the game instead of being stretched (4 December). After a key press that redraws the screen the device
+// needs a moment longer than the toy did: the game is behind real time for about a tenth of a second and then catches up. The output
+// held whatever was sounding for as long as the game was behind at all (the 40 ms it keeps behind the game were never drawn on), so
+// the chime that goes with the press came out stretched (the door list). On the 4U, with its screen on:
+//  - the output draws on those 40 ms: it keeps real time's pace and holds only when it has come within FOLLOW_KEEP of the game;
+//  - a sound that starts after a silence while the game is behind waits, silent, until the game is catching up again or enough
+//    of it is there, and then plays in one piece, that much later;
+//  - in a silence the output goes straight back to its place 40 ms behind real time.
+// (The other half is in emulation.cpp, keyLead: after a key press the game may run ahead of real time for a moment.)
+constexpr double FOLLOW_KEEP = 0.004;
+constexpr uint32_t NEW_SOUND_QUIET = AUDIO_RATE * 7 / 100;        // no tone for 70 ms: what comes next is a new sound, not a tune's next note
+constexpr double GAME_BEHIND = 0.015, GAME_RECOVERING = 0.015;  // behind real time by more than this / back by this much from its worst
+constexpr double WAIT_ENOUGH = 0.10;                            // this much of the game ahead of the output: no need to wait longer
+constexpr int WAIT_MAX_BLOCKS = 36;                             // 192 ms
+static volatile bool soundWaitsForGame = true;                  // serial '>' switches it off and on, to compare by ear
+
 static I2SClass i2s;
 static bool codecOk = false;
 
@@ -148,11 +164,11 @@ void eventLogPrint() {
 // Moves the output clock towards (emulated time - margin). With the handheld's screen on the sound follows 40 ms
 // behind the emulator (key clicks must feel instant). With the screen off nobody watches for sync and the emulated clock
 // runs lumpy, so it follows 400 ms behind and alarms play evenly instead of stuttering.
+static bool quickFollow = false;  // following at the short distance (the handheld's screen is on)
 static double syncClock(double *target) {
   const double now = externalClock ? externalClock() : E->emu_secs;
   // The short follow-distance (screen on) is taken up only while no sound is pending: the screen lighting for an attention call
   // would otherwise jump the output clock forward over the first notes of the call (each jump cuts the note it lands on short).
-  static bool quickFollow = false;
   bool tookUpQuick = false;
   if (!panelOn()) {
     quickFollow = false;
@@ -215,6 +231,45 @@ static void applyToneEvents(uint32_t written) {
   }
 }
 
+// The 4U (see FOLLOW_KEEP): is a new sound due in the coming block while the game is behind real time? Then that block is silence and
+// the sound waits. `behindReal` is how far the game is behind real time, `now` the game's time.
+static uint32_t quietSamples = 0;  // output samples since a tone last sounded
+static bool newSoundWaits(double now, double behindReal, uint32_t written) {
+  static bool waiting = false;
+  static double worst = 0;
+  static int blocks = 0;
+  if (!waiting) {
+    if (toneOn || quietSamples < NEW_SOUND_QUIET || behindReal <= GAME_BEHIND || now - clockSeconds >= WAIT_ENOUGH)
+      return false;
+    const double due = clockSeconds + (double)BLOCK_SAMPLES / AUDIO_RATE;
+    bool soundDue = false;
+    for (uint32_t i = nextEvent; i != written && i - nextEvent < 4 && !soundDue; i++) {
+      const auto *ev = &E->tone_ev[i % TONE_EV_N];
+      if (ev->t > due)
+        break;
+      soundDue = ev->on;
+    }
+    if (!soundDue)
+      return false;
+    waiting = true;
+    worst = behindReal;
+    blocks = 0;
+    audioStats.waits++;
+  }
+  worst = max(worst, behindReal);
+  if (behindReal <= GAME_BEHIND || behindReal <= worst - GAME_RECOVERING || now - clockSeconds >= WAIT_ENOUGH || ++blocks > WAIT_MAX_BLOCKS) {
+    waiting = false;
+    quietSamples = 0;  // this sound has had its wait
+    return false;
+  }
+  return true;
+}
+
+void audioToggleSoundWaits() {
+  soundWaitsForGame = !soundWaitsForGame;
+  Serial.printf("[audio] 4U: a sound waits for the game: %s\n", soundWaitsForGame ? "on" : "off");
+}
+
 // One sample of the game's square wave. The game sets loudness with the pulse width: the strength of a rectangular
 // wave's fundamental is proportional to sin(pi * duty), so 50% is full volume and very narrow or wide pulses are quiet.
 static float gameSample() {
@@ -257,7 +312,6 @@ static void audioTask(void *) {
   for (;;) {
     double target;
     const double now = syncClock(&target);
-    (void)now;
     const uint32_t written = E->tone_ev_w;
     if (written - nextEvent > TONE_EV_N)
       nextEvent = written - TONE_EV_N / 2;
@@ -266,13 +320,29 @@ static void audioTask(void *) {
     // interrupt), and chasing that played the P's start-up tune about 6 % quick (20 November). The catch-up is for the output falling
     // behind after a hold. The other games' clocks are real time already.
     double behind = target - clockSeconds;
+    double limit = target;  // the output clock is never moved past this
+    bool waiting = false;   // this block is silence: a new sound waits for the game (the 4U)
     if (!externalClock && !game.isTamago && !game.isE0c6 && !game.isMeets) {
-      const double wallTarget = (double)(esp_timer_get_time() - emuT0Us) / 1e6 - 0.04;
+      const double wallNow = (double)(esp_timer_get_time() - emuT0Us) / 1e6, wallTarget = wallNow - 0.04;
+      if (soundWaitsForGame && quickFollow && E->dev.nfc_pn512) {
+        // In a silence the output goes straight back to its place: after a wait it is late by as long as it waited, and at the catch-up's
+        // pace the next sounds would all start late for a second or two.
+        if (!toneOn && nextEvent == written && quietSamples >= NEW_SOUND_QUIET && min(target, wallTarget) > clockSeconds)
+          clockSeconds = min(target, wallTarget);
+        limit = max(target, min(now - FOLLOW_KEEP, wallTarget));
+        waiting = newSoundWaits(now, wallNow - now, written);
+      }
       behind = min(behind, wallTarget - clockSeconds);
     }
     const double step = (1.0 + (behind > CATCH_UP_FROM ? min(CATCH_UP_MAX, (behind - CATCH_UP_FROM) * CATCH_UP_GAIN) : 0.0)) / AUDIO_RATE;
+    static uint32_t waitRun = 0;
     for (int i = 0; i < BLOCK_SAMPLES; i++) {
-      applyToneEvents(written);
+      if (!waiting)
+        applyToneEvents(written);
+      if (toneOn)
+        quietSamples = 0;
+      else if (quietSamples < 0x7FFFFFFF)
+        quietSamples++;
       if (jingleRequested) {
         jingleRequested = false;
         jingleStep = 0;
@@ -288,9 +358,16 @@ static void audioTask(void *) {
       const float o = volumeOff ? 0.0f : constrain(hpOut * AMPLITUDE * PIEZO_GAIN, -30000.0f, 30000.0f);
       stereo[2 * i] = stereo[2 * i + 1] = (int16_t)o;
 
-      if (clockSeconds + 1.0 / AUDIO_RATE <= target) {
-        clockSeconds = min(clockSeconds + step, target);
+      if (waiting) {
+        audioStats.waitSamples++;
+        if (++waitRun > audioStats.waitMax)
+          audioStats.waitMax = waitRun;
+      } else if (clockSeconds + 1.0 / AUDIO_RATE <= limit) {
+        clockSeconds = min(clockSeconds + step, limit);
         audioStats.holdRun = 0;
+        waitRun = 0;
+        if (clockSeconds > target)
+          audioStats.reserveSamples++;
       } else {  // hold when the emulator is behind (a held tone = a stretched note)
         audioStats.holdSamples++;
         if (toneOn)

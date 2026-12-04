@@ -7,6 +7,8 @@
 #include "../core/linkff.h"
 #include "../core/psspin.h"
 #include "../core/nfcspin.h"
+#include "../core/keywait.h"
+#include "../core/tunewait.h"
 #include "../core/recsearch.h"
 #include "audio.h"
 #include "battery_meter.h"
@@ -725,6 +727,9 @@ static void stepOnce(bool traced) {
     return;
   if (game.isIdlFamily && idleDetector.armed && E->pc == idleDetector.cand_pc)
     idle_visit(E, &idleDetector);
+  // The 4U's wait on every key press and its wait for a tune's end: their rounds up to the next tick pass (core/keywait.h, core/tunewait.h)
+  if (!lw.fast && (keywait_step(E, TICK_CYCLES) || tunewait_step(E, TICK_CYCLES)))
+    return;
   if (traced) {
     const uint32_t c0 = esp_cpu_get_cycle_count();
     cpu_step(E);
@@ -856,12 +861,40 @@ static void followGameBacklight() {
   }
 }
 
+// The 4U: after a key press the game may run ahead of real time for a moment (4 December). The sound comes out 40 ms behind real
+// time however far ahead the game is, so what the game works out early costs no delay; and the chime that goes with a press is then
+// all there before the redraw that follows holds the game up (the door list: its redraw starts 70 ms after the press, under the
+// chime's third note, and the device needs longer for it than the toy did). The lead is given back within a quarter of a second: a
+// key pressed while the game is still ahead gets its beep that much later.
+constexpr double KEY_LEAD_S = 0.08, KEY_LEAD_HOLD_S = 0.10, KEY_LEAD_GIVE_BACK = 0.5;  // up to 80 ms for 0.10 s, then back at half of real time
+static uint64_t keyLeadFromUs = 0;
+static bool keyLeadOn = true;
+static uint32_t keyLeads = 0;
+static double keyLead(uint64_t nowUs) {
+  if (!keyLeadFromUs || !keyLeadOn || lw.open || E->link)
+    return 0;
+  const double since = (double)(nowUs - keyLeadFromUs) / 1e6;
+  const double lead = since < KEY_LEAD_HOLD_S ? KEY_LEAD_S : KEY_LEAD_S - (since - KEY_LEAD_HOLD_S) * KEY_LEAD_GIVE_BACK;
+  if (lead <= 0)
+    keyLeadFromUs = 0;
+  return lead > 0 ? lead : 0;
+}
+void emulationToggleKeyLead() {
+  keyLeadOn = !keyLeadOn;
+  Serial.print("[emu] 4U: the game may run ahead after a key press: ");
+  Serial.println(keyLeadOn ? "on" : "off");
+}
+
 static void pollKeys(uint64_t nowUs) {
   uint8_t pressed;
   if (buttonsPoll(&pressed)) {
     Serial.print("[btn] mask=");
     Serial.println(buttonsHeld());
     eventLogKeys(buttonsHeld());
+  }
+  if (pressed && E->dev.nfc_pn512) {
+    keyLeadFromUs = esp_timer_get_time();
+    keyLeads++;
   }
   if (!game.isIdlFamily && (pressed & (KEY_A | KEY_C)))
     audioKeyPressed();
@@ -916,6 +949,14 @@ static void printStats(uint32_t ms, uint64_t nowUs) {
     Serial.printf("   nfc spin: ticks passed %u, loops stilled %u (compared %u), answer waits %u, delays %u\n", (unsigned)nfcspin.ticks_skipped,
                   (unsigned)nfcspin.arms, (unsigned)nfcspin.shots, (unsigned)nfcspin.wait_skips, (unsigned)nfcspin.delay_skips);
     nfcspin.ticks_skipped = nfcspin.arms = nfcspin.shots = nfcspin.wait_skips = nfcspin.delay_skips = 0;
+  }
+  if (keywait.skipped) {
+    Serial.printf("   key wait: %u skips, %u rounds passed\n", (unsigned)keywait.entered, (unsigned)keywait.skipped);
+    keywait.entered = keywait.skipped = 0;
+  }
+  if (tunewait.skipped) {
+    Serial.printf("   tune wait: %u skips, %u rounds passed\n", (unsigned)tunewait.entered, (unsigned)tunewait.skipped);
+    tunewait.entered = tunewait.skipped = 0;
   }
   if (flashCalls) {
     Serial.printf("   flash writes mode %d calls %u words %u ok %u bad %u\n", flashMode, (unsigned)flashCalls, (unsigned)flashWords,
@@ -978,12 +1019,12 @@ void emulationLoop() {
     displayPushStart(pettingNeedsFullRedraw());
   }
   const uint32_t tickCycles = lw.fast ? TICK_CYCLES_LINK : TICK_CYCLES;
-  runCpu(wall, tickCycles, sliceEnd);
+  runCpu(wall + keyLead(nowUs), tickCycles, sliceEnd);
   uint64_t waitedUs = 0;
   while (displayPushBusy()) {
     const uint64_t t = esp_timer_get_time();
     noteGameTurn(t);
-    const double wallNow = lw.open ? wall : (t - emuT0Us) / 1e6, before = E->emu_secs;
+    const double wallNow = lw.open ? wall : (t - emuT0Us) / 1e6 + keyLead(t), before = E->emu_secs;
     if (!E->stopped && before < wallNow)
       runCpu(wallNow, tickCycles, t + PUSH_WAIT_SLICE_US);
     if (E->emu_secs == before) {  // caught up, or held for the link partner: nothing to run
@@ -1140,8 +1181,15 @@ void emulationBegin() {
     const int loops = nfcspin_init(E, !strcmp(E->dev.name, "4u") ? NFC_DRIVER_4UP : NFC_DRIVER_4U, nfcSpinMemory);
     Serial.printf("[spin] NFC driver: %s, answer wait at %08x, %d polling loops\n", nfcspin.enabled ? "found" : "NOT FOUND (it runs as it is)",
                   (unsigned)nfcspin.wait_pc, loops);
+    if (keywait_init(E))
+      Serial.printf("[spin] 4U key waits are fast-forwarded (loops at %08x, %08x, %08x)\n", (unsigned)keywait.head[0], (unsigned)keywait.head[1],
+                    (unsigned)keywait.head[2]);
+    if (tunewait_init(E))
+      Serial.printf("[spin] 4U tune wait is fast-forwarded (loop at %08x, flag %06x)\n", (unsigned)tunewait.head, (unsigned)tunewait.flag);
   } else {
     nfcspin.enabled = 0;
+    memset(&keywait, 0, sizeof keywait);  // (their loop addresses are the last 4U's)
+    memset(&tunewait, 0, sizeof tunewait);
   }
   findRecordSearch();
   hle_big_cyc = 0;
@@ -1173,6 +1221,14 @@ void emulationPsSpinToggle() {  // with the generic spin switch (serial 's'): th
     nfcspin.enabled = !nfcspin.enabled;
     nfcspin.at = nfcspin.armed = nfcspin.in_irq = 0;
     Serial.println(nfcspin.enabled ? "[spin] 4U NFC loops skipped" : "[spin] 4U NFC loops run as they are");
+  }
+  if (keywait.count) {  // and the 4U's key waits
+    keywait.enabled = !keywait.enabled;
+    Serial.println(keywait.enabled ? "[spin] 4U key waits fast-forwarded" : "[spin] 4U key waits run as they are");
+  }
+  if (tunewait.found) {  // and its wait for a tune's end
+    tunewait.enabled = !tunewait.enabled;
+    Serial.println(tunewait.enabled ? "[spin] 4U tune wait fast-forwarded" : "[spin] 4U tune wait runs as it is");
   }
 }
 
@@ -1245,6 +1301,9 @@ void emulationPrintLinkReport() {
                 (unsigned long)irg_late_max_us, (unsigned long)irg_late_span, (unsigned long)irg_late_pc,
                 (unsigned long)irg_late_hz);
   Serial.println();
+  Serial.printf("[aud] 4U: key presses that let the game run ahead=%lu, sounds that waited for the game=%lu (in all %lu ms, longest %lu ms), played out of the 40 ms in hand=%lu smp\n",
+                (unsigned long)keyLeads, (unsigned long)audioStats.waits, (unsigned long)(audioStats.waitSamples / 48), (unsigned long)(audioStats.waitMax / 48),
+                (unsigned long)audioStats.reserveSamples);
   if (E->link) {
     char text[400];
     link_elastic_dbg(E->link, text, sizeof text);
