@@ -243,7 +243,9 @@ function show() {
   if (!connected || !state.listing) return;
   drawDevices();
   const g = state.game && GAMES[state.game];
-  const playing = state.listing.nowPlaying || "";
+  const path = (state.listing.nowPlayingPath || "").toLowerCase();
+  const file = path && state.listing.files.find((f) => f.path.toLowerCase() === path);
+  const playing = (file && file.game) || state.listing.nowPlaying || "";   // the game's name as the game list gives it, else the file's
   $("dlc-game").textContent = state.playing ? "" : playing ? `Your device is playing ${playing}, which has no downloads. You can still add them for another game.` : "";
   $("dlc-pick").disabled = !g;
   $("dlc-what").textContent = g ? `Takes ${g.what}. In a folder, the folders inside it are looked through too.` : "Choose a Tamagotchi first.";

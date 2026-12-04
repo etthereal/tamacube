@@ -4,6 +4,7 @@
 import { SerialLink } from "./serial-link.js";
 import { Board, compareVersions } from "./board.js";
 import { loadConfig, loadSource, fetchManifest } from "./updates.js";
+import { serial as usbSerial } from "../vendor/web-serial-polyfill.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -16,16 +17,37 @@ const COMPANION_ENDINGS = [".sav", ".sav2", ".sav.old", ".sav2.old", ".sav.old2"
 // The multiplayer (multiplayer.js) is told about the connection through events, and says when a link is running.
 const tell = (name, detail) => window.dispatchEvent(new CustomEvent("tamacube:" + name, { detail }));
 window.addEventListener("tamacube:linkstate", (event) => { state.linking = !!event.detail; render(); });
-const locked = () => state.busy || state.linking;
+const locked = () => state.busy || state.linking || noSerial;
 
 // A browser without Web Serial (Safari, a Firefox before 151, most phones) cannot reach the device at all: the page says so at once, in a banner at its
 // top, and nothing in its parts can be pressed: the buttons are grey (the owner, 2 December). The tabs still turn, so the page can be
 // read. ?noserial shows the page as such a browser sees it.
-export const NO_SERIAL = "This browser cannot connect to the device. Use Chrome or Edge on a computer.";
-export const noSerial = params.has("noserial") || (!("serial" in navigator) && !params.has("fake"));
+// Chrome on Android has Web Serial (since 148) but finds Bluetooth ports only, no USB ones, so its connect window is always empty (the owner
+// tried a phone, 3 December). There the page reaches the device through WebUSB instead: Google's web-serial-polyfill opens the chip's own USB
+// port (a plain USB serial device, CDC-ACM) and hands back an object that works like a Web Serial port. An Android browser without WebUSB
+// (Firefox) cannot connect at all.
+export const NO_SERIAL = "This browser cannot connect to the device. Use Chrome or Edge on a computer, or Chrome on Android.";
+// Chrome's "Desktop site" (the default on Android tablets) calls itself Linux instead: a Linux browser, not a Chromebook, whose only pointer
+// is a touch screen is taken for Android too.
+const ua = navigator.userAgent;
+const android = /Android/i.test(ua) || navigator.userAgentData?.platform === "Android"
+  || (/Linux/.test(ua) && !/CrOS/.test(ua) && navigator.maxTouchPoints > 0 && matchMedia("(pointer: coarse)").matches);
+export const viaUsb = android && "usb" in navigator;
+const serialApi = viaUsb ? usbSerial : !android && "serial" in navigator ? navigator.serial : null;
+export const noSerial = params.has("noserial") || (!serialApi && !params.has("fake"));
 $("browser-banner").textContent = NO_SERIAL;
 $("browser-banner").hidden = !noSerial;
-document.querySelector("main").inert = noSerial;   // (style.css greys what is inert; the checks further down stay for a browser too old to know the word)
+// (Not `inert`: that also takes the page's words away from a screen reader. The buttons and fields are off, which greys them; the words stay.)
+if (noSerial) {
+  const main = document.querySelector("main");
+  main.classList.add("no-serial");
+  main.querySelectorAll("button, input").forEach((control) => { control.disabled = true; });
+  main.querySelectorAll("summary").forEach((summary) => {
+    summary.setAttribute("aria-disabled", "true");
+    summary.tabIndex = -1;
+    summary.addEventListener("click", (event) => event.preventDefault());
+  });
+}
 
 // For install.js.
 export const page = {
@@ -97,7 +119,7 @@ function showBar() {
   if (!frame) frame = requestAnimationFrame(drawBar);
 }
 // label: what the bar says it is doing ("Uploading"), from the job's own text without its dots.
-export function startProgress(where = place, label = "Working") {
+function startProgress(where = place, label = "Working") {
   clearTimeout(hideTimer);
   document.querySelectorAll(".work").forEach((bar) => { bar.hidden = true; });
   barPlace = where;
@@ -115,7 +137,7 @@ export function startProgress(where = place, label = "Working") {
 }
 // The page works on its own again (or does the next thing): the bar says so and creeps on.
 // fraction: where the bar is now; upTo: how far it may creep while this step runs (both 0..1).
-export function progressStep(label, fraction, upTo) {
+function progressStep(label, fraction, upTo) {
   if (!barRunning) return;
   barLabel = label;
   setProgress(label, fraction, upTo);
@@ -129,7 +151,7 @@ export function setProgress(text, fraction, upTo) {
 }
 // done: false when the job did not get there (not connected, an error): the bar stops and goes at once, the red message says why.
 // Returns a promise that resolves when the bar has reached 100 % (at once when it stops): what was loaded is shown then.
-export function endProgress(done = true) {
+function endProgress(done = true) {
   clearInterval(creep);
   creep = null;
   barRunning = false;
@@ -281,10 +303,13 @@ async function refresh() {
   } catch (error) {
     if (!state.board.waitingForRom) throw error;
     state.entries = [];   // a board with no game yet: without a card it has nothing to list
-    noCard = /no memory card/.test(error.message);
+    noCard = /no microSD card/.test(error.message);
   }
   stepBar(0.75, 0.95);
   const listing = await state.board.list();
+  // The device did not send its game list (the card's files came, the list did not): the page says so, and does not call its games
+  // "Not recognised" or the card empty (3 December).
+  state.listUnanswered = listing.answered === false;
   if (state.busy) state.pendingListing = listing;   // told once the bar is full (work)
   else tell("listing", listing);
   state.nowPath = listing.nowPlayingPath || "";
@@ -313,6 +338,10 @@ async function refresh() {
   }
   state.roms.sort((a, b) => familyOrder(a) - familyOrder(b) || baseName(a.path).localeCompare(baseName(b.path), undefined, { sensitivity: "base" }));
   if (noCard) { say("A microSD card is required. Put one in, then press Refresh."); return; }
+  if (state.listUnanswered && place !== "borders" && place !== "dialog") {   // (the borders do not come from the game list)
+    say(`The device did not send its game list. ${place === "games" ? "Press Refresh." : "Press Disconnect, then connect again."}`, "error");
+    return;
+  }
   if (place !== "games") return;   // (read again after a border was put on: the games' own line stays as it was)
   say(state.roms.length ? "" : "No ROMs found on the microSD card. Upload one to add it.");
 }
@@ -365,7 +394,7 @@ async function showUpdateStatus(boardVersion) {
   try {
     const { manifest } = await latestRelease();
     const behind = compareVersions(boardVersion, manifest.version) < 0;
-    line.textContent = behind ? `New version ${manifest.version} available` : "Currently up to date";
+    line.textContent = behind ? `New version ${manifest.version} available.` : "Currently up to date.";
     needsInstall(behind, behind);
   } catch (error) {
     line.textContent = "Could not check for updates.";
@@ -442,7 +471,20 @@ async function connect(showGames = true, where = "games") {
 }
 
 export function pickPort() {
-  return navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });   // Espressif: the board's own USB port
+  return serialApi.requestPort({ filters: [{ usbVendorId: 0x303a }] });   // Espressif: the board's own USB port
+}
+
+// The port again after the board restarted (an install ends so). A Web Serial port lives on; a WebUSB device comes back as a new one, which
+// the browser hands out without asking again, as the page already had leave to use it.
+export async function portAgain(port) {
+  if (!viaUsb) return port;
+  for (let tries = 0; tries < 10; tries++) {
+    const ports = await usbSerial.getPorts();
+    const back = ports.find((p) => p.getInfo().usbVendorId === 0x303a);
+    if (back) return back;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return port;
 }
 
 // Opens the port and talks to the board. plain: the way that restarts the board; otherwise the gentle way, which leaves its game alone.
@@ -564,12 +606,13 @@ async function uploadFiles(fileList) {
     if (!sent.length) return false;
     setProgress("Reading your games", 0.85, 0.95);
     await refresh();
+    if (state.listUnanswered) { say("Uploaded, but the device did not send its game list. Press Refresh.", "error"); return; }   // (what the new files are is not known yet)
     const fresh = state.roms.filter((r) => sent.includes(r.path.toLowerCase()));
     const moved = await sortIntoFolders(fresh);
     if (moved.length) await refresh();
     const unknown = fresh.filter((r) => !r.game).map((r) => baseName(r.path));
     const where = moved.length ? " " + moved.map(([name, folder]) => `${name} is in ${folder}.`).join(" ") : "";
-    if (unknown.length) say(`Uploaded, but the Tamacube does not know ${unknown.join(", ")} as a game: it will not be in its game list.${where}`, "error");
+    if (unknown.length) say(`Uploaded, but the device does not know ${unknown.join(", ")} as a game: it will not be in its game list.${where}`, "error");
     else say("Uploaded." + where);
   });
 }
@@ -629,9 +672,11 @@ function headings(columns) {
   const head = $("file-head");
   head.replaceChildren();
   const tr = head.insertRow();
-  for (const text of columns) {
+  for (const [text, shown] of columns) {   // a heading that is not shown is still read aloud
     const th = document.createElement("th");
-    th.textContent = text;
+    th.scope = "col";
+    if (shown) th.textContent = text;
+    else th.setAttribute("aria-label", text);
     tr.append(th);
   }
 }
@@ -643,14 +688,14 @@ function emptyRow(body, columns, text) {
 }
 
 function drawGames(body) {
-  headings(["Game", "", "Size", ""]);
+  headings([["Game", true], ["Type", false], ["Size", true], ["Actions", false]]);
   if (!state.roms.length) emptyRow(body, 4, "No ROMs yet.");
   for (const rom of state.roms) {
     const tr = body.insertRow();
     const playing = isPlaying(rom);
     const name = tr.insertCell();
     name.className = "name";
-    name.title = rom.path;   // the whole name, where the row cuts it short
+    name.title = rom.path;   // where the file is on the card
     name.textContent = baseName(withoutBin(rom.path));
     if (parentOf(rom.path) !== "/") {
       const where = document.createElement("span");
@@ -660,21 +705,25 @@ function drawGames(body) {
     }
     const kind = tr.insertCell();
     kind.className = "kind";
-    kind.textContent = rom.game ? rom.game + (playing ? " (playing)" : "") : "Not recognised";
-    if (!rom.game) {
+    kind.textContent = rom.game ? rom.game + (playing ? " (playing)" : "") : state.listUnanswered ? "" : "Not recognised";
+    if (!rom.game && !state.listUnanswered) {
       kind.classList.add("unknown");
-      kind.title = "The Tamacube does not know this file as a game, so it is not in its game list.";
+      kind.title = "The device does not know this file as a game, so it is not in its game list.";
+      kind.setAttribute("aria-description", kind.title);   // (a title alone is only there for a mouse)
     }
     const size = tr.insertCell();
     size.className = "size";
     size.textContent = megabytes(rom.size);
     const actions = tr.insertCell();
     actions.className = "actions";
-    actions.append(button("Download", () => download(rom.path), locked()), " ");
+    const get = button("Download", () => download(rom.path), locked());
     const rename = button("Rename", () => renameGame(rom), locked() || playing || !!rom.app);
     const del = button("Delete", () => removeGame(rom), locked() || playing);
+    for (const b of [get, rename, del]) b.setAttribute("aria-label", `${b.textContent} ${name.firstChild.textContent}`);   // read aloud, each says which game it is for
+    actions.append(get, " ");
     if (playing) rename.title = del.title = "The device is playing this game";
     else if (rom.app) rename.title = `The ${rom.device === "smart" ? "Smart" : "Pix"} app looks for this exact name`;
+    for (const b of [rename, del]) if (b.title) b.setAttribute("aria-description", b.title);
     actions.append(rename, " ", del);
   }
 }
@@ -694,7 +743,7 @@ function render() {
   $("roms-hint").hidden = connected;
   $("games-folded").hidden = !connected || state.showGames;
   if (connected && !state.showGames)
-    $("games-count").textContent = `Connected. ${state.roms.length} game${state.roms.length === 1 ? "" : "s"} on the card.`;
+    $("games-count").textContent = `${state.roms.length} game${state.roms.length === 1 ? "" : "s"} on the card.`;
   if (!connected) return;
 
   for (const id of ["upload-button", "refresh-button"]) $(id).disabled = locked();
