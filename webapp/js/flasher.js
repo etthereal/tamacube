@@ -48,22 +48,32 @@ const S3 = {
   OPTION1: 0x6000812c, FORCE_DOWNLOAD_BOOT: 0x1,   // download mode forced over USB: cleared, or the restart lands in the loader again
   WDT_CONFIG0: 0x60008098, WDT_CONFIG1: 0x6000809c, WDT_PROTECT: 0x600080b0, WDT_KEY: 0x50d83aa1,
 };
-async function restartS3(loader) {
+// The watchdog runs out about 2.5 s after it is armed (RTC slow clock ~136 kHz), and the page closes the port before that: a chip restarting
+// under an open port drops its USB connection while the browser still holds it, and that can crash Chrome on macOS (4 December).
+// Before, the timeout was 2000 ticks (~15 ms): the port was still open when it ran out.
+const WDT_TICKS = 340000, RESTART_AFTER_MS = 2500;
+async function armRestartS3(loader) {
   try { await loader.writeReg(S3.OPTION1, 0, S3.FORCE_DOWNLOAD_BOOT); } catch (e) { /* carried on: the watchdog still restarts it */ }
   await loader.writeReg(S3.WDT_PROTECT, S3.WDT_KEY);   // unlock
-  await loader.writeReg(S3.WDT_CONFIG1, 2000);         // a short timeout
-  try {
-    await loader.writeReg(S3.WDT_CONFIG0, ((1 << 31) | (5 << 28) | (1 << 8) | 2) >>> 0);   // on: a whole-system reset when it runs out
-    await loader.writeReg(S3.WDT_PROTECT, 0);          // lock (the chip may already be restarting: no answer then)
-  } catch (e) { /* restarting */ }
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await loader.writeReg(S3.WDT_CONFIG1, WDT_TICKS);
+  await loader.writeReg(S3.WDT_CONFIG0, ((1 << 31) | (5 << 28) | (1 << 8) | 2) >>> 0);   // on: a whole-system reset when it runs out
+  await loader.writeReg(S3.WDT_PROTECT, 0);            // lock
 }
 
-// Restarts the chip into the firmware and lets go of the port.
+// Restarts the chip into the firmware and lets go of the port. Returns once the chip has restarted.
 export async function finish(loader, transport) {
+  let armedAt = 0;
   try {
-    if (/ESP32-S3/.test(String(loader.chip && loader.chip.CHIP_NAME))) await restartS3(loader);
-    else await loader.after("hard_reset");
+    if (/ESP32-S3/.test(String(loader.chip && loader.chip.CHIP_NAME))) {
+      await armRestartS3(loader);
+      armedAt = Date.now();
+    } else {
+      await loader.after("hard_reset");
+    }
   } catch (e) { /* the port may vanish as the chip restarts */ }
   try { await transport.disconnect(); } catch (e) { /* ditto */ }
+  if (armedAt) {
+    const left = armedAt + RESTART_AFTER_MS + 300 - Date.now();
+    if (left > 0) await new Promise((resolve) => setTimeout(resolve, left));
+  }
 }
