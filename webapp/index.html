@@ -4,13 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tamacube</title>
+  <meta name="description" content="Tamagotchi emulator for the Waveshare ESP32-S3-Touch-AMOLED-2.16.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ffd447' stroke='%23111111' stroke-width='2' d='M16 3C10 3 5.5 11 5.5 18.5 5.5 25 10 29 16 29s10.5-4 10.5-10.5S22 3 16 3z'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <p id="browser-banner" class="banner" role="alert" hidden>This browser cannot connect to the device. Use Chrome or Edge on a computer, or Chrome on Android.</p>
   <header>
     <h1>Tamacube</h1>
-    <p class="tagline">Tamagotchi emulator for the Waveshare ESP32-S3-Touch-AMOLED-2.16. Install it from your browser.</p>
+    <p class="tagline">Tamagotchi emulator for the Waveshare ESP32-S3-Touch-AMOLED-2.16.</p>
     <div role="tablist" aria-label="Pages" class="tabs">
       <button type="button" role="tab" id="tab-home" aria-controls="panel-home" aria-selected="true">Home</button>
       <button type="button" role="tab" id="tab-dlc" aria-controls="panel-dlc" aria-selected="false" tabindex="-1">Load DLC</button>
@@ -34,7 +36,7 @@
         <p id="roms-hint">Put a microSD card in the device, press Connect device, then upload your ROMs.</p>
         <p class="connect-row">
           <button type="button" id="upload-button" hidden>Upload ROM</button>
-          <input type="file" id="upload-input" multiple hidden>
+          <input type="file" id="upload-input" accept=".bin" multiple hidden>
           <button type="button" id="refresh-button" hidden>Refresh</button>
           <button type="button" class="connect-button">Connect device</button>
           <button type="button" class="disconnect-button" hidden>Disconnect</button>
@@ -52,7 +54,7 @@
       </section>
 
       <section id="borders" class="step">
-        <h2>3. Border Manager</h2>
+        <h2>3. Border manager</h2>
         <p>Make a border from any picture, or manage the ones on your device.</p>
         <p class="buttons"><button type="button" id="borders-manage">Manage borders</button> <button type="button" id="border-open">Make a border</button></p>
       </section>
@@ -100,7 +102,7 @@
       <section id="connectivity" class="step">
         <h2>Simulate multiplayer (beta)</h2>
         <p id="supported"><strong>Fully supported:</strong> Tamagotchi Plus Color, iD L, iD L E, P's, Tama-Go and Friends.</p>
-        <p id="connectivity-hint">Open the game you want to link on your Tamacube, then press Connect device.</p>
+        <p id="connectivity-hint">Open the game you want to link on your device, then press Connect device.</p>
         <p class="connect-row">
           <button type="button" class="connect-button">Connect device</button>
           <button type="button" class="disconnect-button" hidden>Disconnect</button>
@@ -135,15 +137,14 @@
           </section>
           <section id="friendsPanel" class="gamepanel" hidden>
             <h3>Link with Friends</h3>
-            <p>Press Start link, then on your Tamacube open the fifth icon (heart with waves), choose VISIT BUMP and VISIT (or HOST), or BFF BUMP, and stay on the CONNECT screen.</p>
+            <p>Press Start link, then on your device open the fifth icon (heart with waves), choose VISIT BUMP and VISIT (or HOST), or BFF BUMP, and stay on the CONNECT screen.</p>
             <p class="buttons">Play: <label><input type="radio" name="fgMode" value="visit" checked> VISIT BUMP, my device visits</label> <label><input type="radio" name="fgMode" value="host"> VISIT BUMP, my device hosts</label> <label><input type="radio" name="fgMode" value="bff"> BFF BUMP</label></p>
           </section>
           <p class="buttons">
             <button id="partnerStartBtn" disabled>Start link</button>
             <button id="partnerStopBtn" hidden>Stop</button>
-            <label title="Plays the linked Tamagotchis' sounds while a link is running; each one also has its own Mute button"><input type="checkbox" id="partnerSound" checked> Sound</label>
+            <label title="Plays the linked Tamagotchis' sounds while a link is running; each one also has its own Mute button"><input type="checkbox" id="partnerSound" checked aria-description="Plays the linked Tamagotchis' sounds while a link is running; each one also has its own Mute button"> Sound</label>
           </p>
-          <p id="partnerGameNote" hidden></p>
           <div id="partnerStatus" role="status"></div>
           <progress id="partnerProgress" max="100" hidden></progress>
           <div id="partnerWindow" class="linkwindow" hidden>
@@ -172,8 +173,8 @@
     <p>Tamagotchi is a trademark of Bandai. Non-commercial project. <a href="https://github.com/maragotchi/tamacube">GitHub</a></p>
   </footer>
 
-  <dialog id="borders-dialog">
-    <h3>Manage borders</h3>
+  <dialog id="borders-dialog" aria-labelledby="borders-title">
+    <h3 id="borders-title">Manage borders</h3>
     <p id="borders-hint">The borders on your device.</p>
     <div id="border-manager" class="border-manager" hidden>
       <div id="border-list" class="border-names"></div>
@@ -184,11 +185,11 @@
     <p class="buttons"><button type="button" id="borders-make" class="main">Make a border</button> <button type="button" id="borders-delete-selected" hidden>Delete selected</button> <button type="button" id="borders-close">Close</button></p>
   </dialog>
 
-  <dialog id="border-dialog">
-    <h3>Make a border</h3>
+  <dialog id="border-dialog" aria-labelledby="border-title">
+    <h3 id="border-title">Make a border</h3>
     <p><label>Picture <input type="file" id="border-picture" accept="image/*"></label></p>
-    <p>Drag the picture to move it. To draw your own, <a href="border_template_480.png" download>download the template</a>.</p>
-    <canvas id="border-canvas" width="480" height="480"></canvas>
+    <p>Drag the picture or use the arrow keys to move it. To draw your own, <a href="border_template_480.png" download>download the template</a>.</p>
+    <canvas id="border-canvas" width="480" height="480" tabindex="0" role="application" aria-label="Picture position: the arrow keys move the picture"></canvas>
     <p class="buttons"><label>Size <input type="range" id="border-zoom" min="100" max="400" value="100"></label> <button type="button" id="border-fit">Fill the panel</button></p>
     <p><label>Name <input type="text" id="border-name" maxlength="24"></label></p>
     <p class="buttons"><button type="button" id="border-save" class="main">Put on the device</button> <button type="button" id="border-close">Close</button></p>
@@ -196,7 +197,7 @@
     <p id="border-status" role="status"></p>
   </dialog>
 
-  <dialog id="dialog">
+  <dialog id="dialog" aria-labelledby="dialogTitle">
     <form method="dialog" id="dialogForm">
       <h3 id="dialogTitle"></h3>
       <div id="dialogBody"></div>
@@ -204,7 +205,7 @@
     </form>
   </dialog>
 
-  <dialog id="progressDialog">
+  <dialog id="progressDialog" aria-labelledby="progressTitle">
     <h3 id="progressTitle">Working</h3>
     <p id="progressText"></p>
     <p>Do not unplug your device or close this page.</p>

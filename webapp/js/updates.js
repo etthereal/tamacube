@@ -21,15 +21,7 @@ export function loadSource(config) {
   return defaults;
 }
 
-export function saveSource(source) {
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(source)); } catch (e) { /* no storage */ }
-}
-
-export function describeSource(source) {
-  return source.mode === "github" && source.repo ? `GitHub: ${source.repo} (${source.branch})` : "this website";
-}
-
-export function baseUrl(source) {
+function baseUrl(source) {
   if (source.mode === "github" && source.repo) {
     const path = source.path.replace(/^\/+|\/+$/g, "");
     return `https://raw.githubusercontent.com/${source.repo}/${source.branch}/${path}/`;

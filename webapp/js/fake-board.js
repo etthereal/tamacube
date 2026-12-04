@@ -61,6 +61,7 @@ export class FakeBoard {
   }
 
   async list() {
+    if (new URLSearchParams(location.search).has("nolist")) return { nowPlaying: null, nowPlayingPath: null, files: [], answered: false };   // ?fake&nolist: the game list never comes
     const files = [];
     for (const [path, size] of this.files) {
       const known = this.kinds.get(path) || null;
@@ -106,10 +107,6 @@ export class FakeBoard {
       return;
     }
     throw new Error("The device said: not on the card: " + from);
-  }
-
-  async makeFolder(path) {
-    this.folders.add(path);
   }
 
   async close() {}

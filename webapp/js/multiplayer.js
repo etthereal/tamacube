@@ -50,6 +50,14 @@ function log(text, kind = "") {
   if (atEnd) box.scrollTop = box.scrollHeight;
 }
 
+// Something that keeps a link from working: into the log and, in red, onto the tab's own message line (the log is folded away under
+// "Trouble?", where nobody looks while a link does not start: 3 December).
+function problem(text) {
+  log(text, "err");
+  $("multi-message").textContent = text;
+  $("multi-message").className = "error";
+}
+
 // The board names the game it runs after its file ("plus_color" for /plus_color.bin).
 // The board names the game it plays by its file name without ".bin", cut at 23 characters ("fw_pluscolor_v040_2008-11-14" came as
 // "fw_pluscolor_v040_2008-", and the page said the board had not told it the game, 23 November). Firmware from that day also gives the
@@ -225,13 +233,15 @@ function artScale(large) {
   return Math.max(1, Math.round((large ? 2 : 1) * ratio)) / ratio;
 }
 
-function charArt(game, index, large) {
+function charArt(game, index, large, named = true) {
   const sheet = SHEETS[game], scale = artScale(large), rows = Math.ceil(sheet.names.length / 8);
   const art = document.createElement("span");
   art.className = "charart";
   art.style.cssText = !sheet.url ? `width:${48 * scale}px;height:${56 * scale}px` : `width:${48 * scale}px;height:${56 * scale}px;background:url(${sheet.url}) ${-(index % 8) * 48 * scale}px ${-Math.floor(index / 8) * 56 * scale}px / ${8 * 48 * scale}px ${rows * 56 * scale}px no-repeat`;
-  art.setAttribute("role", "img");
-  art.setAttribute("aria-label", sheet.names[index]);
+  if (named) {
+    art.setAttribute("role", "img");
+    art.setAttribute("aria-label", sheet.names[index]);
+  } else art.setAttribute("aria-hidden", "true");   // its name stands beside it: said once, not twice
   return art;
 }
 
@@ -241,14 +251,14 @@ function characterPicker(game, chosen, label, onPick) {
   const picker = document.createElement("details");
   picker.className = "picker";
   const summary = document.createElement("summary");
-  summary.append(charArt(game, chosen, false), label);
+  summary.append(charArt(game, chosen, false, false), label);
   const list = document.createElement("div");
   list.className = "picklist";
   const add = (index) => {
     const button = document.createElement("button");
     button.type = "button";
     button.setAttribute("aria-pressed", String(index === chosen));
-    button.append(charArt(game, index, true), names[index]);
+    button.append(charArt(game, index, true, false), names[index]);
     button.addEventListener("click", () => onPick(index));
     list.appendChild(button);
   };
@@ -263,6 +273,7 @@ function characterPicker(game, chosen, label, onPick) {
     names.forEach((name, index) => add(index));   // in the game's own order: the position is the number the game keeps for a Tamagotchi
   }
   picker.append(summary, list);
+  picker.addEventListener("focusout", (event) => { if (event.relatedTarget && !picker.contains(event.relatedTarget)) picker.open = false; });   // Tab moved on: the list goes
   return picker;
 }
 
@@ -292,9 +303,9 @@ function psGuestNames(characters) {   // distinct names even when the same chara
 }
 
 const NOTES = {
-  [GAME_TAMA_GO]: "Choose Game or Visit, pick a Tamagotchi character to link with, press Start link, then stay on the stand-by screen on your Tamacube.",
-  [GAME_PLUS_COLOR]: "Pick a Tamagotchi character to link with, stay on the Waiting... screen on your Tamacube (Link, Tamagotchi Color), then press Start link.",
-  [GAME_ID_L]: "Pick a Tamagotchi character to link with, press Start link, then go to the stand-by screen on your Tamacube (Link, iDL, Play).",
+  [GAME_TAMA_GO]: "Choose Game or Visit, pick a Tamagotchi character to link with, press Start link, then stay on the stand-by screen on your device.",
+  [GAME_PLUS_COLOR]: "Pick a Tamagotchi character to link with, stay on the Waiting... screen on your device (Link, Tamagotchi Color), then press Start link.",
+  [GAME_ID_L]: "Pick a Tamagotchi character to link with, press Start link, then go to the stand-by screen on your device (Link, iDL, Play).",
 };
 
 // One row per pretend Tamagotchi (P's: one to three, the others: one): its number, and a picker for its character.
@@ -328,6 +339,7 @@ function renderPanel(game) {
       input.placeholder = idl ? "your device's" : psFiveLetters(PS_ROM_NAMES[chosen]);
       input.value = psTypedName(idl ? state.idlName : state.psNames[device]);
       input.title = idl ? "Up to 5 letters (A to Z). Empty: the name your device's own iD L has." : "Up to 5 letters (A to Z). Empty: named after the character.";
+      input.setAttribute("aria-description", input.title);   // (a title alone is only there for a mouse)
       input.addEventListener("input", () => {
         const clean = psTypedName(input.value);
         if (input.value !== clean) input.value = clean;
@@ -343,7 +355,7 @@ function renderPanel(game) {
     holder.appendChild(row);
   }
   $(note).textContent = game === GAME_PS
-    ? "Choose how many friends and which characters, press Start link, then on your Tamacube go to Link, Tama P's, Play, Invite, pick the friends and a game, and press B when it says PRESS B WHEN READY!"
+    ? "Choose how many friends and which characters, press Start link, then on your device go to Link, Tama P's, Play, Invite, pick the friends and a game, and press B when it says PRESS B WHEN READY!"
     : NOTES[game];
 }
 
@@ -399,7 +411,7 @@ function linkFraction(partners, game, count) {
 async function startTamagoLink() {
   const board = state.board;
   const romFile = (state.listing ? state.listing.files : []).find((f) => isPlaying(f) && isTamagoKind(f));
-  if (!board || !romFile) { log("The device has to be playing the Tama-Go or the Friends.", "err"); return; }
+  if (!board || !romFile) { problem("The device has to be playing the Tama-Go or the Friends."); return; }
   const friends = gameKind(romFile) === "friends";
   if (state.tamagoRomPath !== romFile.path) { state.tamagoRom = null; state.tamagoRomPath = romFile.path; }   // (the copy is of the game the board is playing)
   if (!state.tamagoRom) state.tamagoRom = await gameCopy.get(romFile);
@@ -435,7 +447,8 @@ async function startTamagoLink() {
       $("partnerMuteSlot").replaceChildren();
       $("partnerExtra").replaceChildren();
       $("partnerWindow").hidden = false;
-      log(took ? `The other ${friends ? "Friends" : "Tama-Go"} starts from a copy of your device's save${friends ? "" : `, as ${character}`}.` : `No usable save was found: the other ${friends ? "Friends" : "Tama-Go"} starts like a new one and cannot link until it has a Tamagotchi.`, took ? "ok" : "err");
+      if (took) log(`The other ${friends ? "Friends" : "Tama-Go"} starts from a copy of your device's save${friends ? "" : `, as ${character}`}.`, "ok");
+      else problem(`No usable save was found: the other ${friends ? "Friends" : "Tama-Go"} starts like a new one and cannot link until it has a Tamagotchi.`);
       partner.canvas = $("partnerScreen");
       partner.draw();
       let ended = false;
@@ -456,13 +469,14 @@ async function startTamagoLink() {
 }
 
 async function startPartner() {
+  $("multi-message").textContent = "";   // (what kept the last link from working)
   if (state.listing && state.listing.files.some((f) => isPlaying(f) && isTamagoKind(f))) return startTamagoLink();
   const audio = partnerAudio();
   const board = state.board;
   // The pretend Tamagotchi has to play exactly the game file the board is playing (another version of the game cannot link with it).
   const romFile = (state.listing ? state.listing.files : []).find((f) => isPlaying(f));
   const game = romFile ? partnerGameOf(romFile) : undefined;
-  if (!board || !romFile || game === undefined) { log("Your device has to be playing Plus Color, iD L, iD L E, P's, Tama-Go or Friends.", "err"); return; }
+  if (!board || !romFile || game === undefined) { problem("Your device has to be playing Plus Color, iD L, iD L E, P's, Tama-Go or Friends."); return; }
   const species = game === GAME_PLUS_COLOR ? state.species : game === GAME_ID_L ? state.idlSpecies : null;   // not for P's yet
   const count = game === GAME_PS ? state.psCount : 1;
   const guestNames = game === GAME_PS ? psGuestNames(state.psSpecies.slice(0, count)) : [];
@@ -694,7 +708,7 @@ window.addEventListener("tamacube:tab", (event) => { if (event.detail === "multi
 
 // Connected from this tab and the device plays a game that cannot be linked: no point staying connected (the owner, 26 November).
 async function refuseUnsupported() {
-  if (!connectedHere || !state.board || state.board.waitingForRom || !state.listing) return;
+  if (!connectedHere || !state.board || state.board.waitingForRom || !state.listing || state.listing.answered === false) return;   // (no game list: nothing is known about the game)
   const file = state.listing.files.find((f) => isPlaying(f));
   if (file && (partnerGameOf(file) !== undefined || isTamagoKind(file))) return;
   const name = (file && file.game) || state.listing.nowPlaying || "";
@@ -705,6 +719,7 @@ async function refuseUnsupported() {
 }
 window.addEventListener("tamacube:disconnected", () => {
   clearLinkWindow();
+  $("multi-message").textContent = "";
   state.link = null;
   state.board = null;
   state.listing = null;
@@ -722,28 +737,36 @@ function render() {
   const playingKind = board && playingFile ? gameKind(playingFile) : null;
   const supported = playingGame && (partnerGameOf(playingFile) !== undefined || isTamagoKind(playingFile));
   $("connectivity-hint").hidden = connected;
-  $("partnerGameNote").hidden = !playingGame || supported || playingKind === "ps";
   $("plusPanel").hidden = playingKind !== "plus-color";
   $("idlPanel").hidden = playingKind !== "idl";
   $("psPanel").hidden = playingKind !== "ps";
   $("tamagoPanel").hidden = playingKind !== "tamago";
   $("friendsPanel").hidden = playingKind !== "friends";
-  $("partnerGameNote").textContent = "";   // (the line above says it: the supported games are listed at the top of the tab)
   $("partnerStartBtn").disabled = !(idle && board && board.canManageFiles && state.listing && state.listing.files.some((f) => (partnerGameOf(f) !== undefined || isTamagoKind(f)) && isPlaying(f)));
   $("partnerStopBtn").hidden = !state.partnerRun;
   $("detected").hidden = !connected;
   // The game's name: the board's reading of the file, else the name the board gives what it runs (a game it does not list, the Smart or Pix app).
   const playingName = playingGame || (state.listing && state.listing.nowPlaying) || "";
-  $("detected").textContent = !connected ? "" : !board ? "Connected, but the device did not answer." : board.waitingForRom ? "Device connected: it is waiting for a game on its card."
-    : !state.listing ? ""   // connected, its games not read yet: unsupported would be a guess (the owner's screenshot, 26 November)
-    : supported ? `Device connected, playing ${playingGame}.`
-    : `Device connected, but it is playing an unsupported game${playingName ? `: ${playingName}` : ""}.`;
+  $("detected").textContent = !connected ? "" : !board ? "Connected, but the device did not answer." : board.waitingForRom ? "Your device is waiting for a game on its card."
+    : !state.listing || state.listing.answered === false ? ""   // connected, its games not read yet: unsupported would be a guess (the owner's screenshot, 26 November)
+    : supported ? `Playing ${playingGame}.`
+    : `Your device is playing an unsupported game${playingName ? `: ${playingName}` : ""}.`;
   $("linkSection").hidden = !supported || !(playingFile && gameReady(playingFile));   // the link once the game is copied
   window.dispatchEvent(new CustomEvent("tamacube:linkstate", { detail: !!state.partnerRun || state.busy }));
 }
 
 function wire() {
   [GAME_PLUS_COLOR, GAME_ID_L, GAME_PS, GAME_TAMA_GO].forEach(renderPanel);
+  // An open character list closes on a press anywhere else and on Escape (3 December: it stayed open over Start link until a character was picked).
+  document.addEventListener("pointerdown", (event) => {
+    document.querySelectorAll(".picker[open]").forEach((picker) => { if (!picker.contains(event.target)) picker.open = false; });
+  });
+  document.addEventListener("keydown", (event) => {
+    const picker = event.key === "Escape" && document.querySelector(".picker[open]");
+    if (!picker) return;
+    picker.open = false;
+    picker.querySelector("summary").focus();
+  });
   let artRatio = window.devicePixelRatio;
   window.addEventListener("resize", () => {   // zooming the page changes how many screen pixels a picture pixel gets
     if (window.devicePixelRatio === artRatio) return;

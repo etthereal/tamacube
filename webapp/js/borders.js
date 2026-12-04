@@ -84,6 +84,17 @@ canvas.addEventListener("pointermove", (event) => {
   draw();
 });
 ["pointerup", "pointercancel"].forEach((name) => canvas.addEventListener(name, () => { drag = null; }));
+// The arrow keys move the picture too (8 panel pixels a press, 1 with Shift), for whoever has no pointer.
+const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+canvas.addEventListener("keydown", (event) => {
+  const way = ARROWS[event.key];
+  if (!way || !view.image) return;
+  event.preventDefault();
+  const step = event.shiftKey ? 1 : 8;
+  view.x += way[0] * step;
+  view.y += way[1] * step;
+  draw();
+});
 canvas.addEventListener("wheel", (event) => {
   if (!view.image) return;
   event.preventDefault();
@@ -95,11 +106,11 @@ $("border-fit").addEventListener("click", fit);
 
 $("border-picture").addEventListener("change", async (event) => {
   const file = event.target.files[0];
-  event.target.value = "";
   if (!file) return;
   try {
-    view.image = await createImageBitmap(file);
+    view.image = await createImageBitmap(file);   // (the field keeps the file's name: it said "No file chosen" beside a picture, 3 December)
   } catch (error) {
+    event.target.value = "";
     say("That file is not a picture this browser can open.", "error");
     return;
   }
@@ -123,6 +134,7 @@ function cleanName(text) {
 function say(text, kind = "") {
   $("border-status").textContent = text;
   $("border-status").className = kind;
+  if (text) $("border-status").scrollIntoView({ block: "nearest" });   // (in a low window the line is under the window's own scroll)
 }
 
 // The border file from what the panel shows now (without the guides).
@@ -366,11 +378,11 @@ function showPicture() {
   const url = entry && thumbs.get(thumbKey(entry));
   if (url) {
     const img = document.createElement("img");
-    img.alt = "";
+    img.alt = nameOf(entry);
     img.src = url;
     box.replaceChildren(img);
   } else {
-    box.textContent = !entry ? "Press a name to see it." : noPicture.has(thumbKey(entry)) ? "No picture. Press the name to try again." : "Copying…";
+    box.textContent = !entry ? "Press a name to see it." : noPicture.has(thumbKey(entry)) ? "No picture. Press the name to try again." : "Copying...";
   }
 }
 
@@ -482,6 +494,7 @@ function renderList() {
       render();
     });
     show.className = "border-name" + (entry.path === picked ? " on" : "");
+    show.setAttribute("aria-pressed", String(entry.path === picked));
     const row = document.createElement("div");
     row.className = "border-row";
     row.append(label, show);
