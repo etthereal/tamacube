@@ -1,6 +1,6 @@
 # Tamacube web app
 
-A plain web page for the board, from Chrome or Edge on a computer (Web Serial). Two tabs: **Home** and **Simulate multiplayer** (beta).
+A plain web page for the board, from Chrome or Edge on a computer (Web Serial). Three tabs: **Home**, **Load DLC** and **Simulate multiplayer** (beta).
 
 ## Running it
 
@@ -31,9 +31,22 @@ To try the page without a board: http://127.0.0.1:8210/?fake (a pretend board in
    An uploaded ROM goes to `/roms` and, once the board has said what it is, into its family's folder there (`/roms/iD L`, `/roms/Meets` ...:
    the folders the board makes on a new card; a card without them keeps the game in `/roms`). Games already on the card stay where they are:
    the board lists a game by what it is, wherever its file lies. The page shows games only: other files are reached with the board's "Load files via USB".
-3. **Border Manager**: **Make a border** turns any picture into a border (drag to move, slider or wheel to resize, the game's square and the
+3. **Border manager**: **Make a border** turns any picture into a border (drag to move, slider or wheel to resize, the game's square and the
    panel's corners drawn over it) and puts it on the card as `/borders/<name>.bdr`; **Manage borders** lists the borders on the card with Rename
    and Delete.
+
+## Load DLC
+
+Puts downloads on the card where each game's download menu looks (`js/dlc.js`; the sorting is `tools/dlc_card.py`'s, done in the browser).
+Connect, say which Tamagotchi they are for (the one being played is picked to start with, but any can be) and choose a folder or files.
+The page then shows how many of each kind it found and what it leaves out, and **Put on the device** writes them:
+
+* P's downloads and VDP pierces (`.jpg`) to `/dlc`, iD L downloads to `/dlc_idl`, iD downloads to `/dlc_id`, 4U and 4U+ downloads (`.bin`)
+  to `/dlc_4u`: each into the folder of its kind there (Meals, Snacks, Items ...), its name added to the `names.txt` at the top
+  of the game's folder;
+* Tama-Go figures (`.bin`) to `/figures`, as they are.
+
+A file already on the card with the same size is not sent again.
 
 ## Simulate multiplayer (beta)
 
@@ -79,11 +92,12 @@ with their checksums) and push. The page compares the version in the manifest wi
 * `index.html`, `style.css`: the page. `serve.py`: the local server.
 * `js/files.js`: the connection, the progress bars, the update line and the games / file browser.
 * `js/install.js`: Install. `js/flasher.js` + `vendor/esptool-js.js`: writing the chip.
-* `js/borders.js`: Border Manager (make, list, rename, delete).
+* `js/borders.js`: Border manager (make, list, rename, delete).
+* `js/dlc.js`: Load DLC.
 * `js/multiplayer.js` with `partner.js`, `partner-link.js`, `tamago-link.js`, `link-frames.js`, `poll-split.js`, `ps-characters.js`,
   `idl-characters.js`, `wasm/partner.wasm`, `wasm/tamago.wasm`: Simulate multiplayer.
 * `js/board.js`, `js/serial-link.js`, `js/checksums.js`, `js/updates.js`: the board's serial protocol and the update source.
-* `js/tabs.js`: the two tabs. `js/fake-board.js`: the pretend board for `?fake`.
+* `js/tabs.js`: the three tabs. `js/fake-board.js`: the pretend board for `?fake`.
 * `img/*-characters.png` (not in the repository: cut from the game files, see below) for the character pickers. Make them from your own dumps with
   `node tools/make_art.mjs` (P's, iD L, Plus Color) and `python tools/make_tamago_art.py` (Tama-Go), then copy `web/img/*.png` here. Without
   them the pickers show names only.
