@@ -606,7 +606,6 @@ static const struct Command {
     {'+', EPSON, [](int) { emulationToggleLinkTrace(); }, "link timeline every 250 ms"},
     {'P', EPSON, [](int) { eventLogPrint(); }, "tone and key event log"},
     {'X', EPSON, cmdSpinToggle, "polling-loop skipping on / off"},
-    {'>', EPSON, [](int) { audioToggleSoundWaits(); emulationToggleKeyLead(); }, "4U: the chime changes of 4 December (sound waits for the game, game ahead after a key) off / on"},
     {'H', EPSON, cmdHleToggle, "native renderer on / off"},
     {'E', EPSON, [](int) { emulationCycleRecordSearch(); }, "P's / 4U: record search native / verify / off"},
     {'@', EPSON, [](int) { emulationCycleFlashWrites(); }, "iD / iD L / P's / 4U: flash writes native / verify / off"},

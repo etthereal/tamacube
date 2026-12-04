@@ -46,12 +46,8 @@ struct AudioStats {
   volatile uint32_t holdSamples, holdRun, holdMax, noteStretch;  // samples held back because the emulator was behind
   volatile uint32_t heldOn, onSamples;                           // tone samples held / played
   volatile uint32_t blocks, gapMax, gapLate, gapBad;             // time between I2S blocks (16 ms when healthy)
-  volatile uint32_t waits, waitSamples, waitMax, reserveSamples;  // the 4U: sounds that waited for the game; samples played out of the 40 ms in hand
 };
 extern AudioStats audioStats;
-
-// The 4U's "a sound waits for the game" off / on (serial '>'), to compare by ear.
-void audioToggleSoundWaits();
 
 // A short log of tone events and key presses, oldest first (serial 'P').
 void eventLogTone(bool on, bool skipped, float hz, float duty);
