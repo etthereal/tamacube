@@ -71,7 +71,7 @@ Tutorial* shows it again. Pages: welcome, the menu and its keys on one page (A d
 when the setup has just asked), games and DLC on the SD card, *Shake to screenshot* (boards with the motion sensor only), saving and power,
 all set. B next, C back, C held skips it.
 
-The Shake page calibrates the shake screenshot: three hard shakes, a dot filling for each once the board has been held still for 0.6 s after it; the limit becomes 70 % of their middle strength,
+The Shake page calibrates the shake screenshot: three hard shakes, a dot filling for each once the board has been held still for 0.35 s after it; the limit becomes 70 % of their middle strength,
 held between 2.0 and 4.5 g, kept in NVS `shakepeak` (tenths of a g). Without it the limit is 2.5 g. Leaving the page before three keeps the
 old limit (`shake.cpp` shakeCalibrate*).
 

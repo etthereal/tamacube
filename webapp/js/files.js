@@ -628,7 +628,7 @@ async function download(path) {
 // A game: its file and the saves that go with it are renamed together.
 async function renameGame(rom) {
   const old = baseName(withoutBin(rom.path));
-  const answer = prompt("New name for this game (no .bin):", old);
+  const answer = prompt("New name for this game:", old);
   const name = answer && answer.trim().replace(/\.bin$/i, "");
   if (!name || name === old) return;
   if (/[\/\\]/.test(name)) { say("A name cannot have a / in it.", "error"); return; }

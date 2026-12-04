@@ -363,7 +363,7 @@ void shakeShootNow() {
 namespace {
 constexpr float CAL_FLOOR_G = 1.8f, CAL_SHARE = 0.7f;
 constexpr float CAL_STILL_LOW_G = 0.7f, CAL_STILL_HIGH_G = 1.3f;
-constexpr uint32_t CAL_PAUSE_MS = 600;   // held still this long after a shake: the shake is over
+constexpr uint32_t CAL_PAUSE_MS = 350;   // held still this long after a shake: the shake is over
 constexpr uint32_t CAL_SETTLE_MS = 100;  // the first readings after the sensor wakes are not settled yet: not counted
 float calTops[SHAKE_CALIBRATE_MOVES], calTop = 0;
 int calCount = 0;
