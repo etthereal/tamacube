@@ -390,9 +390,14 @@ static bool persistStep(bool background) {
       // (a granule held page by page: its page, or the blank page for one the game has erased)
       const uint8_t *paged = meets_rom_page(core, (uint32_t)offset);
       const uint8_t *data = core->rom[g] ? core->rom[g] + (size_t)page * 4096 : paged ? paged : rom_ff_page;
+      if (!cardReadyForSave())
+        return false;  // the card does not answer (romcard.cpp): the page stays marked, for when it does
       if (!romPageMatches(offset, data)) {
-        romWritePage(offset, data);
+        if (!romWritePage(offset, data))
+          return false;  // it did not arrive: stays marked
         pageSavedMs[index] = ms | 1;
+      } else {
+        cardSaveDone();  // the card holds this page as it is: it counts as a save that arrived (the card mark goes)
       }
       core->rom_dirty[g] &= (uint16_t)~(1u << page);
       return true;

@@ -69,10 +69,25 @@ void romSpareBounds(const uint8_t **lo, const uint8_t **hi);
 
 // True when the 4 KB page at `offset` of the stored ROM already holds exactly these bytes (nothing to write).
 bool romPageMatches(size_t offset, const uint8_t *data);
-// Writes one 4 KB page of the ROM image back to where it came from (the file on the card, or the flash).
+// Writes one 4 KB page of the ROM image back to where it came from (the file on the card, or the flash). On the card: false when the
+// card did not give the page back afterwards; the caller keeps the page marked as changed.
 bool romWritePage(size_t offset, const uint8_t *data);
-// Writes back one changed NOR page of the running Epson-core game. True if there was one.
+// Writes back one changed NOR page of the running Epson-core game. True if there was one and it was written.
 bool romPersistStep();
+
+// A card that stops answering while a game runs from it (romcard.cpp): saves wait in memory and go through once it answers again.
+bool cardTrouble();  // the card does not answer, or a save has not reached it yet: the frame shows the card mark
+// Is the card there to be used? While it is gone the slot is looked at every few seconds (`now`: at this call) and a card that came
+// back is started again. `full`: the card library's own start is tried even when the quick look sees no card (it can take a second;
+// once a minute it is tried anyway).
+bool cardLook(bool now = false, bool full = false);
+bool cardReadyForSave();                // cardLook for whoever has something to save: while the card is gone, that save is counted as waiting
+void cardSaveFailed(const char *what);  // a save did not reach the card: the card is let go until it answers again
+void cardSaveDone();                    // a save reached the card
+bool cardSavePending();                 // a save has not reached the card yet
+bool cardSaveWaits();                   // ... and the card answers again: save now
+bool cardCheck();                       // is the card still there? One sector read from it; a card that is gone is let go
+void cardCheckOnWake();                 // the screen just came on: cardCheck, and a card known to be gone is looked for now
 
 // The web app's file browser (serial l, m, E and F/folder/,0; docs/SERIAL.md).
 void cardListAll();   // every file and folder on the card: "[ls] dir <path>", "[ls] <bytes> <path>", "[ls] end: <n> files, <bytes> bytes"

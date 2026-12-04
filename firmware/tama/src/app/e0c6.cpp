@@ -12,6 +12,7 @@
 #include "boardtime.h"
 #include "buttons.h"
 #include "cardsave.h"
+#include "romcard.h"
 #include "core_exports.h"
 #include "display.h"
 #include "e0c6_icons.h"
@@ -133,6 +134,8 @@ static void onSound(uint32_t freqDhz, int enable) {
 void e0c6Save() {
   if (!ready)
     return;
+  if (!cardReadyForSave())  // the card does not answer (romcard.cpp): the game goes on in memory, the frame shows the card mark
+    return;
   const uint32_t size = e0c6g_state_size();
   uint8_t *blob = (uint8_t *)malloc(size);
   if (!blob)
@@ -141,10 +144,13 @@ void e0c6Save() {
   const int slot = cardSaveWrite(game.path, blob, size);
   char path[80];
   cardSavePath(game.path, slot < 0 ? 0 : slot, path, sizeof path);
-  if (slot >= 0)
+  if (slot >= 0) {
     Serial.printf("[e0c6] saved %s (ok)\n", path);
-  else
+    cardSaveDone();
+  } else {
     Serial.printf("[e0c6] can't write the save: the one before it is kept\n");
+    cardSaveFailed("the saved game");
+  }
   free(blob);
 }
 
@@ -530,8 +536,9 @@ void e0c6Loop() {
       Serial.printf("[e0c6] unknown op-code at %04x: the game stopped\n", (unsigned)e0c6g_crash_pc());
     }
   }
-  if (ms - lastSaveMs > SAVE_EVERY_MS &&
-      (audioQuietMs() >= CARD_WRITE_QUIET_MS || ms - lastSaveMs > SAVE_EVERY_MS + CARD_WRITE_GIVE_UP_MS)) {  // not mid-sound (audio.h)
+  if (cardSaveWaits() ||  // (the card is back after a save that did not reach it: now)
+      (ms - lastSaveMs > SAVE_EVERY_MS &&
+       (audioQuietMs() >= CARD_WRITE_QUIET_MS || ms - lastSaveMs > SAVE_EVERY_MS + CARD_WRITE_GIVE_UP_MS))) {  // not mid-sound (audio.h)
     lastSaveMs = ms;
     e0c6Save();
   }

@@ -57,6 +57,10 @@ void previewSave() {
     blank = image[i] == image[0];
   if (blank)
     return;
+  // The game's card, asked first (romcard.cpp): writing the picture to a slot the card had been pulled from stopped the game for
+  // 5.3 s (4 December, in the log of the card test), and again every five minutes. A card that is gone shows its mark from here on.
+  if (!cardCheck())
+    return;
   const bool mounted = SD.cardType() != CARD_NONE;  // a game from the card keeps it mounted
   if (!mounted && !cardMount())
     return;

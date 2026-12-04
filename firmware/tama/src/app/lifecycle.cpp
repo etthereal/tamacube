@@ -95,27 +95,93 @@ static bool isOtherApp(SwitchKind kind) {
   return kind == SWITCH_SMART || kind == SWITCH_PIX;
 }
 
-// Saves the running game: the state snapshot (not for the Meets, which has none) and every changed ROM page.
-static void saveGame(bool withSnapshot) {
-  if (!romIsOpen())  // no game (no card): a snapshot now would be of nothing, over a real one
-    return;
-  previewSave();  // its picture in the game list: as it was left
+static void showText(const char *text, int x, int y, int size = 3) {
+  gfx->setTextColor(RGB565_WHITE);
+  gfx->setTextSize(size);
+  gfx->setCursor(x, y);
+  gfx->print(text);
+}
+
+// The part of a save that goes to the card: the state file of the Tama-Go and of the first-generation handhelds, and every
+// changed ROM page.
+static void saveToCard(bool withSnapshot) {
   if (withSnapshot && game.isTamago)
     tamagoSave();  // the Tama-Go keeps its state next to the ROM on the card
   else if (withSnapshot && game.isE0c6)
     e0c6Save();    // so do the first-generation handhelds
-  else if (withSnapshot && !game.isMeets)
-    snapshotSaveBlocking(SAVE_TIMEOUT_MS);
-  if (game.isMeets)
-    meetsSaveClock();  // its clock chip goes on counting while it is away
   while (emulationPersistStep()) {}
 }
 
-static void showText(const char *text, int x, int y) {
-  gfx->setTextColor(RGB565_WHITE);
-  gfx->setTextSize(3);
-  gfx->setCursor(x, y);
-  gfx->print(text);
+// The game has something the card did not take (romcard.cpp: the card was pulled out, or hangs). Restarting now brings the game
+// back as it was at the last save that arrived, which until 4 December is what happened, without a word. This says so and waits
+// for the card, looking at the slot every second. B goes on without the save, and so do CARD_WAIT_MS with nobody there (a switch
+// asked for over serial): nobody is held here. Plain text like "Saving...": a menu screen needs a canvas, and there may be no
+// memory for one while a big game is loaded.
+constexpr uint32_t CARD_WAIT_MS = 120000;
+
+// A save waits and the card is not there to take it.
+static bool saveStuck() {
+  return cardSavePending() && !cardSaveWaits();
+}
+
+static void waitForCard(bool withSnapshot) {
+  Serial.println("[save] the card does not answer and the game is not saved: waiting for the card (B, or 2 minutes: on without it)");
+  boardLoadingForget();  // (a switch's loading screen: its task must not draw over this)
+  gfx->fillScreen(RGB565_BLACK);
+  showText("Can't save", 150, 150);
+  showText("The microSD card is not answering.", 36, 204, 2);
+  showText("Put it back in to save your game.", 42, 230, 2);
+  showText("B: go on without saving", 102, 300, 2);
+  const uint32_t start = millis();
+  uint32_t lookedMs = start;
+  int looks = 0;
+  bool released = false;  // B chose what led here: it counts once it has been let go
+  for (;;) {
+    if (!(buttonsNow() & KEY_B)) {
+      released = true;
+    } else if (released) {
+      Serial.println("[save] B: going on without the save");
+      break;
+    }
+    if (millis() - start > CARD_WAIT_MS) {
+      Serial.println("[save] nobody there: going on without the save");
+      break;
+    }
+    if (millis() - lookedMs >= 1000) {
+      lookedMs = millis();
+      if (cardLook(true, ++looks % 10 == 0)) {  // (every tenth with the card library's own start, in case the quick look misses a card)
+        saveToCard(withSnapshot);
+        if (!saveStuck()) {  // (a write that failed again has let the card go again)
+          Serial.println("[save] the card is back: saved");
+          break;
+        }
+      }
+    }
+    delay(20);
+  }
+  gfx->fillScreen(RGB565_BLACK);
+}
+
+// Saves the running game: the state snapshot (not for the Meets, which has none) and every changed ROM page. `ask`: when the
+// card did not take it, the owner is told and the card waited for (waitForCard); true when that screen was shown.
+static bool saveGame(bool withSnapshot, bool ask = true) {
+  if (!romIsOpen())  // no game (no card): a snapshot now would be of nothing, over a real one
+    return false;
+  cardLook(true);  // a card that had stopped answering: looked for now, not when its next look is due
+  previewSave();   // its picture in the game list: as it was left
+  if (withSnapshot && !game.isTamago && !game.isE0c6 && !game.isMeets)
+    snapshotSaveBlocking(SAVE_TIMEOUT_MS);
+  if (game.isMeets)
+    meetsSaveClock();  // its clock chip goes on counting while it is away
+  saveToCard(withSnapshot);
+  if (!saveStuck())
+    return false;
+  if (!ask) {
+    Serial.println("[save] the card does not answer: going on without the save");
+    return false;
+  }
+  waitForCard(withSnapshot);
+  return true;
 }
 
 // What a switch goes to, for the loading screen: the title the card scan gave the file, else its file name.
@@ -161,7 +227,8 @@ void lifecycleSwitch(const SwitchRequest &request) {
   // The other game starts with a reset-button press (see setup()); coming back from the Smart or Pix app the game just resumes.
   prefs.putBool("rst", !app);
   showSwitching(request);
-  saveGame(!reload);  // a reload drops the snapshot: the game starts from its reset
+  if (saveGame(!reload))     // a reload drops the snapshot: the game starts from its reset
+    showSwitching(request);  // (the card notice was on the panel: the loading screen again)
   boardLoadingProgress(gfx, 15);
   if (reload) {
     snapshotWipe();
@@ -284,7 +351,7 @@ void lifecycleResume() {
 void lifecycleRestart() {
   Serial.println("[launcher] saving and restarting");
   gfx->fillScreen(RGB565_BLACK);
-  saveGame(true);
+  saveGame(true, false);  // asked for over serial (the web app's install): never held up by a missing card
   boardAudioOff();
   delay(100);
   ESP.restart();

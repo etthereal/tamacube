@@ -4,6 +4,7 @@
 
 #include "bezel.h"
 #include "display.h"
+#include "romcard.h"
 
 // Where the meter sits: right edge at x = 436, clear of the panel's rounded top-right corner. All values are even:
 // the CO5300 ignores odd drawing windows.
@@ -25,9 +26,14 @@ constexpr uint16_t COLOUR_EMPTY = 0xF800;
 constexpr uint16_t COLOUR_BOLT = 0xFFE0;
 constexpr uint16_t ZERO_PERCENT_MAX_MV = 3500;  // a gauge reading of 0% above this voltage is a misread
 
+constexpr int MARK_W = 28;  // the card mark (paintCardMark): left of the meter, as high as it
+constexpr int MARK_X = METER_X - MARK_W - 4;
+static_assert(MARK_X % 2 == 0 && MARK_W % 2 == 0, "the CO5300 ignores odd drawing windows");
+
 static BatteryStatus battery = {false, false, false, -2, 0};
 static bool redrawWanted = true;
 static bool shown = false;  // is the icon on the panel right now
+static bool markShown = false;  // is the card mark
 static int pretendValue = -1;
 static uint32_t pretendUntilMs = 0;
 
@@ -105,6 +111,38 @@ static void drawText(const char *text, int rightAlignX) {
   }
 }
 
+// The card mark, left of the meter: a memory card with a red "!" on it, white with a black outline like the meter. Shown while the
+// card the game runs from does not answer, or a save has not reached it (romcard.cpp): until 4 December nothing on the screen said so,
+// and the game was lost from that moment at the next restart.
+static void paintCardMark(bool on) {
+  if (!displayBand || (!on && !markShown))
+    return;
+  uint16_t *mark = displayBand;
+  for (int r = 0; r < METER_H; r++) {
+    for (int c = 0; c < MARK_W; c++)
+      mark[r * MARK_W + c] = bezelBackground(MARK_X + c, METER_Y + r);
+  }
+  if (on) {
+    const auto rect = [mark](int x0, int y0, int x1, int y1, uint16_t colour) {
+      for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++)
+          mark[y * MARK_W + x] = colour;
+      }
+    };
+    rect(3, 3, 25, 29, BLACK);  // outline
+    rect(4, 4, 24, 28, WHITE);  // the card
+    for (int i = 0; i < 7; i++) {  // its top-left corner cut off: the frame shows there, with a black edge
+      for (int x = 3; x < 10 - i; x++)
+        mark[(3 + i) * MARK_W + x] = bezelBackground(MARK_X + x, METER_Y + 3 + i);
+      mark[(3 + i) * MARK_W + 10 - i] = BLACK;
+    }
+    rect(12, 9, 16, 20, COLOUR_EMPTY);   // "!"
+    rect(12, 22, 16, 26, COLOUR_EMPTY);
+  }
+  gfx->draw16bitRGBBitmap(MARK_X, METER_Y, mark, MARK_W, METER_H);
+  markShown = on;
+}
+
 static void drawMeter() {
   if (!displayBand)
     return;
@@ -140,6 +178,7 @@ static void drawMeter() {
   }
 
   gfx->draw16bitRGBBitmap(METER_X, METER_Y, icon, METER_W, METER_H);
+  paintCardMark(cardTrouble());
 }
 
 static void clearMeter() {
@@ -150,6 +189,7 @@ static void clearMeter() {
       displayBand[r * METER_W + c] = bezelBackground(METER_X + c, METER_Y + r);
   }
   gfx->draw16bitRGBBitmap(METER_X, METER_Y, displayBand, METER_W, METER_H);
+  paintCardMark(false);
 }
 
 // ---- public -------------------------------------------------------------------------------------------------------------
@@ -166,7 +206,7 @@ void batteryMeterPaint() {
 
 void batteryMeterTick() {
   static uint32_t lastReadMs = 0;
-  static bool wasPretending = false, readForWake = false;
+  static bool wasPretending = false, readForWake = false, cardLooked = false;
   static uint32_t bezelSeen = 0;
   const uint32_t ms = millis();
 
@@ -178,8 +218,19 @@ void batteryMeterTick() {
     }
     redrawWanted = true;
     readForWake = false;
+    cardLooked = false;
     return;
   }
+  // The card the game runs from (romcard.cpp): is it still there, once each time the screen comes on; while it is not, the slot is
+  // looked at every few seconds, so that the mark goes soon after the card is back. Nothing of this runs with the screen dark.
+  if (!cardLooked) {
+    cardLooked = true;
+    cardCheckOnWake();
+  } else if (cardTrouble()) {
+    cardLook();
+  }
+  if (displayBand && cardTrouble() != markShown)
+    redrawWanted = true;
   // Lit, but its picture is not on the panel yet: the meter would show alone on a black screen for a few frames (it did, in the user's
   // video of 23 November). display.cpp paints it with the rest (batteryMeterPaint); what is done here is the reading, so that the
   // number it paints is not the one from before the screen went off.

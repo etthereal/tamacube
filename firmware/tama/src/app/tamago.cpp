@@ -426,6 +426,8 @@ int tamagoListFigures(FigureEntry *out, int max, void (*progress)(int seen, int 
 void tamagoSave() {
   if (!core || testMode)  // in the test mode the .sav keeps the game as it was when the test started
     return;
+  if (!cardReadyForSave())  // the card does not answer (romcard.cpp): the game goes on in memory, the frame shows the card mark
+    return;
   const uint32_t size = tg_state_size();
   uint8_t *blob = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
   if (!blob)
@@ -437,8 +439,10 @@ void tamagoSave() {
   if (slot >= 0) {
     core->eeprom_dirty = 0;
     Serial.printf("[tamago] saved %s (ok)\n", path);
+    cardSaveDone();
   } else {
     Serial.printf("[tamago] can't write the save: the one before it is kept\n");
+    cardSaveFailed("the saved game");
   }
   free(blob);
 }
@@ -773,7 +777,7 @@ void tamagoLoop() {
       Serial.printf("[tamago] unknown opcode %02x at %04x: the toy stopped\n", core->crash_op, core->crash_pc);
     }
   }
-  if (ms - lastSaveMs > SAVE_EVERY_MS) {
+  if (ms - lastSaveMs > SAVE_EVERY_MS || cardSaveWaits()) {  // (the card is back after a save that did not reach it: now)
     lastSaveMs = ms;
     tamagoSave();
   }

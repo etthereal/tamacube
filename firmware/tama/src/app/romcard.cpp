@@ -68,6 +68,25 @@ static File romFile;
 static bool romOpened = false;
 static bool romInFlash = false;  // the open ROM is the "rom" partition: no file, and the card is not mounted for it
 static char romOpenPath[64] = "";
+static size_t romOpenSize = 0;  // the open file's size: a card that is put back must hold the same file
+
+// ---- a card that stopped answering (pulled out, or hung) -------------------------------------------------------------------------
+// Until 4 December a write that did not arrive was logged and counted as done: the page (or the classic game's save) was marked as
+// saved, the game went on from memory, and everything since was gone at the next restart, with nothing on the screen. Now a write
+// counts only once the card has given it back. One that fails keeps what it was saving marked as unsaved and lets the card go; the
+// frame shows the card mark (battery_meter.cpp), the slot is looked at every CARD_LOOK_MS, and a card that answers is started again
+// with the game's file, after which the waiting saves go through. A card that is gone is also noticed when the screen comes on
+// (cardCheckOnWake). While all is well the only cost is that check: one sector read each time the screen comes on.
+constexpr uint32_t CARD_LOOK_MS = 4000;    // how often the slot is looked at (cardAnswers: about a millisecond)
+constexpr uint32_t CARD_RETRY_MS = 20000;  // after a card that answered could not be started: such a try can take a second
+constexpr uint32_t CARD_FULL_MS = 60000;   // how often the card library's own start is tried whatever the quick look says (it has
+                                           // not been seen with a card on this board: a look that misses a card must not be the end)
+constexpr uint32_t CARD_AGAIN_MS = 60000;  // a card that answers but does not take the save (full?): tried this often, not every look
+static bool cardDown = false;     // the card does not answer: let go, nothing is written until it has been started again
+static bool savePending = false;  // a save did not reach the card, and none has gone through since
+static uint8_t failedInRow = 0;   // saves that failed since the last one that arrived
+static uint32_t cardLookAtMs = 0, cardFullAtMs = 0;
+static uint8_t pageScratch[NOR_PAGE];  // a page read back from the card (romPageMatches), a sector (cardCheckOnWake)
 
 static const esp_partition_t *flashRomPartition() {
   return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ROM_SUBTYPE, "rom");
@@ -82,7 +101,13 @@ static bool cardHeldByRom() {
 // been checked on a real card: COM6, 30 November: FAT32 at sector 16384, "bootfs" in the boot sector and entry 0 of the top folder.
 constexpr bool CARD_LABEL_RENAME = true;
 
+static bool cardAnswers();
+
+// (While the game's card is known to be gone, a quick look first: whoever else wants the card, a menu's picture or a border, would
+// stop for up to a second at an empty slot.)
 bool cardMount() {
+  if (cardDown && !cardAnswers())
+    return false;
   cardSpi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
   if (!SD.begin(SD_CS, cardSpi, CARD_CLOCK_HZ)) {
     cardSpi.end();
@@ -105,6 +130,137 @@ bool cardMount() {
 void cardUnmount() {
   SD.end();
   cardSpi.end();
+}
+
+bool cardTrouble() {
+  return cardHeldByRom() && (cardDown || savePending);
+}
+
+// The card stopped answering: its file and the card are let go (a file that failed once fails for good), until cardLook
+// starts it again.
+static void cardLetGo() {
+  romFile.close();
+  cardUnmount();
+  cardDown = true;
+  cardLookAtMs = millis() + CARD_LOOK_MS;
+  cardFullAtMs = millis() + CARD_FULL_MS;
+}
+
+void cardSaveFailed(const char *what) {
+  if (!cardHeldByRom())
+    return;
+  if (!savePending)
+    Serial.printf("[card] %s did not reach the card: it waits in memory until the card answers\n", what);
+  savePending = true;
+  if (cardDown)
+    return;
+  cardLetGo();
+  if (failedInRow)  // it was started again and still did not take the save: not a card that is gone, so not at every look
+    cardLookAtMs = millis() + CARD_AGAIN_MS;
+  if (failedInRow < 255)
+    failedInRow++;
+}
+
+bool cardSaveWaits() {
+  return cardHeldByRom() && savePending && !cardDown;
+}
+
+void cardSaveDone() {
+  if (savePending)
+    Serial.println("[card] saving works again");
+  savePending = false;
+  failedInRow = 0;
+}
+
+// Is a card in the slot? The SD reset command by hand: a card answers "idle" (1), an empty slot nothing. The card library takes up to
+// a second to give up on an empty slot, which would freeze the game at every look.
+static bool cardAnswers() {
+  static const uint8_t RESET[6] = {0x40, 0, 0, 0, 0, 0x95};
+  cardSpi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
+  pinMode(SD_CS, OUTPUT);
+  digitalWrite(SD_CS, HIGH);
+  cardSpi.beginTransaction(SPISettings(400000, MSBFIRST, SPI_MODE0));
+  for (int i = 0; i < 20; i++)
+    cardSpi.transfer(0xFF);  // the clocks a card wants after it gets power
+  uint8_t answer = 0xFF;
+  for (int attempt = 0; attempt < 2 && answer != 0x01; attempt++) {  // a card fresh in the slot may miss the first
+    digitalWrite(SD_CS, LOW);
+    cardSpi.writeBytes(RESET, sizeof RESET);
+    answer = 0xFF;
+    for (int i = 0; i < 9 && (answer & 0x80); i++)
+      answer = cardSpi.transfer(0xFF);
+    digitalWrite(SD_CS, HIGH);
+    cardSpi.transfer(0xFF);
+  }
+  cardSpi.endTransaction();
+  cardSpi.end();
+  return answer == 0x01;
+}
+
+// Starts the card again and opens the running game's file on it. False (and nothing mounted) when the card cannot be started, or
+// does not hold that file at its size: another card.
+static bool cardRestart() {
+  cardDown = false;  // (for cardMount: no quick look, this is the try itself)
+  const bool mounted = cardMount();
+  cardDown = true;
+  if (!mounted)
+    return false;
+  romFile = SD.open(romOpenPath, "r+");
+  if (romFile && romFile.size() == romOpenSize)
+    return true;
+  Serial.printf("[card] a card answers, but %s is not on it as it was: nothing is written to it\n", romOpenPath);
+  romFile.close();
+  cardUnmount();
+  return false;
+}
+
+bool cardLook(bool now, bool full) {
+  if (!cardHeldByRom() || !cardDown)
+    return true;
+  if (!now && (int32_t)(millis() - cardLookAtMs) < 0)
+    return false;
+  cardLookAtMs = millis() + CARD_LOOK_MS;
+  if (!full && (int32_t)(millis() - cardFullAtMs) < 0 && !cardAnswers())
+    return false;
+  cardFullAtMs = millis() + CARD_FULL_MS;
+  if (!cardRestart()) {
+    cardLookAtMs = millis() + CARD_RETRY_MS;
+    return false;
+  }
+  cardDown = false;
+  Serial.println("[card] the card answers again");
+  return true;
+}
+
+bool cardReadyForSave() {
+  if (cardLook())
+    return true;
+  savePending = true;  // whoever asks has something to save
+  return false;
+}
+
+bool cardSavePending() {
+  return cardHeldByRom() && savePending;
+}
+
+bool cardCheck() {
+  if (!cardHeldByRom())
+    return true;
+  if (cardDown)
+    return cardLook();
+  // one sector from the card itself (the file layer would answer from what it remembers)
+  if (SD.cardType() != CARD_NONE && SD.readRAW(pageScratch, 0))
+    return true;
+  Serial.println("[card] the card does not answer: saves wait in memory until it does");
+  cardLetGo();
+  return false;
+}
+
+void cardCheckOnWake() {
+  if (cardHeldByRom() && cardDown)
+    cardLook(true);  // known to be gone: the owner may just have put it back
+  else
+    cardCheck();
 }
 
 uint32_t romPathHash(const char *path) {
@@ -321,6 +477,7 @@ bool cardScan(void (*progress)(int filesSeen, int romsFound)) {
   if (romInFlash && romOpened)  // playing from flash: the card is not mounted
     return true;
 #endif
+  cardLook(true);  // a card that was let go (it stopped answering): the list is asked for, so the slot is looked at now
   const bool alreadyMounted = cardHeldByRom();
   if (!alreadyMounted && !cardMount())
     return cardRomCount > 0;
@@ -449,6 +606,7 @@ static bool romLoadFromCard(const char *path, int *profileOut) {
     }
     romOpened = true;
     strlcpy(romOpenPath, path, sizeof romOpenPath);
+    romOpenSize = size;
     Serial.printf("[sd] %s (%s) loaded: %u bytes\n", path, ROM_PROFILES[profile].title, (unsigned)size);
     *profileOut = profile;
     return true;
@@ -461,6 +619,7 @@ static bool romLoadFromCard(const char *path, int *profileOut) {
     }
     romOpened = true;
     strlcpy(romOpenPath, path, sizeof romOpenPath);
+    romOpenSize = size;
     Serial.printf("[sd] %s (%s) loaded: %u bytes\n", path, ROM_PROFILES[profile].title, (unsigned)size);
     *profileOut = profile;
     return true;
@@ -711,6 +870,7 @@ static bool romLoadGranules(const char *path, int profile, size_t size, int *pro
 #endif
   romOpened = true;  // the file stays open: saves are written back into it
   strlcpy(romOpenPath, path, sizeof romOpenPath);
+  romOpenSize = size;
 #ifdef TAMA_BOARD_DEVKIT
   uint32_t crc = 0;  // of the image as it sits in memory: compare with the file's CRC-32 when a flash ROM misbehaves
   for (int g = 0; g < GRANULES; g++)
@@ -742,6 +902,8 @@ void romClose() {
     romFile.close();
   }
   romOpened = false;
+  cardDown = savePending = false;  // (a card that was let go is not mounted: whoever unmounts next does no harm)
+  failedInRow = 0;
 }
 
 // Reads one 4 KB page of the flash-held ROM.
@@ -755,13 +917,12 @@ static bool flashReadPage(size_t offset, uint8_t *out) {
 }
 
 bool romPageMatches(size_t offset, const uint8_t *data) {
-  static uint8_t stored[NOR_PAGE];
+  uint8_t *stored = pageScratch;
   if (!romOpened)
     return false;
   if (romInFlash)
     return flashReadPage(offset, stored) && !memcmp(stored, data, NOR_PAGE);
-  romFile.seek(offset);
-  return romFile.read(stored, NOR_PAGE) == NOR_PAGE && !memcmp(stored, data, NOR_PAGE);
+  return romFile.seek(offset) && romFile.read(stored, NOR_PAGE) == NOR_PAGE && !memcmp(stored, data, NOR_PAGE);
 }
 
 // A page past the end of the flash space (a game larger than it) fails and is reported, not written.
@@ -786,13 +947,23 @@ bool romWritePage(size_t offset, const uint8_t *data) {
   if (romInFlash) {
     ok = flashWritePage(offset, data);
   } else {
-    romFile.seek(offset);
-    ok = romFile.write(data, NOR_PAGE) == NOR_PAGE;
+    // The file layer says "written" for bytes it only holds in its own buffer and says nothing when the flush after it fails
+    // (a card pulled out, or hung): the page counts once the card gives it back.
+    ok = romFile.seek(offset) && romFile.write(data, NOR_PAGE) == NOR_PAGE;
     romFile.flush();
+    ok = ok && romPageMatches(offset, data);
   }
   Serial.printf("[%s] saved ROM page %06x (%s, %u ms)\n", romInFlash ? "flash" : "sd", (unsigned)offset,
                 ok ? "ok" : "WRITE FAILED", (unsigned)(millis() - t0));
-  return true;
+  if (romInFlash)
+    return true;  // as before: a page the flash space cannot take is reported, not tried for ever
+  if (ok) {
+    romOpenSize = max(romOpenSize, offset + NOR_PAGE);  // (a page past the file's end made the file longer)
+    cardSaveDone();
+  } else {
+    cardSaveFailed("a page of the game's own save");
+  }
+  return ok;
 }
 
 bool romPersistStep() {
@@ -801,13 +972,18 @@ bool romPersistStep() {
   for (int g = 0; g < GRANULES; g++) {
     if (!E->ovl[g] || !E->ovl_pages[g])
       continue;
+    if (!cardReadyForSave())
+      return false;  // the card does not answer: the page stays marked, for when it does
     const int page = __builtin_ctz(E->ovl_pages[g]);
-    romWritePage(((size_t)g << ROM_GRAN_SHIFT) + (size_t)page * NOR_PAGE, E->ovl[g] + (size_t)page * NOR_PAGE);
+    if (!romWritePage(((size_t)g << ROM_GRAN_SHIFT) + (size_t)page * NOR_PAGE, E->ovl[g] + (size_t)page * NOR_PAGE))
+      return false;
     E->ovl_pages[g] &= (uint16_t)~(1u << page);
     if (!E->ovl_pages[g])
       E->ovl_dirty[g] = 0;
     return true;
   }
+  if (cardSaveWaits())
+    cardSaveDone();  // no page is left and the card is there: nothing waits
   return false;
 }
 
