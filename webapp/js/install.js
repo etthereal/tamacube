@@ -4,7 +4,7 @@
 // the release are written (each part's checksum read from the chip first): reinstalling the same thing restarted it and rewrote it all (26 November).
 import { page, latestRelease, openOn, releasePort, pickPort, portAgain, showConnection, NO_SERIAL, noSerial } from "./files.js";
 import { fetchImage, offsetOf } from "./updates.js";
-import { compareVersions } from "./board.js";
+import { compareFirmware } from "./board.js";
 import { md5 } from "./checksums.js";
 
 const $ = (id) => document.getElementById(id);
@@ -88,8 +88,8 @@ async function install() {
       say("Looking at the device...");
       try { await openOn(port, { seconds: 5 }); } catch (error) { /* a new device: nothing to save */ }
     }
-    if (page.board && compareVersions(page.board.version, manifest.version) >= 0) {
-      const same = compareVersions(page.board.version, manifest.version) === 0;
+    if (page.board && compareFirmware(page.board, manifest) >= 0) {
+      const same = compareFirmware(page.board, manifest) === 0;
       const question = same
         ? `Your device already has version ${manifest.version}.\n\nInstall it again anyway? Only parts that are different get written.`
         : `Your device has version ${page.board.version}, newer than this release (${manifest.version}).\n\nInstall the older one anyway?`;

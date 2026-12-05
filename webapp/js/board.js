@@ -3,7 +3,7 @@ import { crc32, hex32 } from "./checksums.js";
 
 const CHUNK = 4096;
 const CREDITS_IN_FLIGHT = 3;
-const FIRST_VERSION_WITH_FILE_COMMANDS = "1.1.0";
+const FIRST_VERSION_WITH_FILE_COMMANDS = "1.1.0";   // (of the numbers before Tamacube's own, see fromBeforeOwnNumbers)
 
 export function compareVersions(a, b) {
   const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number);
@@ -14,10 +14,41 @@ export function compareVersions(a, b) {
   return 0;
 }
 
+// Tamacube counts its own versions from 0.9.0 (5 December 2026; 1.0.0 is the first release). Before that its builds carried Tama-emu32's
+// numbers, 1.0.0 to 1.2.0. So firmware (on a device or in a release) with a number of 1 or more that was built before 6 December 2026, or
+// that gives no build time (Tama-emu32 1.0.0), is from before Tamacube's own numbers and older than every one of them.
+const OWN_NUMBERS_SINCE = new Date(2026, 11, 6).getTime();
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// When firmware was built, in ms: "Dec  5 2026 15:07:56" (what a device says) or "2026-12-05 16:22" (a release's manifest); null: not readable.
+export function builtTime(built) {
+  const text = String(built || "");
+  let m = text.match(/^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{4})(?:\s+(\d{1,2}):(\d\d))?/);
+  if (m && MONTHS.includes(m[1])) return new Date(Number(m[3]), MONTHS.indexOf(m[1]), Number(m[2]), Number(m[4] || 0), Number(m[5] || 0)).getTime();
+  m = text.match(/^(\d{4})-(\d\d)-(\d\d)(?:[ T](\d\d):(\d\d))?/);
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 0), Number(m[5] || 0)).getTime();
+  return null;
+}
+
+// firmware: {version, built}, a Board or a release's manifest.
+export function fromBeforeOwnNumbers(firmware) {
+  if (!firmware || !firmware.version || compareVersions(firmware.version, "1.0.0") < 0) return false;
+  const time = builtTime(firmware.built);
+  return time === null || time < OWN_NUMBERS_SINCE;
+}
+
+// Which firmware is older: -1 a, 1 b, 0 the same version.
+export function compareFirmware(a, b) {
+  const early = fromBeforeOwnNumbers(a), other = fromBeforeOwnNumbers(b);
+  if (early !== other) return early ? -1 : 1;
+  return compareVersions(a.version, b.version);
+}
+
 export class Board {
   constructor(link) {
     this.link = link;
     this.version = null;
+    this.built = null;        // the build time as the device says it ("Dec  5 2026 15:07:56"); null: it said none
     this.waitingForRom = false;
   }
 
@@ -39,6 +70,7 @@ export class Board {
           const match = line.match(versionLine);
           if (match) {
             this.version = match[1];
+            this.built = match[2];
             this.waitingForRom = match[3] === "waiting for a ROM";
             this.game = this.waitingForRom ? null : match[4];
             return true;
@@ -53,6 +85,7 @@ export class Board {
         }
         if (sawRomList && Date.now() - start > 16000) {
           this.version = "1.0.0";
+          this.built = null;
           this.waitingForRom = true;
           return true;
         }
@@ -62,7 +95,17 @@ export class Board {
   }
 
   get canManageFiles() {
-    return !!this.version && compareVersions(this.version, FIRST_VERSION_WITH_FILE_COMMANDS) >= 0;
+    return !!this.version && this.atLeastEarly(FIRST_VERSION_WITH_FILE_COMMANDS);
+  }
+
+  // Has this firmware what came in with `version` of the numbers before Tamacube's own (1.1.0, 1.2.0)? Every build with one of Tamacube's own has.
+  atLeastEarly(version) {
+    return !fromBeforeOwnNumbers(this) || compareVersions(this.version, version) >= 0;
+  }
+
+  // What the page calls this firmware: its number, or for a build from before Tamacube's own numbers (it says 1.2.0 or less) what it is.
+  get versionText() {
+    return fromBeforeOwnNumbers(this) ? "from before version 0.9" : this.version;
   }
 
   // The card as the board sees it: {nowPlaying, files: [{path, size, game}]}
@@ -229,7 +272,7 @@ export class Board {
   // over USB are dated by it). Serial t reads it and t<year> <month> <day> <hour> <minute> <second> sets it; the board keeps local time, as
   // its own Set time does. Firmware before 1.2.0 is left alone (its t may not be the clock). Returns what happened, for the log.
   async syncClock() {
-    if (!this.version || compareVersions(this.version, "1.2.0") < 0) return "firmware too old";
+    if (!this.version || !this.atLeastEarly("1.2.0")) return "firmware too old";
     const link = this.link;
     return link.exclusive(async () => {
       link.discardInput();

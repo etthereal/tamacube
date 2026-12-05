@@ -9,7 +9,6 @@ import { IDL_BY_ID, IDL_GROUPS } from "./idl-characters.js";
 import { waitForWaitingScreen, enterBridgeMode, leaveBridgeMode, relay } from "./partner-link.js";
 import { characterSheet } from "./character-art.js";
 import { TamagoPartner, runTamagoLink, CHARACTERS as TAMAGO_CHARACTERS, CHARACTER_GROUPS as TAMAGO_GROUPS } from "./tamago-link.js";
-import { compareVersions } from "./board.js";
 import { disconnectBoard, setAfterConnect, setProgress, runJob } from "./files.js";
 import { crc32 } from "./checksums.js";
 
@@ -34,7 +33,6 @@ function isTamagoKind(f) {
 }
 const GAME_TAMA_GO = 3;   // (the Tama-Go has no number in partner.js: its pretend toy is tamago-link.js)
 const NO_LINK_MS = 60000;  // a link that has not started by then is given up
-const FIRST_VERSION_WITH_FASTER_CLOCK = "1.2.1";
 const state = { tgSpecies: 0, idlSpecies: IDL_BY_ID.indexOf("Mametchi"), psCount: 1, psSpecies: [PS_ROM_NAMES.indexOf("Mametchi"), PS_ROM_NAMES.indexOf("Memetchi"), PS_ROM_NAMES.indexOf("Kuchipatchi")], psNames: loadPsNames(), idlName: loadIdlName(), partnerPool: [], muted: [], species: CHARACTERS.indexOf("Memetchi"), partnerRun: null, partnerRom: null, partner: null, link: null, board: null, listing: null, busy: false };
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------------
@@ -555,7 +553,6 @@ async function startPartner() {
         if (game !== GAME_PLUS_COLOR) for (const p of partners) p.enterLinkScreen(game);   // the iD L's STAND BY only lasts about nine seconds, and the P's guests wait for the invitation: they go there now
         await enterBridgeMode(link, game);
         inBridge = true;
-        if (game === GAME_PS && compareVersions(board.version, FIRST_VERSION_WITH_FASTER_CLOCK) >= 0) await link.write("n0\n");   // make sure the board does not fast-forward on its own (a test may have left it on)
         for (const p of partners) p.go();
         partners.forEach((p, i) => p.setSound(audio && !state.muted[i] ? audio : null));
         $("partnerStatus").textContent = "linking";

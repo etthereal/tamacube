@@ -87,7 +87,9 @@ offline) the page uses the copy next to it, `webapp/firmware/manifest.json`.
 
 To publish a release: build (`tools/build.py`), run `python tools/webapp_release.py` (it fills `webapp/firmware/` with the images and a manifest
 with their checksums) and push. The page compares the version in the manifest with the one the board reports (`TAMA_EMU32_VERSION` in
-`firmware/tama/src/app/version.h`), so **raise that number for every release**: it has said 1.2.0 through many builds.
+`firmware/tama/src/app/version.h`), so **raise that number for every published build**. Tamacube's own numbers start at 0.9.0 and 1.0.0 is the first release: the third number goes up
+with every published build, the second with new features or toys, the first when an update needs a fresh install. Builds from before 0.9.0 all
+said 1.2.0 (Tama-emu32's last number); the page tells them by their build time and treats them as older (`fromBeforeOwnNumbers` in `js/board.js`).
 
 ## What is in it
 

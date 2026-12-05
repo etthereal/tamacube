@@ -24,7 +24,8 @@ function fakeBorder(n) {
 
 export class FakeBoard {
   constructor() {
-    this.version = "1.2.0";
+    this.version = "0.9.0";
+    this.built = "Dec  5 2026 12:00:00";
     const want = new URLSearchParams(location.search).get("fake");   // ?fake=tamago: that game is the one playing
     this.playing = want ? `/${want}.bin` : "/plus_color.bin";
     this.files = new Map();

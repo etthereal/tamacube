@@ -2,7 +2,7 @@
 // in /roms and in the folders of /roms, with what the board says it is. A new game goes into its family's folder of /roms. The board's side
 // is serial J, l, m, E, F and f (docs/SERIAL.md).
 import { SerialLink } from "./serial-link.js";
-import { Board, compareVersions } from "./board.js";
+import { Board, compareFirmware } from "./board.js";
 import { loadConfig, loadSource, fetchManifest } from "./updates.js";
 import { serial as usbSerial } from "../vendor/web-serial-polyfill.js";
 
@@ -387,20 +387,20 @@ export async function latestRelease() {
 // Compares the version the board runs with the latest release. The Install button is the coloured one while there may be something to
 // install (no board read yet, a new version, or the check failed) and a plain one once the board is known to be up to date. With a new
 // version for a board that runs an older one it says "Update Tamacube".
-async function showUpdateStatus(boardVersion) {
+async function showUpdateStatus(board) {
   const line = $("update-line");
   const needsInstall = (yes, update = false) => {
     $("install-button").classList.toggle("main", yes);
     $("install-button").textContent = update ? "Update Tamacube" : "Install Tamacube";
   };
-  if (!boardVersion) {
+  if (!board || !board.version) {
     line.textContent = "Connect your device to check for updates.";
     needsInstall(true);
     return;
   }
   try {
     const { manifest } = await latestRelease();
-    const behind = compareVersions(boardVersion, manifest.version) < 0;
+    const behind = compareFirmware(board, manifest) < 0;
     line.textContent = behind ? `New version ${manifest.version} available.` : "Currently up to date.";
     needsInstall(behind, behind);
   } catch (error) {
@@ -443,7 +443,7 @@ async function connect(showGames = true, where = "games") {
       state.board = new FakeBoard();
       state.link = state.board;
       showConnection("Connected: a pretend device (no hardware).");
-      showUpdateStatus(state.board.version);
+      showUpdateStatus(state.board);
       tell("connected", { link: state.link, board: state.board, where: state.connectPlace });
       await refresh();
       if (where === "multi" && afterConnect) await afterConnect(state.pendingListing, state.board);
@@ -507,9 +507,9 @@ export async function openOn(port, { plain = false, seconds = 30 } = {}) {
   }
   state.link = link;
   state.board = board;
-  showConnection(`Connected: Tamacube firmware ${board.version}.`);
+  showConnection(`Connected: Tamacube firmware ${board.versionText}.`);
   stepBar(0.15, 0.75);
-  showUpdateStatus(board.version);
+  showUpdateStatus(board);
   try { console.log("[tamacube] board clock: " + (await board.syncClock())); }   // (never stops the connection)
   catch (error) { console.log("[tamacube] board clock not synced: " + error.message); }
   tell("connected", { link, board, where: state.connectPlace });
@@ -531,7 +531,7 @@ async function readAgainAfterRestart() {
   connectSpan = where === "multi" && afterConnect ? 0.45 : 1;
   await work(CONNECT_LABELS[where] || "Connecting to your device", async () => {
     if (!(await state.board.handshake(30))) throw new Error("The device restarted and did not answer. Press Disconnect, then connect again.");
-    showConnection(`Connected: Tamacube firmware ${state.board.version}.`);
+    showConnection(`Connected: Tamacube firmware ${state.board.versionText}.`);
     tell("connected", { link: state.link, board: state.board, where });
     await refresh();
     if (where === "multi" && afterConnect) await afterConnect(state.pendingListing, state.board);
