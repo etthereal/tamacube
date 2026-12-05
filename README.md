@@ -43,7 +43,7 @@ There are three buttons on the device, and they're coded to be as similar to the
 - **Hold C** in a game to open the menu. It has *Game selection*, *Settings* (screen, brightness, volume, border, menu colour,
   shake screenshot, screen direction) and *Power off*.
 - In the menu, **A** goes down, **B** selects, **C** goes up and holding **C** goes back.
-- **Power off** will always save your current Tamagotchi's state. A single **B** press will turn it back on.
+- **Power off:** saves your game and turns off the device. Press **B** to turn it back on.
 - **Shake the device twice** to take a screenshot. It is saved on the card as `/screenshots/<game>_0001.png`. You can remove these by utilizing "Load files via USB" in the menu.
 
 ## Additional features
