@@ -562,8 +562,223 @@ function render() {
   renderAsk();
 }
 
-window.addEventListener("tamacube:listing", render);
-window.addEventListener("tamacube:disconnected", render);
+// ---- Browse borders: the borders that come with the web app (borders/list.json beside the page, and one .bdr file for each name in
+// it), shown as pictures with a tick under each; the ticked ones, or all of them, are put on the device. Looking needs no device: it is
+// asked for when something is added. The ones the device already has (by name) say so and cannot be added again.
+const BORDER_LIMIT = 40;   // the device lists this many (BEZEL_CARD_MAX in firmware/tama/src/app/bezel.h)
+const gallery = { list: null, files: new Map(), pictures: new Map(), noPicture: new Set(), chosen: new Set() };
+
+function gallerySay(text, kind = "") {
+  $("gallery-status").textContent = text;
+  $("gallery-status").className = kind;
+}
+
+// A gallery border's file (kept once fetched: the picture is made from it, and it is what goes onto the device).
+function galleryFile(name) {
+  if (!gallery.files.has(name)) {
+    const file = fetch(`borders/${encodeURIComponent(name)}.bdr`).then(async (answer) => {
+      const data = answer.ok ? new Uint8Array(await answer.arrayBuffer()) : null;
+      const url = thumbFromFile(data);
+      if (!url) throw new Error(`${name} could not be loaded.`);
+      gallery.pictures.set(name, url);
+      return data;
+    });
+    file.catch(() => gallery.files.delete(name));   // (the next look tries again)
+    gallery.files.set(name, file);
+  }
+  return gallery.files.get(name);
+}
+
+// The gallery's borders that are not on the device (all of them while no device is connected).
+function galleryBorders() {
+  const have = new Set(currentBorders().map((e) => nameOf(e).toLowerCase()));
+  return (gallery.list || []).filter((b) => !have.has(b.name.toLowerCase()));
+}
+
+function galleryPicture(box, name) {
+  const url = gallery.pictures.get(name);
+  if (url) {
+    const img = document.createElement("img");
+    img.alt = "";
+    img.src = url;
+    box.replaceChildren(img);
+  } else {
+    box.textContent = gallery.noPicture.has(name) ? "No picture" : "";
+  }
+}
+
+// A picture is fetched when its place scrolls into sight.
+const galleryWatch = new IntersectionObserver((seen) => {
+  for (const one of seen) {
+    if (!one.isIntersecting) continue;
+    galleryWatch.unobserve(one.target);
+    const name = one.target.dataset.name;
+    galleryFile(name).catch(() => gallery.noPicture.add(name)).then(() => { if (one.target.isConnected) galleryPicture(one.target, name); });
+  }
+}, { root: $("gallery-grid"), rootMargin: "160px" });
+
+function renderGalleryButtons() {
+  const count = galleryBorders().length, ticked = gallery.chosen.size;
+  $("gallery-add").hidden = !ticked;
+  $("gallery-add").textContent = `Add selected (${ticked})`;
+  $("gallery-all").hidden = !count;
+  $("gallery-all").className = ticked ? "" : "main";   // (yellow: the one that is the next step)
+}
+
+// Who made a border: the name from the list, a link to their page when the list gives one.
+function makerWords(lead, { by, link }) {
+  const words = document.createElement("span");
+  words.append(lead);
+  if (/^https:\/\//.test(link || "")) {
+    const a = document.createElement("a");
+    a.href = link;
+    a.target = "_blank";
+    a.rel = "noopener";
+    a.textContent = by;
+    words.append(a);
+  } else {
+    words.append(by);
+  }
+  return words;
+}
+
+function renderGallery() {
+  const grid = $("gallery-grid"), at = grid.scrollTop;
+  const borders = galleryBorders();
+  // One maker for the whole list: said once beside the window's sentence. Several: under each picture.
+  const list = gallery.list || [];
+  const oneMaker = list.length && list[0].by && list.every((b) => b.by === list[0].by && b.link === list[0].link) ? list[0] : null;
+  $("gallery-credit").hidden = !oneMaker;
+  $("gallery-credit").replaceChildren(...(oneMaker ? [makerWords("Made by ", oneMaker), "."] : []));
+  for (const name of [...gallery.chosen]) if (!borders.some((b) => b.name === name)) gallery.chosen.delete(name);   // on the device now
+  $("gallery-hint").textContent = !gallery.list ? "" : borders.length ? "Pick the borders to put on your device." : "All of these borders are on your device.";
+  galleryWatch.disconnect();
+  // Every border of the list is shown. One the device has says so over its picture and cannot be ticked (the owner, 5 December: with
+  // those left out, a device that had most of them showed two pictures and the window looked broken).
+  const free = new Set(borders.map((b) => b.name));
+  grid.replaceChildren(...list.map(({ name, by, link }) => {
+    const picture = document.createElement("span");
+    picture.className = "border-thumb";
+    picture.dataset.name = name;
+    galleryPicture(picture, name);
+    if (!gallery.pictures.has(name)) galleryWatch.observe(picture);
+    const box = document.createElement("span");
+    box.className = "gallery-picture";
+    box.append(picture);
+    if (!free.has(name)) {
+      const have = document.createElement("span");
+      have.className = "gallery-have";
+      have.textContent = "Already on your device";
+      box.append(have);
+    }
+    const tick = document.createElement("input");
+    tick.type = "checkbox";
+    tick.disabled = !free.has(name);
+    tick.checked = gallery.chosen.has(name);
+    tick.addEventListener("change", () => {
+      if (tick.checked) gallery.chosen.add(name);
+      else gallery.chosen.delete(name);
+      gallerySay("");
+      renderGalleryButtons();
+    });
+    const words = document.createElement("span");
+    words.textContent = name;
+    const line = document.createElement("span");
+    line.className = "gallery-name";
+    line.append(tick, words);
+    const tile = document.createElement("label");
+    tile.className = "gallery-tile" + (free.has(name) ? "" : " have");
+    tile.append(box, line);
+    if (by && !oneMaker) {
+      const maker = makerWords("by ", { by, link });
+      maker.className = "gallery-by";
+      tile.append(maker);
+    }
+    return tile;
+  }));
+  grid.hidden = !list.length;
+  grid.scrollTop = at;
+  renderGalleryButtons();
+}
+
+async function openGallery() {
+  $("gallery-dialog").showModal();
+  gallerySay("");
+  renderGallery();
+  if (gallery.list) return;
+  try {
+    const answer = await fetch("borders/list.json");
+    const list = answer.ok ? await answer.json() : null;
+    if (!Array.isArray(list)) throw new Error("no list");
+    gallery.list = list.filter((b) => b && typeof b.name === "string" && cleanName(b.name) === b.name);   // (names the device can keep)
+  } catch {
+    gallerySay("The borders could not be loaded. Close this window and open it again.", "error");
+  }
+  renderGallery();
+}
+
+// Puts these gallery borders on the device: the connect window first when none is connected (straight from the click), then one file
+// after the other under one bar.
+async function addBorders(names) {
+  const buttons = [$("gallery-add"), $("gallery-all")];
+  buttons.forEach((b) => { b.disabled = true; });   // (one go at a time: a second press while this one runs would only be told "busy")
+  try {
+    await addThese(names);
+  } finally {
+    buttons.forEach((b) => { b.disabled = false; });
+  }
+}
+
+async function addThese(names) {
+  gallerySay("");
+  if (!page.board && noSerial) { gallerySay(NO_SERIAL, "error"); return; }
+  if (!page.board) {
+    gallerySay("Choose your device in the window that opens.");
+    await connectBoard("gallery");
+    if (!page.board) { gallerySay("Not connected, so nothing was put on the device.", "error"); return; }
+    gallerySay("");
+  }
+  if (page.busy || page.linking) { gallerySay("The device is busy with something else: try again in a moment.", "error"); return; }
+  const have = currentBorders();
+  names = names.filter((name) => !have.some((e) => nameOf(e).toLowerCase() === name.toLowerCase()));   // (the card has been read by now)
+  if (!names.length) { renderGallery(); return; }
+  const room = BORDER_LIMIT - have.length;
+  if (names.length > room) {
+    gallerySay(`Your device shows up to ${BORDER_LIMIT} borders and has ${have.length}. ${room > 0 ? `Pick ${room} or fewer.` : "Delete some first."}`, "error");
+    return;
+  }
+  let added = 0, problem = "";
+  await runJob("Adding", async () => {
+    try {
+      for (const name of names) {
+        const data = await galleryFile(name);
+        const path = `/borders/${name}.bdr`;
+        await page.board.upload(path, data, (sent, total) => setProgress("", (added + sent / total) / names.length * 0.95));
+        added++;
+        thumbPut(`${path}|${data.length}`, gallery.pictures.get(name));   // its picture for Manage borders, so it need not be fetched back
+      }
+    } catch (error) {
+      problem = error && error.message ? error.message : String(error);
+    }
+    try { await refreshCard(); } catch { /* (the list is read again with the next connection) */ }
+    if (problem) return false;
+  }, "gallery");
+  if (problem) gallerySay(`${added} of ${names.length} went onto the card. ${problem}`, "error");
+  else gallerySay(names.length === 1 ? `${names[0]} is on your device.` : `${names.length} borders are on your device.`);
+  renderGallery();
+}
+
+$("gallery-open").addEventListener("click", openGallery);
+$("gallery-close").addEventListener("click", () => $("gallery-dialog").close());
+$("gallery-add").addEventListener("click", () => addBorders(galleryBorders().map((b) => b.name).filter((name) => gallery.chosen.has(name))));
+$("gallery-all").addEventListener("click", () => addBorders(galleryBorders().map((b) => b.name)));
+
+function renderAll() {
+  render();
+  if ($("gallery-dialog").open) renderGallery();
+}
+window.addEventListener("tamacube:listing", renderAll);
+window.addEventListener("tamacube:disconnected", renderAll);
 draw();
 render();
 

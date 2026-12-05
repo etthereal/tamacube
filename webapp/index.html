@@ -56,7 +56,7 @@
       <section id="borders" class="step">
         <h2>3. Border manager</h2>
         <p>Make a border from any picture, or manage the ones on your device.</p>
-        <p class="buttons"><button type="button" id="borders-manage">Manage borders</button> <button type="button" id="border-open">Make a border</button></p>
+        <p class="buttons"><button type="button" id="borders-manage">Manage borders</button> <button type="button" id="border-open">Make a border</button> <button type="button" id="gallery-open">Browse borders</button></p>
       </section>
     </div>
 
@@ -183,6 +183,15 @@
     <div class="work" id="work-borders" role="status" hidden><span class="work-text"></span><progress max="100" value="0"></progress></div>
     <p id="border-list-status" role="status"></p>
     <p class="buttons"><button type="button" id="borders-make" class="main">Make a border</button> <button type="button" id="borders-delete-selected" hidden>Delete selected</button> <button type="button" id="borders-close">Close</button></p>
+  </dialog>
+
+  <dialog id="gallery-dialog" aria-labelledby="gallery-title">
+    <h3 id="gallery-title">Browse borders</h3>
+    <p><span id="gallery-hint"></span> <span id="gallery-credit" hidden></span></p>
+    <div id="gallery-grid" class="gallery" hidden></div>
+    <div class="work" id="work-gallery" role="status" hidden><span class="work-text"></span><progress max="100" value="0"></progress></div>
+    <p id="gallery-status" role="status"></p>
+    <p class="buttons"><button type="button" id="gallery-add" class="main" hidden>Add selected</button> <button type="button" id="gallery-all" hidden>Add all</button> <button type="button" id="gallery-close">Close</button></p>
   </dialog>
 
   <dialog id="border-dialog" aria-labelledby="border-title">

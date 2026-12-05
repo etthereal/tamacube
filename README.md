@@ -86,3 +86,5 @@ The emulator code is GPL-3.0. It contains tamaemu by maragotchi and, for the fir
 [TamaLIB](https://github.com/jcrona/tamalib) by Jean-Christophe Rona; see [`NOTICE.md`](NOTICE.md).
 
 Logo designed by [Squalius-cephalus](https://github.com/Squalius-cephalus).
+
+Included border art by [Kip](https://www.instagram.com/tamagotchi.ph/).

@@ -661,6 +661,73 @@ dialog .border-name.on {
   }
 }
 
+/* Browse borders: the pictures in a grid that scrolls, a tick and the name under each */
+#gallery-dialog {
+  width: min(588px, calc(100vw - 2rem));
+}
+
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr));
+  gap: 1rem 0.75rem;
+  max-height: clamp(10rem, calc(100dvh - 19rem), 27rem);   /* the window's buttons stay in sight */
+  padding: 2px;   /* room for a tick's focus ring */
+  overflow-y: auto;
+}
+
+.gallery-tile {
+  display: grid;
+  gap: 0.35rem;
+  align-content: start;
+  margin-right: 0;
+  font-size: var(--dense);
+  cursor: pointer;
+}
+
+.gallery-tile.have {
+  cursor: default;
+}
+
+.gallery-tile.have input {
+  visibility: hidden;   /* nothing to tick; the name stays in line with the others */
+}
+
+/* a border the device has: the words over its darkened picture (white on black in both themes: it lies on the picture) */
+.gallery-picture {
+  position: relative;
+  display: block;
+}
+
+.gallery-have {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 0 18%;
+  border-radius: 8%;
+  background: rgb(0 0 0 / 0.65);
+  color: #fff;
+  text-align: center;
+}
+
+.gallery-name {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gallery-name input {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+}
+
+.gallery-by {
+  color: var(--quiet);
+}
+
 #border-dialog {
   width: min(588px, calc(100vw - 2rem));
 }

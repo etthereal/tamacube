@@ -33,7 +33,9 @@ To try the page without a board: http://127.0.0.1:8210/?fake (a pretend board in
    the board lists a game by what it is, wherever its file lies. The page shows games only: other files are reached with the board's "Load files via USB".
 3. **Border manager**: **Make a border** turns any picture into a border (drag to move, slider or wheel to resize, the game's square and the
    panel's corners drawn over it) and puts it on the card as `/borders/<name>.bdr`; **Manage borders** lists the borders on the card with Rename
-   and Delete.
+   and Delete; **Browse borders** shows the borders that come with the web app (`webapp/borders/`: one `.bdr` each, named in `list.json` with an
+   optional `"by"` and `"link"` for who made it: said once in the window when all have the same maker, else under each picture) and puts the ticked ones, or all, on the card. The ones the card already has
+   (by name) say "Already on your device" over their picture and cannot be added again, and the device lists at most 40.
 
 ## Load DLC
 
@@ -92,7 +94,7 @@ with their checksums) and push. The page compares the version in the manifest wi
 * `index.html`, `style.css`: the page. `serve.py`: the local server.
 * `js/files.js`: the connection, the progress bars, the update line and the games / file browser.
 * `js/install.js`: Install. `js/flasher.js` + `vendor/esptool-js.js`: writing the chip.
-* `js/borders.js`: Border manager (make, list, rename, delete).
+* `js/borders.js`: Border manager (make, list, rename, delete, browse).
 * `js/dlc.js`: Load DLC.
 * `js/multiplayer.js` with `partner.js`, `partner-link.js`, `tamago-link.js`, `link-frames.js`, `poll-split.js`, `ps-characters.js`,
   `idl-characters.js`, `wasm/partner.wasm`, `wasm/tamago.wasm`: Simulate multiplayer.
