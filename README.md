@@ -52,12 +52,15 @@ There are three buttons on the device, and they're coded to be as similar to the
 - 4U/4U+ supports NFC touch spots by replacing the NFC requirement with a touch requirement instead. This can be turned on/off as needed in settings.
 - The iD, iD L, P's, 4U and 4U+ can have their DLC added to the device (via the web app) and installed directly without any Wi-Fi or Bluetooth required. Meets / On are excluded from this to respect MyMeets + Mixing Meets development.
 - Tama-Go figures can be added to the device and utilized in play.
+- Saves from tamaemu (`.bin.sav` files) can be added like any ROM. They show in the game list with an *Emu* tag.
 - Borders can be made from any picture in the web app (*Border manager*) and picked on the device under *Settings*, *Border*.
 - The Tamagotchi Angel has a "speed up" (*Settings*, *Processor speed*) that just speeds up menuing. This is not implemented in all classic models, but this makes the Angel less of a pain in the ass to play.
 
 ## Troubleshooting
 
 - **"No microSD card found":** use a FAT32 card, not exFAT, and push it in until it clicks. If this continues, ensure the microSD card isn't corrupted.
+- **A card icon with a red exclamation mark next to the battery icon:** a save hasn't reached the microSD card. If the card has been removed, reinsert it to save the game.
+- **"Can't save" when powering off or switching games:** the microSD card isn't answering. This happens when either the microSD card is removed OR something happened to corrupt the microSD card. If the microSD card has been removed, put the card back in. If the microSD card HASN'T been removed, try reseating it.
 - **The picture is upside down:** menu, *Screen direction*.
 - **USB removed before installation done:** Refresh your page and plug the device back in to start the installation process again.
 - **The device won't connect to the installer:** close any serial monitor and unplug it. Turn it off (menu, *Power off*). Hold **A** and plug it back in, then try again.
