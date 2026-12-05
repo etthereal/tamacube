@@ -114,7 +114,10 @@ uint16_t *picture = nullptr;  // LCD_PX x LCD_PX, RGB565, in PSRAM (kept for the
 uint32_t catchStartMs = 0;
 File out;
 int rowsLeft = 0;
-char path[40];
+// Room for the longest name openFile() can make: 40 bytes cut the end off for a game file name of 18 letters or more
+// ("tamagotchi-friends" was saved as ..._0001.pn, the owner, 5 December; longer ones lost the number too and overwrote one file).
+constexpr size_t STEM_BYTES = 24;  // the game's file name in a screenshot's name: up to 23 letters
+char path[sizeof "/screenshots/" - 1 + STEM_BYTES - 1 + sizeof "_0000.png"];
 // A little at a time: rows for up to WRITE_BUDGET_US, then at least WRITE_GAP_MS for the game. 32 rows (37 KB) a pass held the game up
 // for about 0.6 s in all, and its sound with it: a note stuck on, then silence (the owner's video, 30 November). Saving now takes about
 // a second and a half, with the game running all through.
@@ -162,9 +165,9 @@ void gameStem(char *stem, size_t size) {
 bool openFile() {
   if (!SD.exists("/screenshots"))
     SD.mkdir("/screenshots");
-  static char lastStem[24] = "";
+  static char lastStem[STEM_BYTES] = "";
   static unsigned lastNumber = 0;
-  char stem[24];
+  char stem[STEM_BYTES];
   gameStem(stem, sizeof stem);
   unsigned number = strcmp(stem, lastStem) ? 0 : lastNumber;
   do {
