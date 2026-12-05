@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/logo.png" alt="Tamacube" width="600"></p>
 
-<p align="center">Tamagotchi emulators for the Waveshare ESP32-S3-Touch-AMOLED-2.16.</p>
+<p align="center">Tamagotchi emulator for the Waveshare ESP32-S3-Touch-AMOLED-2.16.</p>
 
 ## Supported handhelds
 
