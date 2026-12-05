@@ -1,6 +1,6 @@
 {
   "version": "1.2.0",
-  "built": "2026-12-05 14:15",
+  "built": "2026-12-05 16:22",
   "offsets": {
     "bootloader": "0x0",
     "partitions": "0x8000",
@@ -19,8 +19,8 @@
       "md5": "aab636e3bcb3b37c05f1eaff65236773"
     },
     "tama.bin": {
-      "bytes": 1660560,
-      "md5": "66a4ca1a85e3fc2a8718b7085fbed153"
+      "bytes": 1661152,
+      "md5": "ffd35e43fcb299f570d63012b91165f3"
     },
     "meets.bin": {
       "bytes": 1973216,
