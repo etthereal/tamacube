@@ -215,7 +215,10 @@ static uint8_t reg_read(TamaGo *t, int r) {
         int spi_power = (mask & val & 0x10) != 0;
         uint8_t in = (uint8_t)(~t->keys & 0x0F);         /* keys read low when pressed */
         if (t->figure_in && !spi_power) in |= (uint8_t)(t->figure_cd << 5);
-        if (t->link_on) in |= 0x80;                       /* the infrared receiver's output idles high (the Friends' receiver takes a low as a start bit) */
+        /* The infrared receiver's output idles high. On the Friends with the link off too: its receiver takes a low as a start bit, and
+         * waited for a byte that never came whenever it listened with nobody there (5 December; the other half is at JSR $A548 in step()).
+         * The Tama-Go's STAND BY has always ended by itself and is left as it was. */
+        if (t->link_on || t->model == TG_MODEL_FRIENDS) in |= 0x80;
         return (uint8_t)((mask & val) | (~mask & in));
     }
     case R_PB_DATA: {
@@ -545,15 +548,21 @@ static void run_batch(TamaGo *t, uint64_t next) {
                     break;                                     /* PC is already after the JSR */
                 }
             }
-            if (t->link_on && t->model == TG_MODEL_FRIENDS && t->bank == 0) {
-                if (dst == 0xA548 && !(t->ram[0x169] & 3)) {      /* the game sends the byte in A: it goes out at once, and the byte counts as sent (the end of the sending sets $0169 to $10) */
-                    uint8_t next = (uint8_t)((t->link_txq_head + 1) & 127);
-                    if (next != t->link_txq_tail) { t->link_txq[t->link_txq_head] = A; t->link_txq_head = next; }
+            if (t->model == TG_MODEL_FRIENDS && t->bank == 0) {
+                /* The game sends the byte in A: it goes out at once, and the byte counts as sent (the end of the sending sets $0169 to $10).
+                 * With the link off too, where the byte goes nowhere: the toy's own sending is clocked by a timer interrupt this core does
+                 * not have, so $0169 stayed at 1 ("sending") for good, CONNECT with nobody there never ended and took no key, and the
+                 * saved game came back on it (5 December). A game saved like that is let go when it is loaded (tg_state_load). */
+                if (dst == 0xA548 && !(t->ram[0x169] & 3)) {
+                    if (t->link_on) {
+                        uint8_t next = (uint8_t)((t->link_txq_head + 1) & 127);
+                        if (next != t->link_txq_tail) { t->link_txq[t->link_txq_head] = A; t->link_txq_head = next; }
+                    }
                     t->ram[0x167] = A; t->ram[0x169] = 0x10;
                     A = 0; NZ(A);                                 /* "started" */
                     break;
                 }
-                if (dst == 0xA606) {                              /* the game arms its receiver */
+                if (t->link_on && dst == 0xA606) {                /* the game arms its receiver */
                     t->link_polls++; t->link_poll_cycle = cyc0 + used;
                     if (t->link_rxq_head != t->link_rxq_tail && !(t->ram[0x169] & 3)) {   /* a byte is waiting: it arrives as a received byte ($0168, $0169 = 8) */
                         t->ram[0x168] = t->link_rxq[t->link_rxq_tail]; t->link_rxq_tail = (uint8_t)((t->link_rxq_tail + 1) & 127);
@@ -848,5 +857,9 @@ int tg_state_load(TamaGo *t, const uint8_t *in, uint32_t n) {
     t->bank = (uint8_t)(t->bank % t->bank_count);
     tg_remap(t);
     t->trace_regs = 0;
+    /* A Friends saved on CONNECT before 5 December waits for a byte that never finishes going out ($0169 = 1, see the JSR $A548 in step())
+     * or coming in (2). Neither is ever set now, so one found here is that game: the byte counts as done and the game's own "nobody
+     * there" follows. */
+    if (t->model == TG_MODEL_FRIENDS && (t->ram[0x169] & 3)) t->ram[0x169] = 0x10;
     return 1;
 }
