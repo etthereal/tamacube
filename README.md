@@ -77,7 +77,7 @@ layout: [`docs/HARDWARE.md`](docs/HARDWARE.md). Serial commands: [`docs/SERIAL.m
 
 ## Credits and licence
 
-Tamacube is made by [maragotchi](https://github.com/maragotchi) and [Cipt](https://github.com/Ciptdom). AI assistance was utilized.
+Tamacube is made by [maragotchi](https://github.com/maragotchi), [Cipt](https://github.com/Ciptdom) and Hamsteh. AI assistance was utilized.
 
 The emulator code is GPL-3.0. It contains tamaemu by maragotchi and, for the first-generation games,
 [TamaLIB](https://github.com/jcrona/tamalib) by Jean-Christophe Rona; see [`NOTICE.md`](NOTICE.md).
