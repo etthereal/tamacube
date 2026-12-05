@@ -155,10 +155,12 @@ static void ee_update(TamaGo *t, int power, int clk, int data) {
                 if (++t->ee.addr_bytes >= 2) { t->ee.addr &= 0xFFF; t->ee.state = EE_WRITE; }
                 break;
             case EE_WRITE:
+                t->ee_writes[t->cycles >= TG_BOOT_CYCLES]++;
                 if (t->eeprom[t->ee.addr] != (uint8_t)t->ee.rd) { t->eeprom[t->ee.addr] = (uint8_t)t->ee.rd; t->eeprom_dirty = 1; }
                 t->ee.addr = (t->ee.addr + 1) & 0xFFF;
                 break;
             case EE_READ:
+                t->ee_reads[t->cycles >= TG_BOOT_CYCLES]++;
                 t->ee.addr = (t->ee.addr + 1) & 0xFFF;
                 break;
             }
@@ -703,6 +705,7 @@ void tg_reset(TamaGo *t) {
     memset(&t->spi, 0, sizeof t->spi);
     t->crashed = 0;
     t->cycles = 0; t->instr = 0;
+    t->ee_reads[0] = t->ee_reads[1] = t->ee_writes[0] = t->ee_writes[1] = 0;
     t->t0 = t->t0pre = t->t1 = t->t1pre = 0; t->t1_acc = 0; t->nmi_pending = 0; t->sleeping = 0; t->wake_req = 0; t->tsync = 0;
     t->tbh_next = TBH_PERIOD;
     t->tbl_next = TBL_PERIOD;
@@ -710,6 +713,17 @@ void tg_reset(TamaGo *t) {
     t->t2k_next = T2K_PERIOD;
     t->t8k_next = T8K_PERIOD;
     t->pc = (uint16_t)(rom_at(t, t->fixed_base + 0x3FFC) | (rom_at(t, t->fixed_base + 0x3FFD) << 8));
+}
+
+/* More bytes written than this is the toy clearing its EEPROM for a new game (about 4,200); a toy that has a game writes one byte at most
+ * while it starts, and none on DOWNLOAD. */
+#define BOOT_CLEARING_BYTES 16u
+
+TgBoot tg_boot_choice(const TamaGo *t) {
+    if (t->ee_writes[0] > BOOT_CLEARING_BYTES) return TG_BOOT_NO_SAVE;
+    if (t->ee_writes[1] > BOOT_CLEARING_BYTES) return TG_BOOT_NEW_GAME;
+    if (t->ee_reads[1]) return TG_BOOT_DOWNLOAD;
+    return TG_BOOT_WAITING;
 }
 
 static void wake_event(TamaGo *t, uint8_t bit) { t->wake_req |= bit; }

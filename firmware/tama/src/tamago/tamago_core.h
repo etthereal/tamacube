@@ -102,7 +102,26 @@ struct TamaGo {
     uint64_t link_poll_cycle;           /* the CPU cycle of the last one */
     uint8_t  link_txq[128], link_rxq[128];   /* the Friends' link goes byte by byte: bytes the game sent, bytes waiting for its receiver */
     uint8_t  link_txq_head, link_txq_tail, link_rxq_head, link_rxq_tail;
+    /* EEPROM bytes the game read and wrote since tg_reset: [0] in the first TG_BOOT_CYCLES, [1] after them (tg_boot_choice reads these) */
+    uint32_t ee_reads[2], ee_writes[2];
 };
+
+/* What the toy did about its own saved game after a reset (the reset button's DOWNLOAD / RESET question), told from its EEPROM traffic alone,
+ * so no ROM address is involved. Measured on the PC with both ROMs (logs/tamago_restart_1205, 5 December 2026):
+ *   a toy with a game of its own reads its EEPROM in the first 0.16 s (11 bytes the Tama-Go, 210 the Friends), writes at most one byte and
+ *     then waits at its start screen without touching the EEPROM again, for as long as it is left there;
+ *   DOWNLOAD reads the EEPROM (1,163 bytes the Tama-Go, 24 the Friends) and writes nothing;
+ *   RESET clears the whole EEPROM at once (about 4,200 bytes written, no second question);
+ *   a toy with no game of its own does that same clearing by itself, starting 0.08 to 0.34 s after the reset.
+ * A key can only pick RESET once the start screen is up, so the caller keeps the keys from the toy for the first TG_BOOT_CYCLES. */
+#define TG_BOOT_CYCLES (TG_CLOCK_HZ / 2)
+typedef enum {
+    TG_BOOT_WAITING = 0,   /* nothing decided yet: the toy is starting, or waits at its start screen */
+    TG_BOOT_NO_SAVE,       /* the toy found no game of its own and started a new one without asking */
+    TG_BOOT_DOWNLOAD,      /* DOWNLOAD was picked */
+    TG_BOOT_NEW_GAME       /* RESET was picked */
+} TgBoot;
+TgBoot tg_boot_choice(const TamaGo *t);
 
 void tg_init(TamaGo *t, const uint8_t *rom);          /* rom: TG_ROM_SIZE bytes (the Tama-Go layout) */
 void tg_set_model(TamaGo *t, TgModel model, const uint8_t *rom, uint32_t rom_len);   /* picks the memory layout, resets */

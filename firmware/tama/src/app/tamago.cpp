@@ -43,6 +43,8 @@ static bool resyncWanted = true;
 static bool testMode = false;            // the factory test is running: the game's own state waits in its .sav
 static uint32_t forcedKeysUntil = 0;     // keys held for the toy regardless of the buttons (A+B+C at the test mode's power-on)
 static uint8_t forcedKeys = 0;
+static uint8_t *leftGame = nullptr;      // the toy is at its own start screen: the game as it was left (what the .sav holds), see startScreenStep
+static bool keysWaitRelease = false;     // no key reaches the toy until every key was let go once
 
 // ---- colours: a pale green LCD ----------------------------------------------------------------------------------------------------
 
@@ -424,7 +426,7 @@ int tamagoListFigures(FigureEntry *out, int max, void (*progress)(int seen, int 
 // ---- saved game: two slots beside the ROM, the newer one kept until the next save is whole (cardsave.cpp) ----------------------------
 
 void tamagoSave() {
-  if (!core || testMode)  // in the test mode the .sav keeps the game as it was when the test started
+  if (!core || testMode || leftGame)  // in the test mode and at the toy's start screen the .sav keeps the game as it was left
     return;
   if (!cardReadyForSave())  // the card does not answer (romcard.cpp): the game goes on in memory, the frame shows the card mark
     return;
@@ -470,6 +472,8 @@ void tamagoEnterTestMode() {
   if (!core || testMode)
     return;
   tamagoSave();
+  free(leftGame);  // (at the toy's start screen nothing was saved just now: the .sav is the game, and the end of the test brings it back)
+  leftGame = nullptr;
   testMode = true;
   tg_reset(core);
   forcedKeys = TG_KEY_A | TG_KEY_B | TG_KEY_C;
@@ -489,9 +493,50 @@ void tamagoLeaveTestMode() {
   Serial.println("[tamago] test mode left, the game is back");
 }
 
+// ---- the toy's own start screen -----------------------------------------------------------------------------------------------------
+// After a power off or a game switch the toy starts as from its reset button, the way the colour games do (the owner, 5 December): its
+// start picture, then DOWNLOAD / RESET. The toy's own DOWNLOAD would bring the Tamagotchi back from the EEPROM with the clock at 9:00 AM
+// (the toy does not keep the time there) and its timers from zero, so when DOWNLOAD is picked the game is put back as it was left, from
+// the copy kept here. RESET is the toy's own: its EEPROM cleared at once, a new egg. A toy that has no game of its own yet (still in its
+// set-up) would start over without asking: it gets its game back in the first half second, before its screen shows anything.
+// How the choice is told: tg_boot_choice (tamago_core.h); the PC runs are in logs/tamago_restart_1205.
+
+static void startScreenBegin() {
+  leftGame = (uint8_t *)heap_caps_malloc(tg_state_size(), MALLOC_CAP_SPIRAM);
+  if (!leftGame)
+    return;  // no memory for the copy: the game simply goes on
+  tg_state_save(core, leftGame);
+  tg_reset(core);
+  keysWaitRelease = true;  // B turned the device on: that press is not the toy's
+}
+
+static void startScreenStep() {
+  const TgBoot choice = tg_boot_choice(core);
+  if (choice == TG_BOOT_WAITING)
+    return;
+  if (choice != TG_BOOT_NEW_GAME) {
+    if (toneOn) {  // the key's beep ends with the start screen
+      pushTone(toySeconds(core), toneHz, 0);
+      toneOn = false;
+    }
+    tg_state_load(core, leftGame, tg_state_size());
+    if (figureOpen)  // the state remembers the stage as it was when it was saved: the stage as it is now counts
+      tg_insert_figure(core, figureRead, nullptr, (uint32_t)figureFile.size(), FIGURE_CD_PINS);
+    else
+      tg_remove_figure(core);
+    keysWaitRelease = true;  // the B that picked DOWNLOAD is not the game's
+    resyncWanted = true;
+  }
+  free(leftGame);
+  leftGame = nullptr;
+  Serial.printf("[tamago] start screen: %s\n", choice == TG_BOOT_NEW_GAME ? "RESET picked, a new game"
+                                               : choice == TG_BOOT_DOWNLOAD ? "DOWNLOAD picked, the game is back as it was left"
+                                                                            : "the toy has no game of its own yet, the game is back as it was left");
+}
+
 // ---- start and loop -----------------------------------------------------------------------------------------------------------------
 
-void tamagoStart() {
+void tamagoStart(bool restart) {
   core = (TamaGo *)heap_caps_calloc(1, sizeof(TamaGo), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);  // touched on every instruction
   if (!core || !romImage)
     fatalScreen("no memory for the game");
@@ -508,6 +553,8 @@ void tamagoStart() {
   tg_set_window_buffer(core, windowCopy);
   core->on_sound = onSound;
   const bool resumed = loadSave();
+  if (resumed && restart)
+    startScreenBegin();
   soundStartUs = esp_timer_get_time() - 1000000;
 
   String remembered = romModel == TG_MODEL_TAMAGO ? prefs.getString(figureKey(), "") : String("");   // only the Tama-Go has figures
@@ -524,7 +571,8 @@ void tamagoStart() {
   lcd->inverted = false;
   lcd->madctl = 0;
   E->stay_awake = true;
-  Serial.printf("[tamago] core ready (%s), reset vector %04x\n", resumed ? "saved game" : "new game", (unsigned)core->pc);
+  Serial.printf("[tamago] core ready (%s), reset vector %04x\n", leftGame ? "saved game, at the toy's start screen" : resumed ? "saved game" : "new game",
+                (unsigned)core->pc);
 }
 
 void tamagoPicture(uint8_t *shades) {
@@ -742,6 +790,12 @@ void tamagoLoop() {
       held |= (uint8_t)(1 << i);
   }
   keysDown = held;
+  if (keysWaitRelease) {
+    keysWaitRelease = held != 0;
+    held = 0;
+  }
+  if (leftGame && core->cycles < TG_BOOT_CYCLES)
+    held = 0;  // the toy is still starting: a key cannot have picked anything yet (tg_boot_choice)
   if (forcedKeysUntil && (int32_t)(forcedKeysUntil - ms) > 0)
     held |= forcedKeys;
   else
@@ -749,6 +803,8 @@ void tamagoLoop() {
   tg_set_keys(core, held);
   const uint64_t cyclesBefore = core->cycles, instrBefore = core->instr, runStartUs = esp_timer_get_time();
   tg_run(core, (uint32_t)(due * (TG_CLOCK_HZ / 1000000u)));
+  if (leftGame)
+    startScreenStep();
   endToneIfQuiet(core->cycles);  // a note whose wave stopped in this pass and nothing written since
   flushTones(toySeconds(core), false);
   const bool keptUp = esp_timer_get_time() - runStartUs <= due && !behindUs;  // the core ran at least as fast as real time, nothing left to catch up

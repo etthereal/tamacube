@@ -98,7 +98,7 @@ static void startEmulator(const DeviceProfile *device) {
   if (game.isMeets) {
     meetsStart();
   } else if (game.isTamago) {
-    tamagoStart();
+    tamagoStart(pressResetAfterSwitch);
   } else if (game.isE0c6) {
     e0c6Start();
   } else if (snapshotLoad()) {

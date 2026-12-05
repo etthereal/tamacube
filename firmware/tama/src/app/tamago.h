@@ -22,7 +22,7 @@ bool tamagoHasFigures();                         // the loaded game takes figure
 // Reads the ROM into memory (PSRAM). The file may be closed afterwards.
 bool tamagoRomLoad(File &f, size_t size);
 
-void tamagoStart();  // after the ROM is loaded: core, saved state, the figure that was on the stage
+void tamagoStart(bool restart);  // after the ROM is loaded: core, saved state, the figure that was on the stage; restart: at the toy's own start screen
 void tamagoLoop();   // one pass of the main loop
 void tamagoSave();   // the game's state into its older save slot (the card must be mounted)
 void tamagoWipeSave();
