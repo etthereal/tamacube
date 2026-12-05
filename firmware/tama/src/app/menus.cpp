@@ -204,6 +204,11 @@ uint8_t menuKeysPoll(MenuKeys *k) {
   return menuKeysPollWith(k, buttonsNow());  // (the C key's hold box: board_menu.cpp, ui.cpp menuHoldRedraw)
 }
 
+// The menus' screen timer (TamaBoard board_menu.h): dim, then dark, at the chosen brightness.
+void menuScreenApply() {
+  gfx->setBrightness(menuScreenBrightness(displayBrightnessFull()));
+}
+
 void menuServiceSerial(const uint16_t *canvas) {
   serviceSerial(canvas);
 }
@@ -1223,6 +1228,7 @@ bool menuRunGameList(SwitchRequest *request, bool openedFromSmart, bool openedFr
   listFromPix = openedFromPix && !openedFromSmart;
   const bool picked = runGameList(canvas, request, false);
   listFromSmart = listFromPix = false;
+  menuScreenWake();  // (a game list left without a key: not dark over the game)
   uiCanvasFree(canvas);
   free(panelCache);
   panelCache = nullptr;
@@ -1369,6 +1375,7 @@ bool menuRun(SwitchRequest *request) {
       !(E->lcd.sleep_out && E->lcd.disp_on)) {
     buttonsInject(KEY_C, SERIAL_KEY_MS);
   }
+  menuScreenWake();  // (closed without a key, over serial: the game is not left dark)
   Serial.println("[settings] menu closed");
   return picked;
 }

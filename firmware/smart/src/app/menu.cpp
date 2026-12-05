@@ -70,6 +70,12 @@ static uint8_t keyBits() {
 constexpr int CARD_LIST_ROWS = MENU_LIST_ROWS;  // cards shown at once in the card list
 
 static int brightness = BRIGHTNESS_DEFAULT;
+
+// The menus' screen timer (TamaBoard board_menu.h): dim, then dark, at the chosen brightness.
+void menuScreenApply() {
+  gfx->setBrightness(menuScreenBrightness(brightness * BRIGHTNESS_STEP));
+}
+
 static bool fast = false;  // the game takes 60 steps a second instead of the toy's 34.6
 static bool powerOffArmed = false;  // "Power off" was pressed once: B again does it
 static bool usbArmed = false;  // the same for "Load files via USB": it saves the game and restarts the board
@@ -736,5 +742,6 @@ void menuRun() {
   panelCache = nullptr;
   gfx->fillScreen(RGB565_BLACK);
   screenSetMenuOpen(false);
+  menuScreenWake();  // the game comes back at its brightness, whatever the menu's timer did
   Serial.println("[smart] menu closed");
 }
