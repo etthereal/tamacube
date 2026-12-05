@@ -224,8 +224,9 @@ void lifecycleSwitch(const SwitchRequest &request) {
                 app ? otherAppName(request.kind) : request.path);
   if (!app)
     prefs.putString("sdpath", request.path);
-  // The other game starts with a reset-button press (see setup()); coming back from the Smart or Pix app the game just resumes.
-  prefs.putBool("rst", !app);
+  // The other game starts with a reset-button press (see setup()), and so does this one when the owner comes back to it from the Smart
+  // or Pix app: every game is left and found again the same way (the owner, 5 December).
+  prefs.putBool("rst", true);
   showSwitching(request);
   if (saveGame(!reload))     // a reload drops the snapshot: the game starts from its reset
     showSwitching(request);  // (the card notice was on the panel: the loading screen again)
@@ -244,6 +245,7 @@ void lifecycleSwitch(const SwitchRequest &request) {
       Serial.printf("[swap] could not select the %s app\n", otherAppName(request.kind));
       boardLoadingForget();
       showText(request.kind == SWITCH_PIX ? "Pix app not installed" : "Smart app not installed", 60, 220);
+      prefs.putBool("rst", false);  // nothing was left: the same game goes on as it was
       delay(2500);
     }
   }
@@ -367,7 +369,9 @@ void lifecyclePowerOff() {
   showText("Saving...", 150, 220);
   saveGame(true);
   romClose();
-  prefs.putBool("rst", false);
+  // Switched on again, a colour game starts with a reset-button press like after a game switch (setup()): its own WAIT, then LOAD / RESET.
+  // The Meets and the On have always come back that way (CONTINUE). The classics, the Tama-Go and the Friends go on from their saved state.
+  prefs.putBool("rst", true);
   delay(300);
   gfx->fillScreen(RGB565_BLACK);
   gfx->setBrightness(0);
