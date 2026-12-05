@@ -406,7 +406,7 @@ static void drawNoGames(uint16_t *canvas) {
   drawPanel(canvas, true);
   menuLookTitle("Game selection");
   if (listCardSeen)
-    menuLookEmpty("No ROMs found", "on the microSD card.", "Add your ROMs, then open this again.");
+    menuLookEmpty("No ROMs found", "on the microSD card.", "Add them with the web app", "or Load files via USB.");  // one text on both screens, the tutorial's (the owner, 5 December)
   else
     menuLookEmpty("MicroSD card is required", "Put one in to add your ROMs.");
   menuLookHints(nullptr, false);
@@ -478,7 +478,7 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request, bool panelKept
   Serial.println("[swap] menu open");
   const uint32_t openedMs = millis();
   static int filesLastScan = 0;
-  menuLoadingBegin(canvas, "Game selection", "Looking for games on the card", "game", "games", filesLastScan, panelKept);
+  menuLoadingBegin(canvas, "Game selection", "Looking for ROMs", "ROM", "ROMs", filesLastScan, panelKept);
   filesLastScan = 0;
   listCardSeen = cardScan([](int filesSeen, int romsFound) {
     filesLastScan = filesSeen;
@@ -585,6 +585,8 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request, bool panelKept
 
 // ---- Tama-Go: load a figure ----------------------------------------------------------------------------------------------------
 
+static const char *menuNote = nullptr;  // a red line under the menu's rows (a list that could not open), until the next key
+constexpr const char *NO_MEMORY_NOTE = "Not enough memory.";
 static FigureEntry figures[FIGURE_LIST_MAX];
 static int figureCount = 0;
 
@@ -609,21 +611,23 @@ static void drawFigureList(uint16_t *canvas, int selected, int scroll, const cha
   if (note)
     menuLookHelp(note, nullptr, true);
   else if (!figureCount)  // nothing to pick yet: where figures come from
-    menuLookHelp("No figures yet. They come from the", "figures folder on the card.");
+    menuLookHelp("No figures yet. They come from the", "figures folder on the microSD card.");
   menuLookHints("select");
 }
 
 // Returns true when the stage changed (the menu then closes so the game can react).
 static bool runFigureList() {
   uint16_t *canvas = uiCanvasAlloc();
-  if (!canvas)
+  if (!canvas) {
+    menuNote = NO_MEMORY_NOTE;
     return false;
+  }
   const bool ownCache = !panelCache;
   if (ownCache)
     panelCache = cacheAlloc();
   static int filesLastScan = 0;
   const uint32_t openedMs = millis();
-  menuLoadingBegin(canvas, "Load figure", "Looking for figures on the card", "figure", "figures", filesLastScan, false);
+  menuLoadingBegin(canvas, "Load figure", "Looking for figures", "figure", "figures", filesLastScan, false);
   figureCount = tamagoListFigures(figures, FIGURE_LIST_MAX, [](int seen, int found) {
     filesLastScan = seen;
     menuLoadingStep(seen, found);
@@ -713,35 +717,38 @@ static void drawUsbScreen(uint16_t *canvas, UsbScreen screen) {
   menuLookTitle("Load files via USB");
   switch (screen) {
     case USB_INTRO:
-      menuLookEmpty("Use the card on a PC", "Plug the board into a computer to copy", "games and downloads onto the card.",
+      menuLookEmpty("Use the microSD card on a PC", "Plug the device into a computer to copy", "ROMs and DLC onto the microSD card.",
                     "The game pauses until you finish.");
+      // What to do next, where the screens after it say "Hold C when you are done." (the owner, 5 December: without it nothing said
+      // that B starts it, and one sat waiting for the device to do something)
+      menuLookHelp("Press B to connect.");
       menuLookHints(MENU_CHOOSE_WORD, false);
       break;
     case USB_STARTING:
       menuLookEmpty(usbForOtherApp ? "Starting..." : "Saving your game...", "");
       break;
     case USB_NO_CARD:
-      menuLookEmpty("No card found", "Put the microSD card in the board.");
+      menuLookEmpty("No microSD card found", "Put the microSD card in the device.");
       menuLookHints(MENU_CHOOSE_WORD, false);
       break;
     // Every screen that can be left has "hold: back" and its filling box, as every menu has (the owner, 30 November); a short press
     // of C does nothing here any more, so a drive in use is not ended by a brush of the key.
     case USB_NO_APP:
-      menuLookEmpty("Not available", "The Tamagotchi app is not on this board.");
+      menuLookEmpty("Not available", "The Tamagotchi app is not installed.");
       menuLookHints(nullptr, false);
       break;
     case USB_CABLE:
-      menuLookEmpty("Plug in the USB cable", "Connect the board to your computer.");
+      menuLookEmpty("Plug in the USB cable", "Connect the device to your computer.");
       menuLookHelp("Hold C when you are done.");
       menuLookHints(nullptr, false);
       break;
     case USB_WAITING:
-      menuLookEmpty("Waiting for the computer...", "The card will show up as a drive.");
+      menuLookEmpty("Waiting for the computer...", "The microSD card shows up as a drive.");
       menuLookHelp("Hold C when you are done.");
       menuLookHints(nullptr, false);
       break;
     case USB_CONNECTED:
-      menuLookEmpty("Connected", "Copy your games and downloads onto", "the drive, then eject it on the computer.");
+      menuLookEmpty("Connected", "Copy your ROMs and DLC onto the drive,", "then eject it on the computer.");
       menuLookHelp("Hold C when you are done.");
       menuLookHints(nullptr, false);
       break;
@@ -955,7 +962,7 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
   menuLookTitle(onSettingsPage ? "Settings" : gameTitle());  // the menu is the game's: its name is the title, and is said once
 
   static const char *const LABELS[ROW_COUNT] = {
-      "Game selection", "Downloads", "Load figure", "Load files via USB", "Settings", "Power off", "Back",
+      "Game selection", "DLC", "Load figure", "Load files via USB", "Settings", "Power off", "Back",
       "Screen", "Brightness", "Volume", "Language", "Processor speed", "Disable touch screen", "Border", "Border brightness", "Border for", "Menu colour",
       "Shake screenshot", "Screen direction", "Touch calibration", "Tutorial", "Back"};
   keepSelectionShown(selected);
@@ -964,7 +971,7 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
   for (int i = scrollTop; i < scrollTop + shownRows(); i++) {
     const int row = visibleRows[i];
     char value[24] = "";
-    const char *label = row == ROW_DOWNLOADS && downloadsHavePierces() ? "Pierces & downloads" : LABELS[row];
+    const char *label = row == ROW_DOWNLOADS && downloadsHavePierces() ? "Pierces & DLC" : LABELS[row];
     switch (row) {
       case ROW_FIGURE: {
         const char *path = tamagoFigurePath();
@@ -1021,7 +1028,9 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
     // (a long value, a figure's file name, is cut to the room right of the label: menuLookRow)
     menuLookRow(SETTINGS_ROW_TOP + (i - scrollTop) * rowH, rowH, i == selected, label, value, row == ROW_POWER_OFF && powerOffArmed);
   }
-  // nothing under the rows: a row's name and value say what it is (the owner, 24 November: no describing lines)
+  // nothing under the rows: a row's name and value say what it is (the owner, 24 November: no describing lines); only a warning
+  if (menuNote)
+    menuLookHelp(menuNote, nullptr, true);
   menuLookHints(rowKeyWord(visibleRows[selected]));
 }
 
@@ -1242,6 +1251,7 @@ bool menuRun(SwitchRequest *request) {
   panelCache = cacheAlloc();
   audioSilence();
   powerOffArmed = false;
+  menuNote = nullptr;
   downloadsAvailable = dlcAvailable();  // before the rows are chosen: the Downloads row needs it
   onSettingsPage = false;
   buildVisibleRows();
@@ -1271,6 +1281,7 @@ bool menuRun(SwitchRequest *request) {
       selected = menuStep(selected, events, visibleCount);
       redraw = true;
       powerOffArmed = false;
+      menuNote = nullptr;
     }
     if (tapped) {
       if (ty >= SETTINGS_ROW_TOP && ty < SETTINGS_ROW_TOP + settingsRowH() * shownRows() && tx >= MENU_BAR_X && tx < MENU_BAR_X + MENU_BAR_W) {
@@ -1282,6 +1293,7 @@ bool menuRun(SwitchRequest *request) {
     }
     if (change) {
       const int row = visibleRows[selected];
+      menuNote = nullptr;
       if (row == ROW_FIGURE) {
         if (runFigureList())
           done = true;  // the game goes on with the figure on the stage
@@ -1320,7 +1332,8 @@ bool menuRun(SwitchRequest *request) {
         menuKeysBegin(&keys);
         redrawAll = true;  // the border preview behind the panel may have changed
       } else if (row == ROW_DOWNLOADS) {
-        dlcMenuRun(canvas);  // backing out returns here
+        if (!dlcMenuRun(canvas))  // backing out returns here
+          menuNote = NO_MEMORY_NOTE;  // (it could not open: until 5 December the key press simply did nothing)
         menuKeysBegin(&keys);
         redrawAll = true;
       } else if (row == ROW_DIRECTION || row == ROW_TOUCH_CAL || row == ROW_TUTORIAL) {
@@ -1388,7 +1401,7 @@ static void drawNoGame(uint16_t *canvas, bool cardReadable) {
   drawPanel(canvas, true);
   menuLookTitle("Game selection");
   if (cardReadable)
-    menuLookEmpty("No ROMs found", "on the microSD card.", "Add them with the web app.");
+    menuLookEmpty("No ROMs found", "on the microSD card.", "Add them with the web app", "or Load files via USB.");  // one text on both screens, the tutorial's (the owner, 5 December)
   else
     menuLookEmpty("MicroSD card is required", "Put one in to add your ROMs.");
   uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, "menu", MENU_QUIET);

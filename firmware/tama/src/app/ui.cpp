@@ -2,6 +2,7 @@
 
 #include "display.h"
 #include "../ui/ui_fonts.h"
+#include <board_loading.h>
 #include <board_menu_look.h>
 
 #ifdef TAMA_BOARD_DEVKIT
@@ -444,4 +445,75 @@ void uiTextCentered(UiFontId id, int centreX, int y, const char *s, uint16_t col
 
 void uiTextRight(UiFontId id, int rightX, int y, const char *s, uint16_t colour) {
   uiText(id, rightX - textWidth(fontOf(id), s), y, s, colour);
+}
+
+// ---- text outside the menus ---------------------------------------------------------------------------------------------------------
+
+// The loading screen's words (TamaBoard's board_loading.h) in the menus' own font: drawn into a band of the panel's width and sent.
+// The band is this function's own, in the place of a canvas: `target` points where the band's first row would be row
+// BOARD_LOADING_WORDS_TOP of a whole one, and the drawing is kept to its rows.
+bool boardLoadingDrawWords(const char *text) {
+  constexpr int TOP = BOARD_LOADING_WORDS_TOP, ROWS = BOARD_LOADING_WORDS_H;
+  if (!displayBand)
+    return false;
+  uint16_t *band = (uint16_t *)heap_caps_calloc((size_t)UI_W * ROWS, 2, MALLOC_CAP_SPIRAM);
+  if (!band)
+    return false;
+  uint16_t *const targetBefore = target;
+  const int userTopBefore = userTop, userBottomBefore = userBottom, bandTopBefore = bandTop, bandBottomBefore = bandBottom;
+  target = band - (ptrdiff_t)TOP * UI_W;
+  bandTop = 0;
+  bandBottom = UI_H;
+  uiClipRows(TOP, TOP + ROWS);
+  char cut[48];
+  menuLookFit(UI_FONT_BODY, text, BOARD_LOADING_BAR_W, cut, sizeof cut);
+  uiText(UI_FONT_BODY, BOARD_LOADING_X, BOARD_LOADING_BASELINE, cut, MENU_TEXT);
+  pushRows(target, TOP, ROWS);
+  target = targetBefore;
+  userTop = userTopBefore;
+  userBottom = userBottomBefore;
+  bandTop = bandTopBefore;
+  bandBottom = bandBottomBefore;
+  applyClip();
+  free(band);
+  return true;
+}
+
+// A notice (ui.h): the menus' pieces on a black panel.
+static void drawNotice(uint16_t *canvas, const char *title, const char *head, const char *line1, const char *line2, const char *bWord,
+                       bool danger) {
+  UiDrawScope again([=](uint16_t *c) { drawNotice(c, title, head, line1, line2, bWord, danger); });
+  uiSetTarget(canvas);
+  if (uiClipBottom() > uiClipTop())
+    memset(canvas + (size_t)uiClipTop() * UI_W, 0, (size_t)(uiClipBottom() - uiClipTop()) * UI_W * 2);
+  constexpr int ROOM = MENU_RIGHT - MENU_LEFT;
+  char cut[96];
+  menuLookFit(UI_FONT_HEAD, title, ROOM, cut, sizeof cut);
+  uiText(UI_FONT_HEAD, MENU_LEFT, MENU_TITLE_Y, cut, danger ? MENU_DANGER : MENU_TEXT);
+  if (head && head[0]) {
+    menuLookFit(UI_FONT_BODY, head, ROOM, cut, sizeof cut);
+    uiText(UI_FONT_BODY, MENU_LEFT, MENU_LOADING_LINE_Y, cut, MENU_TEXT);
+  }
+  const char *const lines[2] = {line1, line2};
+  const int linesY = MENU_LOADING_LINE_Y + (head && head[0] ? 36 : 0);  // under the white line, or in its place
+  for (int i = 0; i < 2; i++) {
+    if (lines[i] && lines[i][0]) {
+      menuLookFit(UI_FONT_SMALL, lines[i], ROOM, cut, sizeof cut);
+      uiText(UI_FONT_SMALL, MENU_LEFT, linesY + i * 24, cut, MENU_QUIET);
+    }
+  }
+  if (bWord && bWord[0])
+    uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, bWord, MENU_QUIET);
+}
+
+bool uiNotice(const char *title, const char *head, const char *line1, const char *line2, const char *bWord, bool danger) {
+  if (!displayBand)
+    return false;
+  uint16_t *canvas = uiCanvasAlloc();
+  if (!canvas)
+    return false;
+  drawNotice(canvas, title, head, line1, line2, bWord, danger);
+  uiPush(canvas, 0, UI_H);
+  uiCanvasFree(canvas);
+  return true;
 }

@@ -145,9 +145,12 @@ inline void menuLookCKey(const char *tap, const char *hold, uint16_t holdColour)
   menuCKeyOnSheet = true;
   const float fill = menuBackHoldFill;
   if (fill <= 0) {
-    if (tap && tap[0])
+    // With no word for a short press the hold's word stands on the first line, level with B's (the owner, 5 December: alone on
+    // the second line it looked dropped, on the tutorial's first page and on the screens with nothing to move through).
+    const bool hasTap = tap && tap[0];
+    if (hasTap)
       uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y, tap, MENU_QUIET);
-    uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y + MENU_KEY_LINE, hold, holdColour);
+    uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, hasTap ? MENU_HINT_Y + MENU_KEY_LINE : MENU_HINT_Y, hold, holdColour);
     return;
   }
   const int x = MENU_KEY_C_X - MENU_HOLD_BOX_W / 2, top = MENU_HOLD_BOX_TOP, w = MENU_HOLD_BOX_W;

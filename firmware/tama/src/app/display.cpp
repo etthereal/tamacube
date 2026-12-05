@@ -153,8 +153,12 @@ bool displayAllocFrameCopy() {
   return prevFrame != nullptr;
 }
 
+// A game that will not start: what is wrong, and the file where there is one. In the menus' look (ui.h); in plain text only when
+// there is no memory for that.
 void displayMessage(const char *line1, const char *line2) {
   boardLoadingForget();
+  if (uiNotice("Can't start the game", line1, line2))
+    return;
   gfx->fillScreen(RGB565_BLACK);
   gfx->setTextColor(0xFFFF);
   gfx->setTextSize(2);

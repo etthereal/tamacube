@@ -177,7 +177,7 @@ static int idStoreFor(const uint8_t *record, size_t length, const char **refusal
       {0x01, 0x07, 0x00, DLC_WALLPAPERS}, {0x01, 0x02, 0x00, DLC_ACCESSORIES}, {0x02, 0x03, 0x01, DLC_CLOTHING}, {0x02, 0x03, 0x02, DLC_BACKDROPS},
   };
   const int type = record[TYPE_OFFSET], category = record[TYPE_OFFSET + 1], flag = record[FLAG_OFFSET];
-  *refusal = "Not an iD download";
+  *refusal = "Not iD DLC";
   if (type == 0x14 && category == 0x02 && flag == 0x00)
     return length <= 0x64 ? NO_STORE : record[0x64] == 0x37 ? DLC_GAMES : DLC_DESTINATIONS;
   if (type == 0x01 && category == 0x01 && flag == 0x02)
@@ -217,7 +217,7 @@ static int fourUStoreFor(const uint8_t *record, const char **refusal) {
   };
   const int type = record[TYPE_OFFSET], category = record[CATEGORY_OFFSET], flag = record[FLAG_OFFSET];
   const int id = fourUItemId(record), within = id < 0 ? -1 : id % 1000;
-  *refusal = "Not a 4U download";
+  *refusal = "Not 4U DLC";
   if (type == 0x81 && category == 0x2A && flag == 0x01) {
     if (id < 0)
       return NO_STORE;
@@ -241,7 +241,7 @@ static int storeFor(const uint8_t *record, size_t length, const char **refusal) 
   if (gameIs4U())
     return fourUStoreFor(record, refusal);
   const int type = record[TYPE_OFFSET], category = record[CATEGORY_OFFSET], flag = record[FLAG_OFFSET];
-  *refusal = "Not a P's download";
+  *refusal = "Not P's DLC";
   if (type == 0x94) {
     if (category == 0x5B)
       return flag == 0x01 ? DLC_GAMES : DLC_DESTINATIONS;

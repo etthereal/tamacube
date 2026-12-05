@@ -18,6 +18,7 @@
 #include "snapshot.h"
 #include "e0c6.h"
 #include "tamago.h"
+#include "ui.h"
 #include "usbdrive.h"
 
 constexpr uint32_t SAVE_TIMEOUT_MS = 6000;
@@ -102,6 +103,14 @@ static void showText(const char *text, int x, int y, int size = 3) {
   gfx->print(text);
 }
 
+// The Smart or Pix game was picked and its app is not on the chip.
+static void showNotInstalled(SwitchKind kind) {
+  if (!uiNotice("Not installed", kind == SWITCH_PIX ? "The Pix app" : "The Smart app")) {
+    gfx->fillScreen(RGB565_BLACK);
+    showText(kind == SWITCH_PIX ? "Pix app not installed" : "Smart app not installed", 60, 220);
+  }
+}
+
 // The part of a save that goes to the card: the state file of the Tama-Go and of the first-generation handhelds, and every
 // changed ROM page.
 static void saveToCard(bool withSnapshot) {
@@ -117,6 +126,8 @@ static void saveToCard(bool withSnapshot) {
 // for the card, looking at the slot every second. B goes on without the save, and so do CARD_WAIT_MS with nobody there (a switch
 // asked for over serial): nobody is held here. Plain text like "Saving...": a menu screen needs a canvas, and there may be no
 // memory for one while a big game is loaded.
+// Since 5 December it is a notice in the menus' look (ui.h: uiNotice, drawn in strips when memory is short); the plain text is what
+// is left for when there is no memory even for a strip.
 constexpr uint32_t CARD_WAIT_MS = 120000;
 
 // A save waits and the card is not there to take it.
@@ -128,10 +139,12 @@ static void waitForCard(bool withSnapshot) {
   Serial.println("[save] the card does not answer and the game is not saved: waiting for the card (B, or 2 minutes: on without it)");
   boardLoadingForget();  // (a switch's loading screen: its task must not draw over this)
   gfx->fillScreen(RGB565_BLACK);
-  showText("Can't save", 150, 150);
-  showText("The microSD card is not answering.", 36, 204, 2);
-  showText("Put it back in to save your game.", 42, 230, 2);
-  showText("B: go on without saving", 102, 300, 2);
+  if (!uiNotice("Can't save", nullptr, "The microSD card is not answering.", "Put it back in to save your game.", "go on without saving")) {
+    showText("Can't save", 150, 150);
+    showText("The microSD card is not answering.", 36, 204, 2);
+    showText("Put it back in to save your game.", 42, 230, 2);
+    showText("B: go on without saving", 102, 300, 2);
+  }
   const uint32_t start = millis();
   uint32_t lookedMs = start;
   int looks = 0;
@@ -244,7 +257,7 @@ void lifecycleSwitch(const SwitchRequest &request) {
     if (!partition || esp_ota_set_boot_partition(partition) != ESP_OK) {
       Serial.printf("[swap] could not select the %s app\n", otherAppName(request.kind));
       boardLoadingForget();
-      showText(request.kind == SWITCH_PIX ? "Pix app not installed" : "Smart app not installed", 60, 220);
+      showNotInstalled(request.kind);
       prefs.putBool("rst", false);  // nothing was left: the same game goes on as it was
       delay(2500);
     }
@@ -328,7 +341,7 @@ void lifecycleBootPick(const SwitchRequest &request) {
     }
     Serial.printf("[swap] could not select the %s app\n", otherAppName(request.kind));
     boardLoadingForget();
-    showText(request.kind == SWITCH_PIX ? "Pix app not installed" : "Smart app not installed", 60, 220);
+    showNotInstalled(request.kind);
     delay(2500);
   } else if (request.kind == SWITCH_ROM) {
     showSwitching(request);
@@ -365,8 +378,10 @@ void lifecyclePowerOff() {
   Serial.println("[power] switching off");
   audioSilence();
   boardAudioOff();
-  gfx->fillScreen(RGB565_BLACK);
-  showText("Saving...", 150, 220);
+  if (!uiNotice("Saving...")) {
+    gfx->fillScreen(RGB565_BLACK);
+    showText("Saving...", 150, 220);
+  }
   saveGame(true);
   romClose();
   // Switched on again, a colour game starts with a reset-button press like after a game switch (setup()): its own WAIT, then LOAD / RESET.

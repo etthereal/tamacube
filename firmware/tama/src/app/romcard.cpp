@@ -598,7 +598,7 @@ static bool romLoadFromCard(const char *path, int *profileOut) {
   if (!lifecyclePlaysHere(meetsRom)) {  // the other program on the chip plays this one (../flavor.h): over to it, before anything is loaded
     closeRomSource();
     lifecycleHandOver(meetsRom, ROM_PROFILES[profile].title);  // does not come back when that program is there
-    return failWith(meetsRom ? "The Meets / On app" : "The Tamagotchi app", "is not installed.");
+    return failWith("App not installed", meetsRom ? "This game needs the Meets / On app." : "This game needs the Tamagotchi app.");
   }
   boardLoadingShow(gfx, ROM_PROFILES[profile].title);  // already up when the switch named it the same
 

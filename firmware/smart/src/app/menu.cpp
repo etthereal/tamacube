@@ -363,8 +363,8 @@ static void loadingStep(int seen, int found) {
   setBand(loading.shown ? LOADING_BAND_TOP : 0, loading.shown ? LOADING_BAND_BOTTOM : UI_H);  // the title and the line stay
   restorePanel(canvas, "Game selection");
   char text[32];
-  snprintf(text, sizeof text, "%d %s found", found, found == 1 ? "game" : "games");
-  menuLookLoading("Looking for games on the card", seen, loading.expected, ms - loading.startMs, text);
+  snprintf(text, sizeof text, "%d %s found", found, found == 1 ? "ROM" : "ROMs");
+  menuLookLoading("Looking for ROMs", seen, loading.expected, ms - loading.startMs, text);
   if (loading.shown)
     uiPush(canvas, LOADING_BAND_TOP, LOADING_BAND_BOTTOM - LOADING_BAND_TOP);
   else
@@ -589,7 +589,7 @@ static bool runGameList(uint16_t *canvas) {
       startGame(g);  // returns only when its app is missing
       uiSetTarget(canvas);
       drawPanel(canvas, listTitle());
-      drawGameList(canvas, selected, scroll, g.app == BOARD_APP_PIX ? "The Pix app is not on this board." : "The Tamagotchi app is not on this board.");
+      drawGameList(canvas, selected, scroll, g.app == BOARD_APP_PIX ? "The Pix app is not installed." : "The Tamagotchi app is not installed.");
       uiPush(canvas, 0, UI_H);
       delay(NOTE_SHOWN_MS);
       drawGameList(canvas, selected, scroll, nullptr);

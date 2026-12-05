@@ -6,6 +6,7 @@
 #include "setup_wizard.h"
 #include "shake.h"
 #include "ui.h"
+#include <board_logo.h>
 #include <board_menu_look.h>
 
 namespace {
@@ -19,16 +20,17 @@ struct Page {
   bool holdC;            // the menu page: holding C fills its key for as long as it takes to open the menu, then the tour goes on
   bool colour;           // the Menu colour page: the setup's swatches, A steps through them
   bool shake;            // the Shake page: the owner shakes it and the shake limit is set from how hard (shake.cpp); boards with the sensor only
+  bool logo;             // the Welcome page: the Tamacube logo between the title and its line (the owner, 5 December)
 };
 
 const Page PAGES[] = {
-    {"Welcome!", {"Your Tamacube is almost ready."}, 0, {}, false, false},
+    {"Welcome!", {"Your device is nearly ready."}, 0, {}, false, false, false, true},  // ("almost" ran past the text's right edge)
     // "The menu" and "In the menus" as one page (the owner, 2 December): A and B lit with their words, C fills while it is held
     {"The menu", {"Hold C to open the menu.", "Holding C takes you back.", "Give it a go."}, KEY_A | KEY_B | KEY_C,
      {"down", "select", "hold"}, true, false},
     {"Menu colour", {}, 0, {}, false, true},
-    {"Games and DLC", {"They are stored on the SD card.", "Add more with the web app", "or Load files via USB."}, 0, {}, false, false},
-    {"Shake to screenshot", {"Calibrate shake sensitivity", "Screenshots are taken by", "shaking the Tamacube.", "These are saved on the SD card."}, 0, {}, false, false, true},
+    {"ROMs and DLC", {"They are on the microSD card.", "Add more with the web app", "or Load files via USB."}, 0, {}, false, false},
+    {"Shake to screenshot", {"Calibrate shake sensitivity", "Screenshots are taken by", "shaking the device.", "These are saved on the microSD card."}, 0, {}, false, false, true},
     {"Saving and power", {"Progress saves by itself.", "Power off is in the menu.", "B wakes it up."}, KEY_B, {nullptr, "wake", nullptr}, false, false},
     {"All set!", {"Have fun!", "Settings \xE2\x86\x92 Tutorial shows this again."}, 0, {}, false, false},
 };
@@ -41,6 +43,14 @@ int shakesCounted = 0;  // the Shake page: the hard movements counted so far (sh
 // The picture of the three keys, where they sit under the screen (MENU_KEY_*_X): a lit key is filled in the menus' colour. On the
 // menu page C starts empty and fills from the left while it is held (`fill`, 0..1).
 constexpr int KEYS_TOP = 252, KEY_W = 64, KEY_H = 40;
+// The Welcome page: the logo as wide as the menus' text (TamaBoard's board_logo.h, the loading screen's), its line under it.
+constexpr int LOGO_TOP = 122, LOGO_LINE_Y = 240;
+void drawLogo(uint16_t *canvas) {
+  for (int y = 0; y < BOARD_LOGO_H; y++) {
+    if (LOGO_TOP + y >= uiClipTop() && LOGO_TOP + y < uiClipBottom())  // (only the rows being drawn: ui.h)
+      memcpy(canvas + (size_t)(LOGO_TOP + y) * UI_W + MENU_LEFT, BOARD_LOGO + (size_t)y * BOARD_LOGO_W, BOARD_LOGO_W * 2);
+  }
+}
 void drawKeys(const Page &p, float fill) {
   static const int X[3] = {MENU_KEY_A_X, MENU_KEY_B_X, MENU_KEY_C_X};
   static const char *const NAME[3] = {"A", "B", "C"};
@@ -95,7 +105,7 @@ static void drawTutorialPage(uint16_t *canvas, int page, float fill = 0) {
   if (p.colour) {  // the setup's screen: the swatches, a selection bar in the colour, where to change it later
     setupColourDraw();
     menuLookHelp("This can be changed later in Settings.");
-    uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "change", MENU_QUIET);
+    uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "change", MENU_QUIET);  // (the set-up says "change" there too)
   } else if (p.shake) {  // its lines, what to do (or that it is done), and a dot per shake, filled in the menu colour as each counts
     menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], p.lines[3]);  // (no line for the progress: the dots are it, the owner, 2 December)
     constexpr int DOT_D = 18, DOT_STEP = 36, DOT_Y = 282;
@@ -106,6 +116,9 @@ static void drawTutorialPage(uint16_t *canvas, int page, float fill = 0) {
       else
         uiStrokeRound(x, DOT_Y, DOT_D, DOT_D, DOT_D / 2, 2, MENU_THUMB);
     }
+  } else if (p.logo) {
+    drawLogo(canvas);
+    uiText(UI_FONT_BODY, MENU_LEFT, LOGO_LINE_Y, p.lines[0], MENU_TEXT);
   } else {
     menuLookEmpty(p.lines[0], p.lines[1], p.lines[2], p.lines[3]);
   }

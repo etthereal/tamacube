@@ -124,7 +124,7 @@ static void drawColourScreen(uint16_t *canvas) {
   setupColourDraw();
   if (firstRun)
     menuLookHelp("This can be changed later in Settings.");
-  uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "next", MENU_QUIET);
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "change", MENU_QUIET);  // as on the tutorial's colour page
   uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, MENU_CHOOSE_WORD, MENU_QUIET);
   uiPush(canvas, 0, UI_H);
 }
