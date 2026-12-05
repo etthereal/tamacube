@@ -29,17 +29,48 @@ bool menuHoldStep(uint32_t heldMs, uint32_t holdMs, uint32_t nowMs) {
 
 __attribute__((weak)) void menuHoldRedraw() {}
 
+// ---- the menus' screen timer (board_menu.h) ----
+static uint32_t screenActiveMs = 0;  // the last key, or the screen coming up
+
+__attribute__((weak)) void menuScreenApply() {}
+
+static void screenTo(uint8_t level) {
+  if (level == menuScreenLevel)
+    return;
+  menuScreenLevel = level;
+  menuScreenApply();
+  Serial.printf("[menu] screen %s\n", level == MENU_SCREEN_DARK  ? "dark: no key for a minute"
+                                      : level == MENU_SCREEN_DIM ? "dimmed: no key for 30 s"
+                                                                 : "back to full brightness");
+}
+
+void menuScreenWake() {
+  screenActiveMs = millis();
+  screenTo(MENU_SCREEN_FULL);
+}
+
 void menuKeysBeginWith(MenuKeys *k, uint8_t keys) {
   k->previous = keys;  // the key that got us here may still be held: no edge until it is released and pressed again
   k->upArmed = false;
   k->downSince = k->downRepeatedAt = k->upSince = 0;
   menuHoldReset();  // a new screen: no box
+  menuScreenWake();
 }
 
 uint8_t menuKeysPollWith(MenuKeys *k, uint8_t keys) {
   const uint8_t pressed = keys & (uint8_t)~k->previous, released = k->previous & (uint8_t)~keys;
   k->previous = keys;
   const uint32_t ms = millis();
+  if (keys || !screenActiveMs)  // a key down, or held, keeps the screen up
+    screenActiveMs = ms ? ms : 1;
+  if (menuScreenLevel != MENU_SCREEN_FULL && pressed) {  // the key only brings the screen back; it counts again once let go
+    k->upArmed = false;
+    k->downSince = 0;
+    screenTo(MENU_SCREEN_FULL);
+    return 0;
+  }
+  const uint32_t idle = ms - screenActiveMs;
+  screenTo(idle >= MENU_DARK_AFTER_MS ? MENU_SCREEN_DARK : idle >= MENU_DIM_AFTER_MS ? MENU_SCREEN_DIM : MENU_SCREEN_FULL);
   uint8_t events = (pressed & MENU_KEY_B) ? MENU_CHOOSE : 0;
   if (!(keys & MENU_KEY_A)) {
     k->downSince = 0;

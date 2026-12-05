@@ -92,6 +92,12 @@ static void serviceSerial(const uint16_t *canvas) {
 static bool versionMissing = false;    // "Pix version" was pressed and the other game's file is not on the card
 
 static int brightness = BRIGHTNESS_DEFAULT;
+
+// The menus' screen timer (TamaBoard board_menu.h): dim, then dark, at the chosen brightness.
+void menuScreenApply() {
+  gfx->setBrightness(menuScreenBrightness(brightness * BRIGHTNESS_STEP));
+}
+
 int menuBrightness() {
   return brightness;
 }
@@ -717,5 +723,6 @@ void menuRun() {
   panelCache = nullptr;
   gfx->fillScreen(RGB565_BLACK);
   screenSetMenuOpen(false);  // the renderer draws the picture and both strips anew
+  menuScreenWake();  // the game comes back at its brightness, whatever the menu's timer did
   Serial.println("[pix] menu closed");
 }

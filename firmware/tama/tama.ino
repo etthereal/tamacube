@@ -63,6 +63,7 @@ static int loadRom() {
       prefs.putString("sdpath", path);
     }
     gameSelect(path);
+    menuScreenWake();  // the "no game" screen may have gone dark (board_menu.h): the game starts lit
     Serial.printf("[launcher] starting %s\n", path);
     int profile;
     if (romLoad(path, &profile)) {

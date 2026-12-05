@@ -37,6 +37,29 @@ bool menuHoldStep(uint32_t heldMs, uint32_t holdMs, uint32_t nowMs);
 // menuKeysPollWith when the level changes. Without one (a weak default here) the box simply never shows.
 void menuHoldRedraw();
 
+// ---- the menus' screen timer ---------------------------------------------------------------------------------------------------------
+// A menu left with no key pressed dims after MENU_DIM_AFTER_MS and goes dark after MENU_DARK_AFTER_MS, in every app (the owner,
+// 5 December). menuKeysPollWith keeps the time; the key that brings the screen back only does that, nothing in the menu. A new
+// screen (menuKeysBeginWith) starts at full brightness.
+constexpr uint32_t MENU_DIM_AFTER_MS = 30000, MENU_DARK_AFTER_MS = 60000;
+constexpr int MENU_DIM_PERCENT = 35, MENU_DIM_FLOOR = 20;  // of the chosen brightness, never below this panel level (0-255)
+enum : uint8_t { MENU_SCREEN_FULL = 0, MENU_SCREEN_DIM = 1, MENU_SCREEN_DARK = 2 };
+inline uint8_t menuScreenLevel = MENU_SCREEN_FULL;
+// The panel brightness for the level now, from the app's chosen brightness (0-255).
+inline uint8_t menuScreenBrightness(int full) {
+  if (menuScreenLevel == MENU_SCREEN_DARK)
+    return 0;
+  if (menuScreenLevel == MENU_SCREEN_DIM) {
+    const int dim = full * MENU_DIM_PERCENT / 100;
+    return (uint8_t)(dim > MENU_DIM_FLOOR ? dim : full < MENU_DIM_FLOOR ? full : MENU_DIM_FLOOR);
+  }
+  return (uint8_t)full;
+}
+// Each app: sets the panel to menuScreenBrightness(its brightness). Called when the level changes. Without one (a weak default here)
+// the screen simply stays as it is.
+void menuScreenApply();
+void menuScreenWake();  // full brightness again, and the time counted from now: a menu closing, a game starting
+
 // One row up or down in a list of `count` rows, wrapping at the ends.
 inline int menuStep(int selected, uint8_t events, int count) {
   if (count <= 0)
