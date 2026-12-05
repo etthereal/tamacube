@@ -143,17 +143,25 @@ uint8_t boardGameGroup(const char *title, const char *path, const uint8_t head[4
   return BOARD_GROUP_CLASSIC;
 }
 
+size_t boardRomEnding(const char *name) {
+  const size_t length = strlen(name);
+  if (length > 8 && !strcasecmp(name + length - 8, ".bin.sav"))
+    return 8;
+  return length > 4 && !strcasecmp(name + length - 4, ".bin") ? 4 : 0;
+}
+
 void boardGameFill(BoardGame *g, const char *title, const char *path, uint8_t group, uint32_t build) {
   memset(g, 0, sizeof *g);
   g->folder = boardFolderOf(path);
-  const char *base = strrchr(path, '/');  // "/roms/My Tama.bin" -> "My Tama"
+  const char *base = strrchr(path, '/');  // "/roms/My Tama.bin" -> "My Tama", "/roms/My Tama.bin.sav" -> "My Tama.sav"
   base = base ? base + 1 : path;
-  size_t length = strlen(base);
-  if (length > 4 && !strcasecmp(base + length - 4, ".bin"))
-    length -= 4;
-  if (length >= LISTED_NAME)
-    length = LISTED_NAME - 1;
+  const size_t ending = boardRomEnding(base);
+  const char *mark = ending == 8 ? ".sav" : "";  // a tamaemu save beside its ".bin": the two rows must not read the same
+  size_t length = strlen(base) - ending;
+  if (length + strlen(mark) >= LISTED_NAME)
+    length = LISTED_NAME - 1 - strlen(mark);
   memcpy(g->file, base, length);
+  strcpy(g->file + length, mark);
   strlcpy(g->tag, title, sizeof g->tag);
   strlcpy(g->path, path, sizeof g->path);
   g->app = BOARD_APP_TAMA;
@@ -363,8 +371,8 @@ static bool scanFolder(const char *dir, uint8_t folder, bool noteInner, bool (*o
     }
     snprintf(path, sizeof path, "%s/%s", strcmp(dir, "/") ? dir : "", name);
     notePreview(path);
-    if (onlyEnding && !endsWith(name, onlyEnding))
-      continue;
+    if (onlyEnding && !endsWith(name, onlyEnding) && !(boardRomEnding(name) == 8 && !strcasecmp(onlyEnding, ".bin")))
+      continue;  // (a list of games takes the tamaemu saves too: board_games.h)
     File f = SD.open(path);
     if (f) {
       going = onFile(f, context);
@@ -605,9 +613,13 @@ void boardGamesRowText(const BoardGame *games, int n, int16_t row, uint8_t open,
   const char *shown = inFamily ? g.name : g.full;
   strlcpy(name, shown, nameSize);
   tag[0] = 0;
+  // A tamaemu save (board_games.h) has its game's name, in its game's list, and "Emu" at the end of the row (the owner, 4 December:
+  // the save and the ".bin" beside it could not be told apart). It is no twin of the ".bin": that row stays as it was.
+  const bool emu = boardRomEnding(g.path) == 8;
   bool twin = false, sameBuild = false;  // another row reads the same: each says its firmware version, or (the same build) its file
   for (int i = 0; i < n; i++) {
-    if (i != row && boardGameView(games[i]) == boardGameView(g) && !strcmp(inFamily ? games[i].name : games[i].full, shown)) {
+    if (i != row && boardGameView(games[i]) == boardGameView(g) && !strcmp(inFamily ? games[i].name : games[i].full, shown) &&
+        (boardRomEnding(games[i].path) == 8) == emu) {
       twin = true;
       if (!g.build[0] || !strcmp(games[i].build, g.build))
         sameBuild = true;
@@ -615,6 +627,8 @@ void boardGamesRowText(const BoardGame *games, int n, int16_t row, uint8_t open,
   }
   if (twin)
     strlcpy(tag, sameBuild ? g.file : g.build, tagSize);
+  else if (emu)
+    strlcpy(tag, "Emu", tagSize);
   if (!tag[0] && g.file[0] && !strcmp(g.name, g.file))  // called by its file: say what it is
     strlcpy(tag, g.tag, tagSize);
 }
@@ -635,8 +649,8 @@ static bool listRomFile(File &f, void *context) {
   ScanTarget &t = *(ScanTarget *)context;
   t.seen++;
   const char *name = f.name();
-  const size_t length = strlen(name);
-  if (length > 4 && !strcasecmp(name + length - 4, ".bin") && strlen(f.path()) < sizeof t.out[0].path) {
+  const size_t ending = boardRomEnding(name);
+  if (ending && strlen(f.path()) < sizeof t.out[0].path) {
     uint32_t vectorAtStart = 0, vectorAt4M = 0;
     const size_t size = f.size();
     if (size >= 4) {
@@ -648,7 +662,7 @@ static bool listRomFile(File &f, void *context) {
       f.read((uint8_t *)&vectorAt4M, 4);
     }
     const char *title = titleOf(size, vectorAtStart, vectorAt4M);
-    if (!title)
+    if (!title && ending == 4)  // (a ".bin.sav" is a game only where the save is part of the flash: board_games.h)
       title = titleOfSmallRom(f, size);
     uint32_t build = 0;
     if (title && !strcmp(title, "Meets") && size >= BOARD_MEETS_BUILD_OFFSET + 4) {

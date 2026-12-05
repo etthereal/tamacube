@@ -273,13 +273,14 @@ uint32_t romPathHash(const char *path) {
 void romLabelOf(const char *path, char *out, size_t size) {
   const char *base = strrchr(path, '/');
   base = base ? base + 1 : path;
-  size_t length = strlen(base);
-  if (length > 4 && !strcasecmp(base + length - 4, ".bin"))
-    length -= 4;
+  const size_t ending = boardRomEnding(base);  // (".bin", or a tamaemu save's ".bin.sav": board_games.h)
+  size_t length = strlen(base) - ending;
   if (length >= size)
     length = size - 1;
   memcpy(out, base, length);
   out[length] = 0;
+  if (ending == 8)  // "My Tama.bin.sav" -> "My Tama.sav": not the name of the ".bin" beside it
+    strlcat(out, ".sav", size);
 }
 
 // Which ROM_PROFILES row an Epson or Meets image of `size` bytes is, from its two possible reset vectors; -1 if none.
@@ -297,8 +298,9 @@ static int identifyVectors(size_t size, uint32_t vectorAtStart, uint32_t vectorA
   return -1;
 }
 
-// Which ROM_PROFILES row this file is, or -1.
-static int identify(File &f) {
+// Which ROM_PROFILES row this file is, or -1. `byVectorOnly`: a tamaemu save (".bin.sav") is a game only where the saved game is part
+// of the flash image, and those are the games told by their reset vector.
+static int identify(File &f, bool byVectorOnly) {
   uint32_t vectorAtStart = 0, vectorAt4M = 0;
   const size_t size = f.size();
   if (size >= 4) {
@@ -309,6 +311,8 @@ static int identify(File &f) {
     f.seek(0x400000);
     f.read((uint8_t *)&vectorAt4M, 4);
   }
+  if (byVectorOnly)
+    return identifyVectors(size, vectorAtStart, vectorAt4M);
   if (tamagoLooksLikeRom(f, size)) {
     const char *device = tamagoIsFriendsRom(f, size) ? "friends" : "tamago";
     for (int i = 0; i < ROM_PROFILE_COUNT; i++) {
@@ -415,9 +419,8 @@ void cardForgetScan() {
 static bool listRomFile(File &f, void *) {
   if (scanProgress)
     scanProgress(++scanFilesSeen, cardRomCount);
-  const char *name = f.name();
-  const size_t length = strlen(name);
-  if (length > 4 && !strcasecmp(name + length - 4, ".bin") && strlen(f.path()) < sizeof cardRoms[0].path) {
+  const size_t ending = boardRomEnding(f.name());
+  if (ending && strlen(f.path()) < sizeof cardRoms[0].path) {
     const uint32_t hash = pathHash(f.path()), size = (uint32_t)f.size();
     const time_t written = f.getLastWrite();
     if (!scanMemo)
@@ -426,7 +429,7 @@ static bool listRomFile(File &f, void *) {
     if (known) {
       found = *known;
     } else {
-      found = {hash, size, written, (int8_t)identify(f), {0}, 0};
+      found = {hash, size, written, (int8_t)identify(f, ending == 8), {0}, 0};
       if (found.profile >= 0) {
         f.seek(0);
         f.read(found.head, 4);
@@ -484,7 +487,8 @@ bool cardScan(void (*progress)(int filesSeen, int romsFound)) {
   boardMakeRomFolders();  // a new card: /roms and a folder for each family, to drop ROMs into
   dlcMakeFolders();       // and the folders downloads, cards, figures and camera pictures go in
   if (cardRomCount < CARD_ROM_MAX)
-    boardScanCard(listRomFile, nullptr, ".bin");  // the top folder, /roms and the folders in it (they are the list's own folders)
+    boardScanCard(listRomFile, nullptr, ".bin");  // the top folder, /roms and the folders in it (they are the list's own folders);
+                                                  // tamaemu's ".bin.sav" files come with the ".bin" ones (board_games.h)
   cardPixFiles = boardPixFiles();  // the Pix app's games are files too: the list shows one row for each
   if (!alreadyMounted)
     cardUnmount();
@@ -585,7 +589,7 @@ static bool romLoadFromCard(const char *path, int *profileOut) {
     return failWith("Can't open the ROM file.", path);
   }
   const size_t size = romFile.size();
-  const int profile = identify(romFile);
+  const int profile = identify(romFile, boardRomEnding(path) == 8);
   if (profile < 0) {
     closeRomSource();
     return failWith("Not a ROM I know:", path);

@@ -203,8 +203,15 @@ function join(folder, name) {
   return folder === "/" ? "/" + name : folder + "/" + name;
 }
 
+// A game file ends in ".bin", or in ".bin.sav": a tamaemu save, which is the game's whole flash with the saved game in it. The board
+// runs it like a .bin and saves into it (TamaBoard board_games.h), and names it "<name>.sav" so it does not read like the .bin beside it.
+const ROM_ENDING = /\.bin(\.sav)?$/i;
+function romEnding(path) {
+  const found = ROM_ENDING.exec(path);
+  return found ? found[0] : "";
+}
 function withoutBin(path) {
-  return path.replace(/\.bin$/i, "");
+  return path.replace(ROM_ENDING, (all, sav) => (sav ? ".sav" : ""));
 }
 
 function megabytes(bytes) {
@@ -266,7 +273,7 @@ function familyOrder(rom) {
 // Where the board looks for games: the card's top folder, /roms and the folders in it. (The Tama-Go's figures are .bin files too.)
 function isGameFile(path) {
   const p = path.toLowerCase();
-  if (!p.endsWith(".bin")) return false;
+  if (!ROM_ENDING.test(p)) return false;
   return parentOf(p) === "/" || (p.startsWith("/roms/") && !p.startsWith("/roms/figures/"));
 }
 
@@ -580,9 +587,9 @@ async function sortIntoFolders(roms) {
 
 // A ROM goes to /roms, the board says what it is, and it is moved into that family's folder (/roms/iD L ...), where the card has one.
 async function uploadFiles(fileList) {
-  const files = [...fileList].filter((f) => /\.bin$/i.test(f.name));
+  const files = [...fileList].filter((f) => ROM_ENDING.test(f.name));
   if (!files.length) {
-    if (fileList.length) say("Only .bin ROM files can be added here.", "error");
+    if (fileList.length) say("Only .bin and .bin.sav files can be added here.", "error");
     return;
   }
   if (!state.board) return;
@@ -627,18 +634,19 @@ async function download(path) {
 
 // A game: its file and the saves that go with it are renamed together.
 async function renameGame(rom) {
-  const old = baseName(withoutBin(rom.path));
+  const ending = romEnding(rom.path);   // ".bin", or a tamaemu save's ".bin.sav": the new name keeps it
+  const stem = rom.path.slice(0, rom.path.length - ending.length);
+  const old = baseName(stem);
   const answer = prompt("New name for this game:", old);
-  const name = answer && answer.trim().replace(/\.bin$/i, "");
+  const name = answer && answer.trim().replace(ROM_ENDING, "");
   if (!name || name === old) return;
   if (/[\/\\]/.test(name)) { say("A name cannot have a / in it.", "error"); return; }
-  const target = join(parentOf(rom.path), name + ".bin");
+  const target = join(parentOf(rom.path), name + ending);
   const companions = companionsOf(rom.path).filter((file) => !file.startsWith("/previews/"));   // the board makes a new picture for the new name
   await work("Renaming...", async () => {
     await state.board.move(rom.path, target);
     for (const file of companions) {
-      const ending = file.slice(withoutBin(rom.path).length);
-      await state.board.move(file, join(parentOf(file), name + ending));
+      await state.board.move(file, join(parentOf(file), name + file.slice(stem.length)));
     }
     await refresh();
     say(`${old} is now ${name}. Its resume point starts over; the save inside the game is kept.`);

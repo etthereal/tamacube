@@ -40,6 +40,7 @@ export class FakeBoard {
     add("/kernel.img", 6291456);
     add("/roms/Meets/ON Magic.bin", 8388608);
     add("/roms/not_a_game.bin", 4096);
+    add("/roms/iD L/idl.bin.sav", 8388608);   // a tamaemu save: a game's flash under another name, a game to the board (board_games.h)
     this.data = new Map();   // file contents where the page reads them back (the borders)
     const borderCount = Number(new URLSearchParams(location.search).get("borders") ?? 5);   // ?fake&borders=9: that many borders
     const names = ["Egg Yellow", "Egg Pink", "Blue Meets", "cherry blossoms", "Melon Soda", "rainbow", "Wonder Garden", "Red Hexa", "4U Classic", "Cow", "TMGCC White", "Some Purple"];
@@ -50,8 +51,8 @@ export class FakeBoard {
     }
     this.kinds = new Map();   // what each game file is (the real board reads it from the file's content, not its name)
     for (const path of this.files.keys()) {
-      const name = path.split("/").pop().replace(/\.bin$/i, "");
-      if (/\.bin$/i.test(path)) this.kinds.set(path, TITLES[name] || (path.startsWith("/roms/Meets/") ? ["ON Magic", "meets"] : null));
+      const name = path.split("/").pop().replace(/\.bin(\.sav)?$/i, "");
+      if (/\.bin(\.sav)?$/i.test(path)) this.kinds.set(path, TITLES[name] || (path.startsWith("/roms/Meets/") ? ["ON Magic", "meets"] : null));
     }
     this.folders = new Set(["/backups", "/borders", "/backups/idl", "/dlc", "/dlc/Games", "/overlays", "/roms", "/roms/iD L", "/roms/iD", "/roms/4U", "/roms/Plus Color", "/roms/P's", "/roms/Meets", "/roms/ON", "/roms/Classic", "/roms/Tama-Go", "/roms/Friends"]);
   }
@@ -65,7 +66,7 @@ export class FakeBoard {
     const files = [];
     for (const [path, size] of this.files) {
       const known = this.kinds.get(path) || null;
-      if (/\.bin$/i.test(path)) files.push({ path, size, game: known ? known[0] : null, device: known ? known[1] : null });
+      if (/\.bin(\.sav)?$/i.test(path)) files.push({ path, size, game: known ? known[0] : null, device: known ? known[1] : null });
     }
     return { nowPlaying: this.playing.split("/").pop().replace(/\.bin$/i, ""), nowPlayingPath: this.playing, files, answered: true };
   }
@@ -74,7 +75,7 @@ export class FakeBoard {
     for (let i = 1; i <= 4; i++) { await new Promise((r) => setTimeout(r, 120)); if (progress) progress(i * data.length / 4, data.length); }
     this.files.set(path, data.length);
     this.data.set(path, data);
-    if (/\.bin$/i.test(path)) this.kinds.set(path, ["Plus Color", "plus-color"]);   // pretend every uploaded ROM is recognised
+    if (/\.bin(\.sav)?$/i.test(path)) this.kinds.set(path, ["Plus Color", "plus-color"]);   // pretend every uploaded ROM is recognised
   }
 
   async download(path, progress) {
