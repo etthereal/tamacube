@@ -50,6 +50,13 @@
  * (one that begins more than MEETS_KEY_FRESH_TICKS after a press was given) within MEETS_KEY_STILL_TICKS. That is judged when a press
  * follows a pause; within a row it can only be lost, because a screen's own redraws hide among the keys' while those come quickly.
  * Scenes that the firmware's slow timer paces (two frames a second) count as still and keep their pace: their frames wait for the timer.
+ * And a game that draws all the time keeps its pace. MILKYWAY (a download game of the On) has no timer: a step is "move, draw", and the
+ * toy's drawing time is all that paces it. With the wait dropped at each key-down, and every wait for MEETS_KEY_FRESH_TICKS after a press
+ * that follows a pause, its rocket flew twice as fast while keys were pressed ("Milkyway game speeds up on press", 2026-12-07; on the PC
+ * 58 pixels a second at the toy's pace, 115 to 135 here). So no wait is dropped while the screen is redrawing by itself (two redraws of
+ * the firmware's own within MEETS_KEY_STILL_TICKS, as above): not at key-down and not while a press is being taken. Menus, the room and
+ * CONTRAST are as before. A game that waits longer than that between its frames (the Meets' luggage catch: a step every 0.54 s) still
+ * counts as still, and still runs ahead while keys are pressed.
  * Shared by the firmware (app/meets.cpp) and the PC test (budget.c).
  */
 #ifndef MEETS_KEYS_H
@@ -136,7 +143,8 @@ static inline uint8_t meets_keys_tick(MeetsKeys *k, uint8_t keys, int redraw, in
     for (int i = 0; i < 3; i++) {
         const uint8_t bit = (uint8_t)(1u << i);
         if ((keys & bit) && !(k->before & bit)) {         /* pressed: to be given */
-            k->waiting |= bit; k->since[i] = tick; k->skip_wait = 1;
+            k->waiting |= bit; k->since[i] = tick;
+            if (quiet_screen) k->skip_wait = 1;           /* a screen that redraws by itself keeps its pace */
             if (after_pause) k->still = (uint8_t)quiet_screen;   /* the keys have rested: what the screen did meanwhile was its own doing */
         }
         if (k->down & bit) {
@@ -157,7 +165,7 @@ static inline uint8_t meets_keys_tick(MeetsKeys *k, uint8_t keys, int redraw, in
             }
             if (!quiet_screen) k->still = 0;              /* in a row of presses a screen can only stop being still: its own redraws hide among the keys' */
             if (tick != k->since[i]) k->held_back++;
-            if (k->still || (tick == k->since[i] && after_pause)) { k->fresh = 1; k->fresh_from = tick; if (!after_pause) k->fresh_still++; }
+            if (quiet_screen && (k->still || (tick == k->since[i] && after_pause))) { k->fresh = 1; k->fresh_from = tick; if (!after_pause) k->fresh_still++; }
             k->given_at = tick + 1;
         }
     }
