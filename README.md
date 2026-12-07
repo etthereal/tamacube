@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/logo.png" alt="Tamacube" width="600"></p>
 
-<p align="center">Tamagotchi emulators for the Waveshare ESP32-S3-Touch-AMOLED-2.16.</p>
+<p align="center">Tamagotchi emulator for the Waveshare ESP32-S3-Touch-AMOLED-2.16.</p>
 
 ## Supported handhelds
 
@@ -80,11 +80,13 @@ layout: [`docs/HARDWARE.md`](docs/HARDWARE.md). Serial commands: [`docs/SERIAL.m
 
 ## Credits and licence
 
-Tamacube is made by [maragotchi](https://github.com/maragotchi) and [Cipt](https://github.com/Ciptdom). AI assistance was utilized.
+Tamacube is made by [maragotchi](https://github.com/maragotchi), [Cipt](https://github.com/Ciptdom) and Hamsteh. AI assistance was utilized.
 
 The emulator code is GPL-3.0. It contains tamaemu by maragotchi and, for the first-generation games,
 [TamaLIB](https://github.com/jcrona/tamalib) by Jean-Christophe Rona; see [`NOTICE.md`](NOTICE.md).
 
 Logo designed by [Squalius-cephalus](https://github.com/Squalius-cephalus).
 
-Included border art by [Kip](https://www.instagram.com/tamagotchi.ph/).
+Included borders designed by [Kip](https://www.instagram.com/tamagotchi.ph/).
+
+[Check out the 3D printed case for the Tamacube here!](https://www.printables.com/model/1945535-esp32-s3-216inch-virtual-pet-case/files)
