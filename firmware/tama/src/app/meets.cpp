@@ -562,6 +562,10 @@ static void printStats(uint32_t ms) {
   if (keyBuffer.held_back != heldBackSeen)
     Serial.printf(", keys held back %u (late %u)", (unsigned)(keyBuffer.held_back - heldBackSeen), (unsigned)keyBuffer.late);
   heldBackSeen = keyBuffer.held_back;
+  static uint32_t stillSeen = 0;      // presses in a row that did not wait out the toy's drawing time (a still screen: menus, lists)
+  if (keyBuffer.fresh_still != stillSeen)
+    Serial.printf(", quick presses at once %u", (unsigned)(keyBuffer.fresh_still - stillSeen));
+  stillSeen = keyBuffer.fresh_still;
   static uint32_t framesEarlySeen = 0;
   if (keyBuffer.frames_early != framesEarlySeen)
     Serial.printf(", first frames early %u", (unsigned)(keyBuffer.frames_early - framesEarlySeen));
