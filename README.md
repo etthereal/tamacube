@@ -86,4 +86,4 @@ Logo designed by [Squalius-cephalus](https://github.com/Squalius-cephalus).
 
 Included borders designed by [Kip](https://www.instagram.com/tamagotchi.ph/)
 
-]Check out the 3D printed case for the Tamacube here!](https://www.printables.com/model/1945535-esp32-s3-216inch-virtual-pet-case/files)
+[Check out the 3D printed case for the Tamacube here!](https://www.printables.com/model/1945535-esp32-s3-216inch-virtual-pet-case/files)
