@@ -46,6 +46,13 @@ There are three buttons on the device, and they're coded to be as similar to the
 - **Power off:** saves your game and turns off the device. Press **B** to turn it back on.
 - **Shake the device twice** to take a screenshot. It is saved on the card as `/screenshots/<game>_0001.png`. You can remove these by utilizing "Load files via USB" in the menu.
 
+<p align="center">
+  <img src="docs/screenshots/menu.png" alt="A game's menu" width="200">
+  <img src="docs/screenshots/settings.png" alt="Settings" width="200">
+  <img src="docs/screenshots/border.png" alt="The border list" width="200">
+  <img src="docs/screenshots/welcome.png" alt="The tutorial's first page" width="200">
+</p>
+
 ## Additional features
 
 - Meets / On can connect to Mixing Meets and MyMeets. Only the official applications for Mixing Meets have been tested. Marriage (up to 25 generations), item transfer and gotchi transfer have been tested.
