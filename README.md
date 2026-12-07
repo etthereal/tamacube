@@ -26,7 +26,7 @@ No ROMs are included.
 The easiest way is the web app, in Chrome or Edge on a computer:
 
 1. Plug the device in with a USB-C cable.
-2. Open the web app and press **Install Tamacube**.
+2. Open the [web app](https://maragotchi.github.io/tamacube/) and press **Install Tamacube**.
 3. Use **Add your games** to put your ROMs on the microSD card. We recommend an 8-16 GB microSD card, and it must be formatted in FAT32.
 
 To run the web app yourself: `python webapp/serve.py`, then open http://127.0.0.1:8210. More in [`webapp/README.md`](webapp/README.md).
