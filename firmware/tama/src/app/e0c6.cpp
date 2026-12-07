@@ -12,13 +12,16 @@
 #include "boardtime.h"
 #include "buttons.h"
 #include "cardsave.h"
+#include "romcard.h"
 #include "core_exports.h"
 #include "display.h"
 #include "e0c6_icons.h"
 #include "power.h"
 #include "game.h"
 #include "layout.h"
+#include "lifecycle.h"
 #include "menus.h"
+#include "setup_wizard.h"
 #include "tamago.h"
 #include "ui.h"
 
@@ -131,6 +134,8 @@ static void onSound(uint32_t freqDhz, int enable) {
 void e0c6Save() {
   if (!ready)
     return;
+  if (!cardReadyForSave())  // the card does not answer (romcard.cpp): the game goes on in memory, the frame shows the card mark
+    return;
   const uint32_t size = e0c6g_state_size();
   uint8_t *blob = (uint8_t *)malloc(size);
   if (!blob)
@@ -139,11 +144,50 @@ void e0c6Save() {
   const int slot = cardSaveWrite(game.path, blob, size);
   char path[80];
   cardSavePath(game.path, slot < 0 ? 0 : slot, path, sizeof path);
-  if (slot >= 0)
+  if (slot >= 0) {
     Serial.printf("[e0c6] saved %s (ok)\n", path);
-  else
+    cardSaveDone();
+  } else {
     Serial.printf("[e0c6] can't write the save: the one before it is kept\n");
+    cardSaveFailed("the saved game");
+  }
   free(blob);
+}
+
+bool e0c6HasEnglish() {
+  return ready && e0c6g_has_english();
+}
+
+bool e0c6English() {
+  return gameLoadSetting("eng", 0) != 2;
+}
+
+void e0c6SetEnglish(bool english) {
+  gameSaveSetting("eng", english ? 1 : 2);
+  e0c6g_set_english(english);
+  Serial.printf("[settings] language: %s\n", english ? "English" : "Japanese");
+}
+
+// Settings > Processor speed ("cpu", per game: 8 = fast menus; anything else is the toy's own). These toys work a key press out at
+// about 4,500 instructions a second and take up to two thirds of a second over a menu step (the owner on the Angel, 2 December:
+// "there's a considerable delay, for example, when pressing A to cycle through pie and candy"): that is the toy's own pace, so
+// anything faster is a choice. The whole game faster was tried on a board and taken out the same day: 2 x and 4 x ("The game is
+// unplayable on the angel at 2x, 4x speed"), then 1.5 x beside fast menus ("remove the 1.5x option for the menu, its not needed").
+// The numbers those left in a game's settings (2, 4, 15) read as the toy's own. What fast menus does: e0c6g_set_fast_menus.
+// The Angel only (the owner, 2 December: "it only needs to be on angel"): the first build with it gave every first-generation game
+// the row, and an 8 that one of the others kept from then reads as the toy's own too.
+bool e0c6HasFastMenus() {
+  return e0c6g_icon_set() == E0C6_ICONSET_ANGEL;
+}
+
+bool e0c6FastMenus() {
+  return e0c6HasFastMenus() && gameLoadSetting("cpu", 1) == 8;
+}
+
+void e0c6SetFastMenus(bool on) {
+  gameSaveSetting("cpu", on ? 8 : 1);
+  e0c6g_set_fast_menus(on);
+  Serial.printf("[settings] processor speed: %s\n", on ? "fast menus" : "normal (the toy's)");
 }
 
 void e0c6WipeSave() {
@@ -235,6 +279,11 @@ void e0c6Start() {
     fatalScreen("no memory for the game");
   e0c6g_init(program, onSound);
   ready = true;
+  // English or Japanese ("eng": 0 = not asked yet, 1 = English, 2 = Japanese). Not asked yet shows English until the question on
+  // the first pass (e0c6Loop) has been answered.
+  if (e0c6g_has_english())
+    e0c6g_set_english(gameLoadSetting("eng", 0) != 2);
+  e0c6g_set_fast_menus(e0c6FastMenus());  // before the save is loaded: the core keeps it across that
   const bool resumed = loadSave();
   e0c6g_sound_on();  // on by default (the owner, 20 November): the game's own mute can still be set while it runs
   soundStartUs = esp_timer_get_time() - 1000000;
@@ -394,6 +443,21 @@ void e0c6Loop() {
   static uint8_t keysDown = 0;
   static uint32_t lastSaveMs = 0;
 
+  // The first pass of a Japanese game with English words that has never asked: the question, then the game as after a menu (setup has
+  // finished by now and the panel is the game's; asked in e0c6Start it would have met the loading screen still drawing).
+  static bool englishAsked = false;
+  if (!englishAsked) {
+    englishAsked = true;
+    if (e0c6g_has_english() && gameLoadSetting("eng", 0) == 0) {
+      const EnglishAnswer answer = setupAskEnglish();
+      if (answer != ENGLISH_NOT_ANSWERED)  // not answered: English for now, nothing kept, asked again next start
+        gameSaveSetting("eng", answer == ENGLISH_YES ? 1 : 2);
+      e0c6g_set_english(answer != ENGLISH_NO);
+      lifecycleResume();
+      resyncWanted = true;  // the game stood still while the question was up: no catching up on that time
+    }
+  }
+
   const uint64_t now = esp_timer_get_time();
   if (resyncWanted || !lastUs) {
     lastUs = now;
@@ -472,8 +536,9 @@ void e0c6Loop() {
       Serial.printf("[e0c6] unknown op-code at %04x: the game stopped\n", (unsigned)e0c6g_crash_pc());
     }
   }
-  if (ms - lastSaveMs > SAVE_EVERY_MS &&
-      (audioQuietMs() >= CARD_WRITE_QUIET_MS || ms - lastSaveMs > SAVE_EVERY_MS + CARD_WRITE_GIVE_UP_MS)) {  // not mid-sound (audio.h)
+  if (cardSaveWaits() ||  // (the card is back after a save that did not reach it: now)
+      (ms - lastSaveMs > SAVE_EVERY_MS &&
+       (audioQuietMs() >= CARD_WRITE_QUIET_MS || ms - lastSaveMs > SAVE_EVERY_MS + CARD_WRITE_GIVE_UP_MS))) {  // not mid-sound (audio.h)
     lastSaveMs = ms;
     e0c6Save();
   }

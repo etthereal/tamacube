@@ -1,10 +1,13 @@
-// The screen while a game starts: "Loading <name>" over a bar, the same in all three apps. The swap from one game to another (a save,
+// The screen while a game starts: the Tamacube logo, "Loading <name>" and a bar under it, the same in every app, laid out as the menus
+// are (board_menu_look.h: their left edge and text width, their font where the app draws the words, their loading bar). The owner,
+// 5 December: it was centred words in the panel library's own font over a wider bar with a light running along it.
+// The swap from one game to another (a save,
 // a restart, the next app's start, its ROM read from the card) was black for several seconds (20 November), then flashed black at the
 // restart. Now the Tamagotchi app shows it the moment a game is picked, the panel keeps it through the restart (boardLoadingBeforeRestart:
 // its reset and chip-select pins are held, the next app's panel start skips the reset and the clearing), and whichever app starts goes on
 // filling the same bar as it loads.
-// The bar is drawn by a small task at about 60 frames a second: it eases towards the progress the app reports and a sheen runs along it, so
-// it moves smoothly even while a step takes a while. Each frame is one push of the whole bar from a buffer (no half-drawn frames). Everything
+// The bar is drawn by a small task at about 60 frames a second: it eases towards the progress the app reports, so it moves smoothly
+// even while a step takes a while. Each frame is one push of the whole bar from a buffer (no half-drawn frames). Everything
 // lands on even coordinates with even sizes: the AMOLED (CO5300) writes 2 x 2 at a time (size-3 text at odd places came out with pixels
 // missing). Templates: any Arduino_GFX panel will do. Only the task draws on the panel between boardLoadingShow and boardLoadingForget;
 // call boardLoadingForget before anything else draws.
@@ -15,9 +18,19 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 
+#include "board_logo.h"
 #include "board_menu.h"
 
-constexpr int BOARD_LOADING_BAR_W = 280, BOARD_LOADING_BAR_H = 12, BOARD_LOADING_TEXT_Y = 196, BOARD_LOADING_BAR_Y = 250;
+// All from the menus' left edge (72), as wide as their text (336); every number even.
+constexpr int BOARD_LOADING_X = 72, BOARD_LOADING_LOGO_Y = 150;
+constexpr int BOARD_LOADING_WORDS_TOP = 250, BOARD_LOADING_WORDS_H = 38, BOARD_LOADING_BASELINE = 278;  // the words' rows, cleared for a new name
+constexpr int BOARD_LOADING_BAR_W = 336, BOARD_LOADING_BAR_H = 8, BOARD_LOADING_BAR_Y = 296;
+static_assert(BOARD_LOADING_X + BOARD_LOGO_W <= 480 && BOARD_LOGO_W % 2 == 0 && BOARD_LOGO_H % 2 == 0, "the panel writes 2 x 2 pixels at a time");
+
+// The words in the menus' own font: an app that has the menus' drawing toolkit draws `text` with its baseline at
+// (BOARD_LOADING_X, BOARD_LOADING_BASELINE) inside the words' rows and returns true (its ui.cpp). Without one (the weak default in
+// board_loading.cpp returns false) they are written in the panel library's font, at the same place.
+bool boardLoadingDrawWords(const char *text);
 constexpr uint32_t BOARD_LOADING_MAGIC = 0x4C4F4144;
 
 // Kept in RTC memory (board_loading.cpp): it survives a software restart, as the panel's picture does.
@@ -57,53 +70,39 @@ inline void boardLoadingPanelGive() {
     xSemaphoreGive(boardLoadingLock);
 }
 
-inline uint16_t boardLoadingBlend(uint16_t a, uint16_t b, int t256) {  // a..b, t256 = 0..256
-  const int r = ((a >> 11) * (256 - t256) + (b >> 11) * t256) >> 8, g = (((a >> 5) & 63) * (256 - t256) + ((b >> 5) & 63) * t256) >> 8,
-            bl = ((a & 31) * (256 - t256) + (b & 31) * t256) >> 8;
-  return (uint16_t)(r << 11 | g << 5 | bl);
-}
-
 template <class Gfx>
 void boardLoadingFrames(void *arg) {
   Gfx *gfx = (Gfx *)arg;
-  // The bar is filled in the Menu colour (the owner, 30 November: it had a purple of its own), read on every frame; the light that
-  // runs along it is that colour towards white, the empty part the grey of the menus' own loading bar (MENU_TRACK).
+  // The bar is filled in the Menu colour (the owner, 30 November: it had a purple of its own), read on every frame; the empty part
+  // is the grey of the menus' own loading bar (MENU_TRACK). No light runs along it any more (the owner, 5 December).
   constexpr uint16_t TRACK = boardRgb(44, 44, 44);
   constexpr int W = BOARD_LOADING_BAR_W, H = BOARD_LOADING_BAR_H;
   uint16_t *frame = (uint16_t *)heap_caps_malloc(W * H * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  const int x0 = ((gfx->width() - W) / 2) & ~1;
+  const int x0 = BOARD_LOADING_X;
   float shown = (float)boardLoadingState.drawnW;
-  uint32_t frameNo = 0;
   while (frame && !boardLoadingStopWanted) {
-    const uint16_t FILL = MENU_ACCENT, SHEEN = boardLoadingBlend(FILL, 0xFFFF, 110);
+    const uint16_t FILL = MENU_ACCENT;
     const int target = boardLoadingTargetW;
     if (shown < target)
       shown += max(0.6f, (target - shown) * 0.12f);  // eases in: quick when far behind, gentle near the end
     if (shown > target)
       shown = (float)target;
     const int w = (int)shown;
-    const int sheenX = (int)((frameNo * 5) % (W + 80)) - 40;  // a soft light sliding along the filled part
     for (int y = 0; y < H; y++) {
       for (int x = 0; x < W; x++) {
-        // rounded ends: a half circle at each end (in units of half a pixel, so the 12 px height is a whole circle)
+        // rounded ends: a half circle at each end (in units of half a pixel, so the bar's height is a whole circle)
         const int cx = x < H / 2 ? H / 2 : x >= W - H / 2 ? W - H / 2 - 1 : x, dx = 2 * (x - cx), dy = 2 * y - (H - 1);
         if (dx * dx + dy * dy > H * H) {
           frame[y * W + x] = 0;
           continue;
         }
-        uint16_t c = TRACK;
-        if (x < w) {
-          const int d = abs(x - sheenX);
-          c = d < 40 ? boardLoadingBlend(FILL, SHEEN, (40 - d) * 160 / 40) : FILL;
-        }
-        frame[y * W + x] = c;
+        frame[y * W + x] = x < w ? FILL : TRACK;
       }
     }
     xSemaphoreTake(boardLoadingLock, portMAX_DELAY);
     gfx->draw16bitRGBBitmap(x0, BOARD_LOADING_BAR_Y, frame, W, H);
     xSemaphoreGive(boardLoadingLock);
     boardLoadingState.drawnW = w;
-    frameNo++;
     vTaskDelay(pdMS_TO_TICKS(16));
   }
   free(frame);
@@ -131,19 +130,21 @@ void boardLoadingShow(Gfx *gfx, const char *name) {
     boardLoadingLock = xSemaphoreCreateMutex();
   const bool up = boardLoadingState.magic == BOARD_LOADING_MAGIC;
   if (!up || strcmp(text, boardLoadingState.shown)) {
-    const int width = gfx->width(), size = strlen(text) * 24 <= (size_t)width - 40 ? 4 : 2;  // 6 x 8 characters, scaled (even)
     xSemaphoreTake(boardLoadingLock, portMAX_DELAY);
     if (up) {  // another name on the same screen: only the words change
-      gfx->fillRect(0, BOARD_LOADING_TEXT_Y - 8, width, 48, 0x0000);
+      gfx->fillRect(0, BOARD_LOADING_WORDS_TOP, gfx->width(), BOARD_LOADING_WORDS_H, 0x0000);
     } else {
       gfx->fillScreen(0x0000);
+      gfx->draw16bitRGBBitmap(BOARD_LOADING_X, BOARD_LOADING_LOGO_Y, (uint16_t *)BOARD_LOGO, BOARD_LOGO_W, BOARD_LOGO_H);
       boardLoadingState.drawnW = 0;
       boardLoadingTargetW = 0;
     }
-    gfx->setTextColor(0xFFFF);
-    gfx->setTextSize(size);
-    gfx->setCursor(((width - (int)strlen(text) * 6 * size) / 2) & ~1, BOARD_LOADING_TEXT_Y);
-    gfx->print(text);
+    if (!boardLoadingDrawWords(text)) {  // no menu font in this app: the panel library's 6 x 8 characters, twice their size (even)
+      gfx->setTextColor(0xFFFF);
+      gfx->setTextSize(2);
+      gfx->setCursor(BOARD_LOADING_X, BOARD_LOADING_BASELINE - 16);
+      gfx->print(text);
+    }
     xSemaphoreGive(boardLoadingLock);
     strlcpy(boardLoadingState.shown, text, sizeof boardLoadingState.shown);
     boardLoadingState.magic = BOARD_LOADING_MAGIC;

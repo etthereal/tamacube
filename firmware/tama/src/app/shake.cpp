@@ -27,9 +27,16 @@ constexpr uint8_t CTRL1_AUTO_INCREMENT = 0x40;     // little-endian data, regist
 constexpr uint8_t CTRL2_8G_62HZ = (2 << 4) | 0x07;  // +-8 g, 62.5 readings a second
 constexpr float LSB_PER_G = 4096.0f;                // at +-8 g
 
-// A shake: the strength (all three axes together, in g) goes above PEAK_G and back under CALM_G, PEAKS_NEEDED times within WINDOW_MS.
-// Walking, a bag or a tap on the keys stays well under 2.5 g; shaking hard by hand goes over 3.
-constexpr float PEAK_G = 2.5f, CALM_G = 1.6f;
+// A shake: the strength (all three axes together, in g) goes above peakG and back under calmG, PEAKS_NEEDED times within WINDOW_MS.
+// Walking, a bag or a tap on the keys stays well under 2.5 g; shaking hard by hand goes over 3. The tutorial's Shake page measures the
+// owner's own shakes and keeps a limit from them (NVS "shakepeak", tenths of a g; the owner, 2 December): used from then on.
+constexpr float DEFAULT_PEAK_G = 2.5f, CALM_MAX_G = 1.6f;
+constexpr float LOWEST_PEAK_G = 2.0f, HIGHEST_PEAK_G = 4.5f;  // what a measured limit is held between (walking stays under 2)
+float peakG = DEFAULT_PEAK_G, calmG = CALM_MAX_G;
+void setPeak(float g) {
+  peakG = g;
+  calmG = min(CALM_MAX_G, g - 0.5f);  // back under this before the next peak counts
+}
 // Two (the owner, 30 November: four was too many). Measured on COM6: a hard shake by hand peaks at 2.5-5.4 g, a few times a second.
 constexpr int PEAKS_NEEDED = 2;
 constexpr uint32_t WINDOW_MS = 1000, READ_EVERY_MS = 16, COOLDOWN_MS = 3000;
@@ -72,7 +79,12 @@ bool chipFound() {
     return false;
   }
   chip = Chip::Asleep;
-  Serial.println("[shake] motion sensor QMI8658 found: shake hard for a screenshot");
+  const uint8_t kept = prefs.getUChar("shakepeak", 0);  // the tutorial's measured limit, if it has been measured
+  const bool measured = kept >= LOWEST_PEAK_G * 10 && kept <= HIGHEST_PEAK_G * 10;
+  if (measured)
+    setPeak(kept / 10.0f);
+  Serial.printf("[shake] motion sensor QMI8658 found: shake hard for a screenshot (limit %.1f g%s)\n", peakG,
+                measured ? ", measured in the tutorial" : "");
   return true;
 }
 
@@ -102,7 +114,10 @@ uint16_t *picture = nullptr;  // LCD_PX x LCD_PX, RGB565, in PSRAM (kept for the
 uint32_t catchStartMs = 0;
 File out;
 int rowsLeft = 0;
-char path[40];
+// Room for the longest name openFile() can make: 40 bytes cut the end off for a game file name of 18 letters or more
+// ("tamagotchi-friends" was saved as ..._0001.pn, the owner, 5 December; longer ones lost the number too and overwrote one file).
+constexpr size_t STEM_BYTES = 24;  // the game's file name in a screenshot's name: up to 23 letters
+char path[sizeof "/screenshots/" - 1 + STEM_BYTES - 1 + sizeof "_0000.png"];
 // A little at a time: rows for up to WRITE_BUDGET_US, then at least WRITE_GAP_MS for the game. 32 rows (37 KB) a pass held the game up
 // for about 0.6 s in all, and its sound with it: a note stuck on, then silence (the owner's video, 30 November). Saving now takes about
 // a second and a half, with the game running all through.
@@ -150,9 +165,9 @@ void gameStem(char *stem, size_t size) {
 bool openFile() {
   if (!SD.exists("/screenshots"))
     SD.mkdir("/screenshots");
-  static char lastStem[24] = "";
+  static char lastStem[STEM_BYTES] = "";
   static unsigned lastNumber = 0;
-  char stem[24];
+  char stem[STEM_BYTES];
   gameStem(stem, sizeof stem);
   unsigned number = strcmp(stem, lastStem) ? 0 : lastNumber;
   do {
@@ -293,7 +308,7 @@ void shakeStep(uint32_t ms) {
     return;
   if (g > strongest)
     strongest = g;
-  if (!aboveNow && g > PEAK_G) {
+  if (!aboveNow && g > peakG) {
     aboveNow = true;
     for (int i = PEAKS_NEEDED - 1; i > 0; i--)
       peakTimes[i] = peakTimes[i - 1];
@@ -308,15 +323,15 @@ void shakeStep(uint32_t ms) {
       strongest = 0;
       startShot("shaken");
     }
-  } else if (aboveNow && g < CALM_G) {
+  } else if (aboveNow && g < calmG) {
     aboveNow = false;
   }
-  // Every strong movement in the log with its strength, for setting PEAK_G from real shakes: a line when one is over (back under 1.3 g)
+  // Every strong movement in the log with its strength, for checking the limit against real shakes: a line when one is over (back under 1.3 g)
   static float moveTop = 0;
   if (g > 1.8f && g > moveTop)
     moveTop = g;
   else if (moveTop > 0 && g < 1.3f) {
-    Serial.printf("[shake] movement %.1f g%s, %d of %d\n", moveTop, moveTop > PEAK_G ? "" : " (under the limit)", peakCount, PEAKS_NEEDED);
+    Serial.printf("[shake] movement %.1f g%s, %d of %d\n", moveTop, moveTop > peakG ? "" : " (under the limit)", peakCount, PEAKS_NEEDED);
     moveTop = 0;
   }
   if (peakCount && ms - peakTimes[0] > WINDOW_MS) {  // the shake stopped short: start counting again
@@ -340,4 +355,85 @@ void shakeTest() {
 
 void shakeShootNow() {
   startShot("serial o");
+}
+
+// ---- the tutorial's Shake page: the owner shakes it a few times, the limit is set from how hard ------------------------------------
+// A shake counts once, at its strongest, when it is over: it went over CAL_FLOOR_G, and then the board was held still (between 0.7 and
+// 1.3 g; lying still reads 1.0) for CAL_PAUSE_MS. A shake by hand passes through 1 g between its strokes, but only for a moment, so one
+// shake is one dot. (Counted as soon as each stroke ended, one shake filled all three dots at once: the owner, 3 December, "shake, then
+// pause".) After SHAKE_CALIBRATE_MOVES of them the limit is 70 % of their middle strength, held between LOWEST_PEAK_G and HIGHEST_PEAK_G:
+// a hard shaker's limit goes up (fewer screenshots by accident), a gentle one's comes down to where their shakes reach.
+namespace {
+constexpr float CAL_FLOOR_G = 1.8f, CAL_SHARE = 0.7f;
+constexpr float CAL_STILL_LOW_G = 0.7f, CAL_STILL_HIGH_G = 1.3f;
+constexpr uint32_t CAL_PAUSE_MS = 350;   // held still this long after a shake: the shake is over
+constexpr uint32_t CAL_SETTLE_MS = 100;  // the first readings after the sensor wakes are not settled yet: not counted
+float calTops[SHAKE_CALIBRATE_MOVES], calTop = 0;
+int calCount = 0;
+uint32_t calStartMs = 0, calStillSinceMs = 0;
+bool calOn = false;
+
+void calibrateKeep() {
+  float t[SHAKE_CALIBRATE_MOVES];
+  memcpy(t, calTops, sizeof t);
+  for (int i = 1; i < SHAKE_CALIBRATE_MOVES; i++)  // in order, for the middle
+    for (int j = i; j > 0 && t[j] < t[j - 1]; j--) {
+      const float s = t[j];
+      t[j] = t[j - 1];
+      t[j - 1] = s;
+    }
+  const float middle = (t[(SHAKE_CALIBRATE_MOVES - 1) / 2] + t[SHAKE_CALIBRATE_MOVES / 2]) / 2;
+  const float limit = roundf(constrain(middle * CAL_SHARE, LOWEST_PEAK_G, HIGHEST_PEAK_G) * 10) / 10;
+  setPeak(limit);
+  prefs.putUChar("shakepeak", (uint8_t)lroundf(limit * 10));
+  Serial.printf("[shake] calibrated: shakes %.1f-%.1f g, middle %.1f g -> limit %.1f g (kept)\n", t[0], t[SHAKE_CALIBRATE_MOVES - 1],
+                middle, limit);
+}
+}  // namespace
+
+void shakeCalibrateBegin() {
+  calCount = 0;
+  calTop = 0;
+  calStillSinceMs = 0;
+  calOn = chipFound();
+  if (!calOn)
+    return;
+  setAwake(true);
+  calStartMs = lastReadMs = millis();
+  Serial.printf("[shake] calibration: shake it %d times (limit now %.1f g)\n", SHAKE_CALIBRATE_MOVES, peakG);
+}
+
+int shakeCalibrateStep() {
+  const uint32_t ms = millis();
+  if (!calOn || calCount >= SHAKE_CALIBRATE_MOVES || ms - lastReadMs < READ_EVERY_MS)
+    return calCount;
+  lastReadMs = ms;
+  float g;
+  if (ms - calStartMs < CAL_SETTLE_MS || !readStrength(&g))
+    return calCount;
+  if (g > CAL_FLOOR_G && g > calTop)
+    calTop = g;
+  if (g < CAL_STILL_LOW_G || g > CAL_STILL_HIGH_G) {  // moving: the pause starts again
+    calStillSinceMs = 0;
+    return calCount;
+  }
+  if (!calStillSinceMs)
+    calStillSinceMs = ms;
+  if (calTop > 0 && ms - calStillSinceMs >= CAL_PAUSE_MS) {
+    calTops[calCount++] = calTop;
+    Serial.printf("[shake] calibration: shake %d of %d, %.1f g\n", calCount, SHAKE_CALIBRATE_MOVES, calTop);
+    calTop = 0;
+    if (calCount == SHAKE_CALIBRATE_MOVES)
+      calibrateKeep();
+  }
+  return calCount;
+}
+
+void shakeCalibrateEnd() {
+  if (!calOn)
+    return;
+  calOn = false;
+  setAwake(false);  // shakeStep wakes it again with the screen, as always
+  if (calCount < SHAKE_CALIBRATE_MOVES)
+    Serial.printf("[shake] calibration left after %d of %d: the limit stays %.1f g\n", calCount, SHAKE_CALIBRATE_MOVES, peakG);
 }

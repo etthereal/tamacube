@@ -34,7 +34,7 @@ enum BoardGroup : uint8_t {
 struct BoardGame {
   char name[24];    // the version's name inside its family's folder: "15th", "Fairy", "Pix Party"; the file's name where the version has none
   char full[24];    // ... and on a row of its own: "iD L 15th", "ON Fairy"
-  char file[20];    // the ROM file's name without ".bin" (16 characters at most); empty for an app
+  char file[20];    // the ROM file's name without ".bin" (16 characters at most; a tamaemu save's ends in ".sav"); empty for an app
   char tag[12];     // the handheld's name as the Tamagotchi app titles it
   char build[8];    // a Meets / On image: its firmware version, "v046"; else empty
   char path[64];    // a ROM's path on the card ("/flash/Built-in.bin": the one in the chip's own flash); for a Pix game its file
@@ -97,9 +97,17 @@ constexpr int BOARD_FOLDERS_MAX = 16;   // more folders than this: the games of 
 constexpr int BOARD_FOLDER_DEPTH = 3;   // /roms/a/b/c; anything deeper is not looked into
 constexpr uint8_t BOARD_VIEW_FOLDER = 0x40;
 
+// A game's file: "<name>.bin", or "<name>.bin.sav". The second is a tamaemu save: that emulator leaves the ".bin" as it was and keeps
+// the game's whole flash, with the saved game in it, in a copy beside it. The board runs such a copy like any ".bin" and saves into it,
+// so the same file goes back and forth. Only for the games that keep their save in their flash (told by their reset vector); the
+// Tama-Go, the Friends and the classics keep theirs in "<name>.sav" (the Tamagotchi app's cardsave.h), a different file name.
+// The length of that ending in `name`: 4, 8, or 0 for any other file.
+size_t boardRomEnding(const char *name);
+
 // Calls `onFile` for every file in the card's top folder, in /roms and in /roms's folders (BOARD_FOLDER_DEPTH deep), noting each
 // folder of /roms as it goes (the folders noted before are forgotten). `onFile` returns false to stop. The card must be mounted as SD.
 // `onlyEnding` (".bin"): only files whose names end so are opened and given to `onFile` (opening is the slow part); nullptr: all.
+// With ".bin" the tamaemu saves (boardRomEnding) are given too.
 void boardScanCard(bool (*onFile)(File &f, void *context), void *context, const char *onlyEnding = nullptr);
 #define BOARD_SD_MOUNT "/sd"  // where SD.begin mounts the card (its default): the scan reads folders through it
 // The card folder `path` is in: 1.. as boardScanCard noted them; 0 for the top folder, /roms, or a folder that is not noted.

@@ -2,8 +2,9 @@
 // in /roms and in the folders of /roms, with what the board says it is. A new game goes into its family's folder of /roms. The board's side
 // is serial J, l, m, E, F and f (docs/SERIAL.md).
 import { SerialLink } from "./serial-link.js";
-import { Board, compareVersions } from "./board.js";
+import { Board, compareFirmware } from "./board.js";
 import { loadConfig, loadSource, fetchManifest } from "./updates.js";
+import { serial as usbSerial } from "../vendor/web-serial-polyfill.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -16,7 +17,37 @@ const COMPANION_ENDINGS = [".sav", ".sav2", ".sav.old", ".sav2.old", ".sav.old2"
 // The multiplayer (multiplayer.js) is told about the connection through events, and says when a link is running.
 const tell = (name, detail) => window.dispatchEvent(new CustomEvent("tamacube:" + name, { detail }));
 window.addEventListener("tamacube:linkstate", (event) => { state.linking = !!event.detail; render(); });
-const locked = () => state.busy || state.linking;
+const locked = () => state.busy || state.linking || noSerial;
+
+// A browser without Web Serial (Safari, a Firefox before 151, most phones) cannot reach the device at all: the page says so at once, in a banner at its
+// top, and nothing in its parts can be pressed: the buttons are grey (the owner, 2 December). The tabs still turn, so the page can be
+// read. ?noserial shows the page as such a browser sees it.
+// Chrome on Android has Web Serial (since 148) but finds Bluetooth ports only, no USB ones, so its connect window is always empty (the owner
+// tried a phone, 3 December). There the page reaches the device through WebUSB instead: Google's web-serial-polyfill opens the chip's own USB
+// port (a plain USB serial device, CDC-ACM) and hands back an object that works like a Web Serial port. An Android browser without WebUSB
+// (Firefox) cannot connect at all.
+export const NO_SERIAL = "This browser cannot connect to the device. Use Chrome or Edge on a computer, or Chrome on Android.";
+// Chrome's "Desktop site" (the default on Android tablets) calls itself Linux instead: a Linux browser, not a Chromebook, whose only pointer
+// is a touch screen is taken for Android too.
+const ua = navigator.userAgent;
+const android = /Android/i.test(ua) || navigator.userAgentData?.platform === "Android"
+  || (/Linux/.test(ua) && !/CrOS/.test(ua) && navigator.maxTouchPoints > 0 && matchMedia("(pointer: coarse)").matches);
+export const viaUsb = android && "usb" in navigator;
+const serialApi = viaUsb ? usbSerial : !android && "serial" in navigator ? navigator.serial : null;
+export const noSerial = params.has("noserial") || (!serialApi && !params.has("fake"));
+$("browser-banner").textContent = NO_SERIAL;
+$("browser-banner").hidden = !noSerial;
+// (Not `inert`: that also takes the page's words away from a screen reader. The buttons and fields are off, which greys them; the words stay.)
+if (noSerial) {
+  const main = document.querySelector("main");
+  main.classList.add("no-serial");
+  main.querySelectorAll("button, input").forEach((control) => { control.disabled = true; });
+  main.querySelectorAll("summary").forEach((summary) => {
+    summary.setAttribute("aria-disabled", "true");
+    summary.tabIndex = -1;
+    summary.addEventListener("click", (event) => event.preventDefault());
+  });
+}
 
 // For install.js.
 export const page = {
@@ -43,8 +74,8 @@ export function showConnection(text) {
 // ---- where the page tells what it is doing: the section the action was started from ------------------------------------------------------
 // "games" (step 2), "borders" (step 3's list), "dialog" (the border window), "multi" (the multiplayer tab). Each has a plain bar ("Working...
 // 42 %") and a message line; nothing shows anywhere else. The bar only moves forward: steps that know how far they are set it, and between
-// them it creeps on towards 90 %, so it never stands still while the Tama works.
-const MESSAGE_IDS = { games: "file-message", borders: "border-list-status", dialog: "border-status", multi: "multi-message", dlc: "dlc-message" };
+// them it creeps on towards 90 %, so it never stands still while the device works.
+const MESSAGE_IDS = { games: "file-message", borders: "border-list-status", dialog: "border-status", gallery: "gallery-status", multi: "multi-message", dlc: "dlc-message" };
 let place = "games";
 let barCeiling = 90;
 // The connection's own steps use this much of the bar: all of it, or the first part when the multiplayer tab copies the game afterwards.
@@ -55,7 +86,7 @@ function stepBar(fraction, upTo) {
 // What the multiplayer tab does once a connection made there has read the card (multiplayer.js: the game is copied, inside the same bar).
 let afterConnect = null;
 export function setAfterConnect(job) { afterConnect = job; }   // the creep stops below this: the step running now ends there (the next step moves it on)
-let barValue = 0, creep = null, hideTimer = null, barRunning = false, barPlace = "games", barLabel = "Working", barWaiting = false;
+let barValue = 0, creep = null, hideTimer = null, barRunning = false, barPlace = "games", barLabel = "Working";
 // What the bar shows glides towards barValue (where the work is) at an even pace, every screen frame: a step that finishes never makes it
 // jump (the owner: "nice and smooth", 26 November).
 let shown = 0, frame = 0, ending = false, lastFrameMs = 0, atFull = null;   // atFull: resolves the promise endProgress gave
@@ -67,7 +98,7 @@ function drawBar(nowMs) {
   lastFrameMs = nowMs;
   const gap = barValue - shown;
   if (gap > 0) shown += Math.min(gap, Math.max(1.5 * seconds, gap * 4 * seconds), (ending ? 70 : 30) * seconds);   // at most 30 % a second (70 at the end), on any screen
-  bar.querySelector(".work-text").textContent = barWaiting ? barLabel : `${barLabel}... ${Math.floor(shown)}%`;   // (waiting for the owner: no number)
+  bar.querySelector(".work-text").textContent = `${barLabel}... ${Math.floor(shown)}%`;
   bar.querySelector("progress").value = shown;
   if (ending && shown >= 99.9) {   // full: what was loaded shows now (atFull), the bar a moment later goes away
     ending = false;
@@ -88,29 +119,26 @@ function showBar() {
   if (!frame) frame = requestAnimationFrame(drawBar);
 }
 // label: what the bar says it is doing ("Uploading"), from the job's own text without its dots.
-// waiting: the page waits for the owner (the browser's port window), so the bar stands still and says what to do, until progressStep.
-export function startProgress(where = place, label = "Working", waiting = false) {
+function startProgress(where = place, label = "Working") {
   clearTimeout(hideTimer);
   document.querySelectorAll(".work").forEach((bar) => { bar.hidden = true; });
   barPlace = where;
   barRunning = true;
-  barValue = waiting ? 0 : 2;
+  barValue = 2;
   shown = 0;
   ending = false;
   lastFrameMs = 0;
   barCeiling = 90;
   clearInterval(creep);
   creep = null;
-  barWaiting = waiting;
-  barLabel = waiting ? label : label.replace(/[.\s]+$/, "") || "Working";
+  barLabel = label.replace(/[.\s]+$/, "") || "Working";
   showBar();
-  if (!waiting) progressStep(barLabel);
+  progressStep(barLabel);
 }
 // The page works on its own again (or does the next thing): the bar says so and creeps on.
 // fraction: where the bar is now; upTo: how far it may creep while this step runs (both 0..1).
-export function progressStep(label, fraction, upTo) {
+function progressStep(label, fraction, upTo) {
   if (!barRunning) return;
-  barWaiting = false;
   barLabel = label;
   setProgress(label, fraction, upTo);
   if (!creep) creep = setInterval(() => { if (barValue < barCeiling) barValue += (barCeiling - barValue) * 0.012; showBar(); }, 50);
@@ -123,10 +151,9 @@ export function setProgress(text, fraction, upTo) {
 }
 // done: false when the job did not get there (not connected, an error): the bar stops and goes at once, the red message says why.
 // Returns a promise that resolves when the bar has reached 100 % (at once when it stops): what was loaded is shown then.
-export function endProgress(done = true) {
+function endProgress(done = true) {
   clearInterval(creep);
   creep = null;
-  barWaiting = false;
   barRunning = false;
   if (!done) {
     cancelAnimationFrame(frame);
@@ -176,8 +203,15 @@ function join(folder, name) {
   return folder === "/" ? "/" + name : folder + "/" + name;
 }
 
+// A game file ends in ".bin", or in ".bin.sav": a tamaemu save, which is the game's whole flash with the saved game in it. The board
+// runs it like a .bin and saves into it (TamaBoard board_games.h), and names it "<name>.sav" so it does not read like the .bin beside it.
+const ROM_ENDING = /\.bin(\.sav)?$/i;
+function romEnding(path) {
+  const found = ROM_ENDING.exec(path);
+  return found ? found[0] : "";
+}
 function withoutBin(path) {
-  return path.replace(/\.bin$/i, "");
+  return path.replace(ROM_ENDING, (all, sav) => (sav ? ".sav" : ""));
 }
 
 function megabytes(bytes) {
@@ -198,13 +232,13 @@ function saveBlob(name, data) {
 }
 
 // One job at a time: the board's serial line does one thing at once.
-async function work(startText, job, where = "games", waiting = false) {
+async function work(startText, job, where = "games") {
   if (locked()) return;
   place = where;
   state.busy = true;
   render();
   say("");
-  startProgress(where, startText, waiting);
+  startProgress(where, startText);
   let done = true;   // a job that gives up returns false
   try {
     done = (await job()) !== false;
@@ -239,7 +273,7 @@ function familyOrder(rom) {
 // Where the board looks for games: the card's top folder, /roms and the folders in it. (The Tama-Go's figures are .bin files too.)
 function isGameFile(path) {
   const p = path.toLowerCase();
-  if (!p.endsWith(".bin")) return false;
+  if (!ROM_ENDING.test(p)) return false;
   return parentOf(p) === "/" || (p.startsWith("/roms/") && !p.startsWith("/roms/figures/"));
 }
 
@@ -276,10 +310,13 @@ async function refresh() {
   } catch (error) {
     if (!state.board.waitingForRom) throw error;
     state.entries = [];   // a board with no game yet: without a card it has nothing to list
-    noCard = /no memory card/.test(error.message);
+    noCard = /no microSD card/.test(error.message);
   }
   stepBar(0.75, 0.95);
   const listing = await state.board.list();
+  // The device did not send its game list (the card's files came, the list did not): the page says so, and does not call its games
+  // "Not recognised" or the card empty (3 December).
+  state.listUnanswered = listing.answered === false;
   if (state.busy) state.pendingListing = listing;   // told once the bar is full (work)
   else tell("listing", listing);
   state.nowPath = listing.nowPlayingPath || "";
@@ -308,6 +345,10 @@ async function refresh() {
   }
   state.roms.sort((a, b) => familyOrder(a) - familyOrder(b) || baseName(a.path).localeCompare(baseName(b.path), undefined, { sensitivity: "base" }));
   if (noCard) { say("A microSD card is required. Put one in, then press Refresh."); return; }
+  if (state.listUnanswered && place !== "borders" && place !== "dialog") {   // (the borders do not come from the game list)
+    say(`The device did not send its game list. ${place === "games" ? "Press Refresh." : "Press Disconnect, then connect again."}`, "error");
+    return;
+  }
   if (place !== "games") return;   // (read again after a border was put on: the games' own line stays as it was)
   say(state.roms.length ? "" : "No ROMs found on the microSD card. Upload one to add it.");
 }
@@ -343,18 +384,28 @@ export async function latestRelease() {
   }
 }
 
-// Compares the version the board runs with the latest release.
-async function showUpdateStatus(boardVersion) {
+// Compares the version the board runs with the latest release. The Install button is the coloured one while there may be something to
+// install (no board read yet, a new version, or the check failed) and a plain one once the board is known to be up to date. With a new
+// version for a board that runs an older one it says "Update Tamacube".
+async function showUpdateStatus(board) {
   const line = $("update-line");
-  if (!boardVersion) {
-    line.textContent = "Connect your board to check for updates.";
+  const needsInstall = (yes, update = false) => {
+    $("install-button").classList.toggle("main", yes);
+    $("install-button").textContent = update ? "Update Tamacube" : "Install Tamacube";
+  };
+  if (!board || !board.version) {
+    line.textContent = "Connect your device to check for updates.";
+    needsInstall(true);
     return;
   }
   try {
     const { manifest } = await latestRelease();
-    line.textContent = compareVersions(boardVersion, manifest.version) < 0 ? `New version ${manifest.version} available` : "Currently up to date";
+    const behind = compareFirmware(board, manifest) < 0;
+    line.textContent = behind ? `New version ${manifest.version} available.` : "Currently up to date.";
+    needsInstall(behind, behind);
   } catch (error) {
     line.textContent = "Could not check for updates.";
+    needsInstall(true);
   }
 }
 
@@ -374,21 +425,25 @@ function connectionLost(text) {
 
 // showGames: the games list opens with the connection (Connect board in step 2); from the border window it stays folded.
 // What the bar says while a connection is made, by the section it was made from (the owner, 26 November).
-const CONNECT_LABELS = { games: "Reading your games", borders: "Reading your borders", dialog: "Connecting to your Tama", multi: "Connecting to your Tama", dlc: "Checking your game" };
+const CONNECT_LABELS = { games: "Reading your games", borders: "Reading your borders", gallery: "Reading your borders", dialog: "Connecting to your device", multi: "Connecting to your device", dlc: "Checking your game" };
 
 async function connect(showGames = true, where = "games") {
-  const connecting = CONNECT_LABELS[where] || "Connecting to your Tama";
+  const connecting = CONNECT_LABELS[where] || "Connecting to your device";
   state.showGames = showGames;
   connectSpan = where === "multi" && afterConnect ? 0.45 : 1;   // the rest of the bar: copying the game
-  state.connectPlace = where;   // (the multiplayer tab lets go again when the Tama plays a game it cannot link)
+  state.connectPlace = where;   // (the multiplayer tab lets go again when the device plays a game it cannot link)
+  if (noSerial) {
+    showConnection(NO_SERIAL);
+    return;
+  }
   if (params.has("fake")) {   // a board that is a list in memory, to try the page without hardware
     const { FakeBoard } = await import("./fake-board.js");
     await work(connecting, async () => {   // (as a real connection: the board is set inside the job, a moment for the bar)
       await new Promise((r) => setTimeout(r, 600));
       state.board = new FakeBoard();
       state.link = state.board;
-      showConnection("Connected: a pretend board (no hardware).");
-      showUpdateStatus(state.board.version);
+      showConnection("Connected: a pretend device (no hardware).");
+      showUpdateStatus(state.board);
       tell("connected", { link: state.link, board: state.board, where: state.connectPlace });
       await refresh();
       if (where === "multi" && afterConnect) await afterConnect(state.pendingListing, state.board);
@@ -396,75 +451,87 @@ async function connect(showGames = true, where = "games") {
     connectSpan = 1;
     return;
   }
-  if (!("serial" in navigator)) {
-    showConnection("This browser cannot talk to the board. Use Chrome or Edge on a computer.");
-    return;
+  // The browser's own window asks for the port: the page shows nothing beside it (the owner, 2 December). The bar starts once a port is picked.
+  if (locked()) return;
+  let port = null, pickFailed = null;
+  try {
+    port = await pickPort();
+  } catch (error) {
+    if (error && error.name === "NotFoundError") { showConnection("No device chosen."); return; }   // the chooser was closed
+    pickFailed = error;
   }
-  await work("Pick the port your ESP is on", async () => {
+  await work(connecting, async () => {
+    if (pickFailed) throw pickFailed;
     showConnection("Connecting...");
-    let port;
-    try {
-      port = await pickPort();
-      progressStep(connecting, 0, 0.05 * connectSpan);
-    } catch (error) {
-      if (error && error.name === "NotFoundError") { say(""); showConnection("No board chosen."); return false; }   // the chooser was closed
-      throw error;
-    }
+    progressStep(connecting, 0, 0.05 * connectSpan);
     try {
       await openOn(port);
     } catch (error) {
       if (!error.refusedWithoutReset) throw error;
-      const go = confirm("The browser could not open the board without restarting it. That usually means another tab or program has the board open: close it and try again.\n\nOr go on: the board restarts and reloads its game, which takes a few seconds.");
-      if (!go) { say(""); showConnection("Not connected: the board was left alone."); return false; }
+      const go = confirm("The browser could not open the device without restarting it. That usually means another tab or program has the device open: close it and try again.\n\nOr go on: the device restarts and reloads its game, which takes a few seconds.");
+      if (!go) { say(""); showConnection("Not connected: the device was left alone."); return false; }
       await openOn(port, { plain: true });
     }
     if (where === "multi" && afterConnect) await afterConnect(state.pendingListing, state.board);   // inside the same bar
-  }, where, true);
+  }, where);
   connectSpan = 1;
 }
 
 export function pickPort() {
-  return navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });   // Espressif: the board's own USB port
+  return serialApi.requestPort({ filters: [{ usbVendorId: 0x303a }] });   // Espressif: the board's own USB port
+}
+
+// The port again after the board restarted (an install ends so). A Web Serial port lives on; a WebUSB device comes back as a new one, which
+// the browser hands out without asking again, as the page already had leave to use it.
+export async function portAgain(port) {
+  if (!viaUsb) return port;
+  for (let tries = 0; tries < 10; tries++) {
+    const ports = await usbSerial.getPorts();
+    const back = ports.find((p) => p.getInfo().usbVendorId === 0x303a);
+    if (back) return back;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return port;
 }
 
 // Opens the port and talks to the board. plain: the way that restarts the board; otherwise the gentle way, which leaves its game alone.
 export async function openOn(port, { plain = false, seconds = 30 } = {}) {
   const link = new SerialLink(port, noticeBoardLine);
-  link.onClosed = () => { if (state.link === link) connectionLost("The board was unplugged."); };
+  link.onClosed = () => { if (state.link === link) connectionLost("The device was unplugged."); };
   await link.open({ plain });
   stepBar(0.05, 0.15);
   const board = new Board(link);
   if (!(await board.handshake(seconds))) {
     await link.close();
-    throw new Error("Connected, but the board did not answer.");
+    throw new Error("Connected, but the device did not answer.");
   }
   state.link = link;
   state.board = board;
-  showConnection(`Connected: Tamacube firmware ${board.version}.`);
+  showConnection(`Connected: Tamacube firmware ${board.versionText}.`);
   stepBar(0.15, 0.75);
-  showUpdateStatus(board.version);
+  showUpdateStatus(board);
   try { console.log("[tamacube] board clock: " + (await board.syncClock())); }   // (never stops the connection)
   catch (error) { console.log("[tamacube] board clock not synced: " + error.message); }
   tell("connected", { link, board, where: state.connectPlace });
   await refresh();
 }
 
-// The Tama restarts when its game is switched (or its menu restarts it), and the port can stay open through that: the page kept the old game
+// The device restarts when its game is switched (or its menu restarts it), and the port can stay open through that: the page kept the old game
 // list (the owner, 26 November). Its boot line is noticed among the lines nobody asked for; once the game has loaded it is read again.
 let restartTimer = null;
 function noticeBoardLine(line) {
   if (!/\[tama\] Tama-emu32 \S+ boot/.test(line) || !state.board) return;
   clearTimeout(restartTimer);
-  restartTimer = setTimeout(readAgainAfterRestart, 6000);   // (a game takes a few seconds to load before the Tama answers)
+  restartTimer = setTimeout(readAgainAfterRestart, 6000);   // (a game takes a few seconds to load before the device answers)
 }
 async function readAgainAfterRestart() {
   if (!state.board) return;
   if (locked()) { restartTimer = setTimeout(readAgainAfterRestart, 2000); return; }
   const where = state.connectPlace || "games";
   connectSpan = where === "multi" && afterConnect ? 0.45 : 1;
-  await work(CONNECT_LABELS[where] || "Connecting to your Tama", async () => {
-    if (!(await state.board.handshake(30))) throw new Error("The Tama restarted and did not answer. Press Disconnect, then connect again.");
-    showConnection(`Connected: Tamacube firmware ${state.board.version}.`);
+  await work(CONNECT_LABELS[where] || "Connecting to your device", async () => {
+    if (!(await state.board.handshake(30))) throw new Error("The device restarted and did not answer. Press Disconnect, then connect again.");
+    showConnection(`Connected: Tamacube firmware ${state.board.versionText}.`);
     tell("connected", { link: state.link, board: state.board, where });
     await refresh();
     if (where === "multi" && afterConnect) await afterConnect(state.pendingListing, state.board);
@@ -520,9 +587,9 @@ async function sortIntoFolders(roms) {
 
 // A ROM goes to /roms, the board says what it is, and it is moved into that family's folder (/roms/iD L ...), where the card has one.
 async function uploadFiles(fileList) {
-  const files = [...fileList].filter((f) => /\.bin$/i.test(f.name));
+  const files = [...fileList].filter((f) => ROM_ENDING.test(f.name));
   if (!files.length) {
-    if (fileList.length) say("Only .bin ROM files can be added here.", "error");
+    if (fileList.length) say("Only .bin and .bin.sav files can be added here.", "error");
     return;
   }
   if (!state.board) return;
@@ -546,12 +613,13 @@ async function uploadFiles(fileList) {
     if (!sent.length) return false;
     setProgress("Reading your games", 0.85, 0.95);
     await refresh();
+    if (state.listUnanswered) { say("Uploaded, but the device did not send its game list. Press Refresh.", "error"); return; }   // (what the new files are is not known yet)
     const fresh = state.roms.filter((r) => sent.includes(r.path.toLowerCase()));
     const moved = await sortIntoFolders(fresh);
     if (moved.length) await refresh();
     const unknown = fresh.filter((r) => !r.game).map((r) => baseName(r.path));
     const where = moved.length ? " " + moved.map(([name, folder]) => `${name} is in ${folder}.`).join(" ") : "";
-    if (unknown.length) say(`Uploaded, but the Tamacube does not know ${unknown.join(", ")} as a game: it will not be in its game list.${where}`, "error");
+    if (unknown.length) say(`Uploaded, but the device does not know ${unknown.join(", ")} as a game: it will not be in its game list.${where}`, "error");
     else say("Uploaded." + where);
   });
 }
@@ -566,18 +634,19 @@ async function download(path) {
 
 // A game: its file and the saves that go with it are renamed together.
 async function renameGame(rom) {
-  const old = baseName(withoutBin(rom.path));
-  const answer = prompt("New name for this game (no .bin):", old);
-  const name = answer && answer.trim().replace(/\.bin$/i, "");
+  const ending = romEnding(rom.path);   // ".bin", or a tamaemu save's ".bin.sav": the new name keeps it
+  const stem = rom.path.slice(0, rom.path.length - ending.length);
+  const old = baseName(stem);
+  const answer = prompt("New name for this game:", old);
+  const name = answer && answer.trim().replace(ROM_ENDING, "");
   if (!name || name === old) return;
   if (/[\/\\]/.test(name)) { say("A name cannot have a / in it.", "error"); return; }
-  const target = join(parentOf(rom.path), name + ".bin");
+  const target = join(parentOf(rom.path), name + ending);
   const companions = companionsOf(rom.path).filter((file) => !file.startsWith("/previews/"));   // the board makes a new picture for the new name
   await work("Renaming...", async () => {
     await state.board.move(rom.path, target);
     for (const file of companions) {
-      const ending = file.slice(withoutBin(rom.path).length);
-      await state.board.move(file, join(parentOf(file), name + ending));
+      await state.board.move(file, join(parentOf(file), name + file.slice(stem.length)));
     }
     await refresh();
     say(`${old} is now ${name}. Its resume point starts over; the save inside the game is kept.`);
@@ -611,9 +680,11 @@ function headings(columns) {
   const head = $("file-head");
   head.replaceChildren();
   const tr = head.insertRow();
-  for (const text of columns) {
+  for (const [text, shown] of columns) {   // a heading that is not shown is still read aloud
     const th = document.createElement("th");
-    th.textContent = text;
+    th.scope = "col";
+    if (shown) th.textContent = text;
+    else th.setAttribute("aria-label", text);
     tr.append(th);
   }
 }
@@ -625,38 +696,42 @@ function emptyRow(body, columns, text) {
 }
 
 function drawGames(body) {
-  headings(["Game", "", "Size", ""]);
+  headings([["Game", true], ["Type", false], ["Size", true], ["Actions", false]]);
   if (!state.roms.length) emptyRow(body, 4, "No ROMs yet.");
   for (const rom of state.roms) {
     const tr = body.insertRow();
     const playing = isPlaying(rom);
     const name = tr.insertCell();
     name.className = "name";
-    name.title = rom.path;   // the whole name, where the row cuts it short
+    name.title = rom.path;   // where the file is on the card
     name.textContent = baseName(withoutBin(rom.path));
     if (parentOf(rom.path) !== "/") {
       const where = document.createElement("span");
-      where.className = "note";
+      where.className = "quiet";
       where.textContent = "  " + parentOf(rom.path);
       name.append(where);
     }
     const kind = tr.insertCell();
     kind.className = "kind";
-    kind.textContent = rom.game ? rom.game + (playing ? " (playing)" : "") : "Not recognised";
-    if (!rom.game) {
+    kind.textContent = rom.game ? rom.game + (playing ? " (playing)" : "") : state.listUnanswered ? "" : "Not recognised";
+    if (!rom.game && !state.listUnanswered) {
       kind.classList.add("unknown");
-      kind.title = "The Tamacube does not know this file as a game, so it is not in its game list.";
+      kind.title = "The device does not know this file as a game, so it is not in its game list.";
+      kind.setAttribute("aria-description", kind.title);   // (a title alone is only there for a mouse)
     }
     const size = tr.insertCell();
     size.className = "size";
     size.textContent = megabytes(rom.size);
     const actions = tr.insertCell();
     actions.className = "actions";
-    actions.append(button("Download", () => download(rom.path), locked()), " ");
+    const get = button("Download", () => download(rom.path), locked());
     const rename = button("Rename", () => renameGame(rom), locked() || playing || !!rom.app);
     const del = button("Delete", () => removeGame(rom), locked() || playing);
-    if (playing) rename.title = del.title = "The board is playing this game";
+    for (const b of [get, rename, del]) b.setAttribute("aria-label", `${b.textContent} ${name.firstChild.textContent}`);   // read aloud, each says which game it is for
+    actions.append(get, " ");
+    if (playing) rename.title = del.title = "The device is playing this game";
     else if (rom.app) rename.title = `The ${rom.device === "smart" ? "Smart" : "Pix"} app looks for this exact name`;
+    for (const b of [rename, del]) if (b.title) b.setAttribute("aria-description", b.title);
     actions.append(rename, " ", del);
   }
 }
@@ -672,10 +747,11 @@ function render() {
     return;
   }
   $("files").hidden = !connected || !state.showGames;
+  for (const id of ["upload-button", "refresh-button"]) $(id).hidden = $("files").hidden;   // (they sit in the connection's row)
   $("roms-hint").hidden = connected;
   $("games-folded").hidden = !connected || state.showGames;
   if (connected && !state.showGames)
-    $("games-count").textContent = `Connected. ${state.roms.length} game${state.roms.length === 1 ? "" : "s"} on the card.`;
+    $("games-count").textContent = `${state.roms.length} game${state.roms.length === 1 ? "" : "s"} on the card.`;
   if (!connected) return;
 
   for (const id of ["upload-button", "refresh-button"]) $(id).disabled = locked();

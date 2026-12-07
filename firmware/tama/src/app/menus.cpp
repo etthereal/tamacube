@@ -25,6 +25,7 @@
 #include "lifecycle.h"
 #include "usbdrive.h"
 #include "shake.h"
+#include "version.h"
 #include <board_menu_look.h>
 
 // ---- layout ------------------------------------------------------------------------------------------------------------------
@@ -202,6 +203,11 @@ void menuKeysBegin(MenuKeys *k) {
 
 uint8_t menuKeysPoll(MenuKeys *k) {
   return menuKeysPollWith(k, buttonsNow());  // (the C key's hold box: board_menu.cpp, ui.cpp menuHoldRedraw)
+}
+
+// The menus' screen timer (TamaBoard board_menu.h): dim, then dark, at the chosen brightness.
+void menuScreenApply() {
+  gfx->setBrightness(menuScreenBrightness(displayBrightnessFull()));
 }
 
 void menuServiceSerial(const uint16_t *canvas) {
@@ -401,7 +407,7 @@ static void drawNoGames(uint16_t *canvas) {
   drawPanel(canvas, true);
   menuLookTitle("Game selection");
   if (listCardSeen)
-    menuLookEmpty("No ROMs found", "on the microSD card.", "Add your ROMs, then open this again.");
+    menuLookEmpty("No ROMs found", "on the microSD card.", "Add them with the web app", "or Load files via USB.");  // one text on both screens, the tutorial's (the owner, 5 December)
   else
     menuLookEmpty("MicroSD card is required", "Put one in to add your ROMs.");
   menuLookHints(nullptr, false);
@@ -473,7 +479,7 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request, bool panelKept
   Serial.println("[swap] menu open");
   const uint32_t openedMs = millis();
   static int filesLastScan = 0;
-  menuLoadingBegin(canvas, "Game selection", "Looking for games on the card", "game", "games", filesLastScan, panelKept);
+  menuLoadingBegin(canvas, "Game selection", "Looking for ROMs", "ROM", "ROMs", filesLastScan, panelKept);
   filesLastScan = 0;
   listCardSeen = cardScan([](int filesSeen, int romsFound) {
     filesLastScan = filesSeen;
@@ -580,6 +586,8 @@ static bool runGameList(uint16_t *canvas, SwitchRequest *request, bool panelKept
 
 // ---- Tama-Go: load a figure ----------------------------------------------------------------------------------------------------
 
+static const char *menuNote = nullptr;  // a red line under the menu's rows (a list that could not open), until the next key
+constexpr const char *NO_MEMORY_NOTE = "Not enough memory.";
 static FigureEntry figures[FIGURE_LIST_MAX];
 static int figureCount = 0;
 
@@ -604,21 +612,23 @@ static void drawFigureList(uint16_t *canvas, int selected, int scroll, const cha
   if (note)
     menuLookHelp(note, nullptr, true);
   else if (!figureCount)  // nothing to pick yet: where figures come from
-    menuLookHelp("No figures yet. They come from the", "figures folder on the card.");
+    menuLookHelp("No figures yet. They come from the", "figures folder on the microSD card.");
   menuLookHints("select");
 }
 
 // Returns true when the stage changed (the menu then closes so the game can react).
 static bool runFigureList() {
   uint16_t *canvas = uiCanvasAlloc();
-  if (!canvas)
+  if (!canvas) {
+    menuNote = NO_MEMORY_NOTE;
     return false;
+  }
   const bool ownCache = !panelCache;
   if (ownCache)
     panelCache = cacheAlloc();
   static int filesLastScan = 0;
   const uint32_t openedMs = millis();
-  menuLoadingBegin(canvas, "Load figure", "Looking for figures on the card", "figure", "figures", filesLastScan, false);
+  menuLoadingBegin(canvas, "Load figure", "Looking for figures", "figure", "figures", filesLastScan, false);
   figureCount = tamagoListFigures(figures, FIGURE_LIST_MAX, [](int seen, int found) {
     filesLastScan = seen;
     menuLoadingStep(seen, found);
@@ -708,35 +718,38 @@ static void drawUsbScreen(uint16_t *canvas, UsbScreen screen) {
   menuLookTitle("Load files via USB");
   switch (screen) {
     case USB_INTRO:
-      menuLookEmpty("Use the card on a PC", "Plug the board into a computer to copy", "games and downloads onto the card.",
+      menuLookEmpty("Use the microSD card on a PC", "Plug the device into a computer to copy", "ROMs and DLC onto the microSD card.",
                     "The game pauses until you finish.");
+      // What to do next, where the screens after it say "Hold C when you are done." (the owner, 5 December: without it nothing said
+      // that B starts it, and one sat waiting for the device to do something)
+      menuLookHelp("Press B to connect.");
       menuLookHints(MENU_CHOOSE_WORD, false);
       break;
     case USB_STARTING:
       menuLookEmpty(usbForOtherApp ? "Starting..." : "Saving your game...", "");
       break;
     case USB_NO_CARD:
-      menuLookEmpty("No card found", "Put the microSD card in the board.");
+      menuLookEmpty("No microSD card found", "Put the microSD card in the device.");
       menuLookHints(MENU_CHOOSE_WORD, false);
       break;
     // Every screen that can be left has "hold: back" and its filling box, as every menu has (the owner, 30 November); a short press
     // of C does nothing here any more, so a drive in use is not ended by a brush of the key.
     case USB_NO_APP:
-      menuLookEmpty("Not available", "The Tamagotchi app is not on this board.");
+      menuLookEmpty("Not available", "The Tamagotchi app is not installed.");
       menuLookHints(nullptr, false);
       break;
     case USB_CABLE:
-      menuLookEmpty("Plug in the USB cable", "Connect the board to your computer.");
+      menuLookEmpty("Plug in the USB cable", "Connect the device to your computer.");
       menuLookHelp("Hold C when you are done.");
       menuLookHints(nullptr, false);
       break;
     case USB_WAITING:
-      menuLookEmpty("Waiting for the computer...", "The card will show up as a drive.");
+      menuLookEmpty("Waiting for the computer...", "The microSD card shows up as a drive.");
       menuLookHelp("Hold C when you are done.");
       menuLookHints(nullptr, false);
       break;
     case USB_CONNECTED:
-      menuLookEmpty("Connected", "Copy your games and downloads onto", "the drive, then eject it on the computer.");
+      menuLookEmpty("Connected", "Copy your ROMs and DLC onto the drive,", "then eject it on the computer.");
       menuLookHelp("Hold C when you are done.");
       menuLookHints(nullptr, false);
       break;
@@ -844,6 +857,8 @@ enum SettingsRow {
   ROW_SCREEN,  // the toy's own screen sleep; the Tama-Go and first-generation games get the board's one-minute timer
   ROW_BRIGHTNESS,
   ROW_VOLUME,  // for every game (one setting for the board, as in the Smart and Pix apps)
+  ROW_LANGUAGE,  // the Japanese classic games with English words only (e0c6_text.h): English or the game's own Japanese (the owner, 1 December)
+  ROW_CPU_SPEED,  // the Angel only: the toy's processor at its own speed, or fast menus (the owner, 2 December)
   ROW_TOUCH_OFF,  // the 4U and 4U+ only: "Disable touch screen", no store point from a finger on the screen (the owner, 28 November)
   ROW_BEZEL,
   ROW_BEZEL_LEVEL,
@@ -874,6 +889,10 @@ static void buildVisibleRows() {
     if (r == ROW_DOWNLOADS && !downloadsAvailable)
       continue;
     if (r == ROW_TOUCH_OFF && !gameIs4U())
+      continue;
+    if (r == ROW_LANGUAGE && !(game.isE0c6 && e0c6HasEnglish()))
+      continue;
+    if (r == ROW_CPU_SPEED && !(game.isE0c6 && e0c6HasFastMenus()))
       continue;
     if (r == ROW_TOUCH_CAL && !TOUCH_FEATURE)
       continue;
@@ -942,10 +961,12 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
   uiSetTarget(canvas);
   drawPanel(canvas, full);
   menuLookTitle(onSettingsPage ? "Settings" : gameTitle());  // the menu is the game's: its name is the title, and is said once
+  if (onSettingsPage)
+    menuLookTitleNote("V" TAMA_EMU32_VERSION);  // version.h: it follows every published build
 
   static const char *const LABELS[ROW_COUNT] = {
-      "Game selection", "Downloads", "Load figure", "Load files via USB", "Settings", "Power off", "Back",
-      "Screen", "Brightness", "Volume", "Disable touch screen", "Border", "Border brightness", "Border for", "Menu colour",
+      "Game selection", "DLC", "Load figure", "Load files via USB", "Settings", "Power off", "Back",
+      "Screen", "Brightness", "Volume", "Language", "Processor speed", "Disable touch screen", "Border", "Border brightness", "Border for", "Menu colour",
       "Shake screenshot", "Screen direction", "Touch calibration", "Tutorial", "Back"};
   keepSelectionShown(selected);
   const int rowH = settingsRowH();
@@ -953,7 +974,7 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
   for (int i = scrollTop; i < scrollTop + shownRows(); i++) {
     const int row = visibleRows[i];
     char value[24] = "";
-    const char *label = row == ROW_DOWNLOADS && downloadsHavePierces() ? "Pierces & downloads" : LABELS[row];
+    const char *label = row == ROW_DOWNLOADS && downloadsHavePierces() ? "Pierces & DLC" : LABELS[row];
     switch (row) {
       case ROW_FIGURE: {
         const char *path = tamagoFigurePath();
@@ -977,6 +998,12 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
         break;
       case ROW_TOUCH_OFF:
         snprintf(value, sizeof value, "%s", gameSettings.touchOff ? "Yes" : "No");
+        break;
+      case ROW_LANGUAGE:
+        snprintf(value, sizeof value, "%s", e0c6English() ? "English" : "Japanese");
+        break;
+      case ROW_CPU_SPEED:
+        snprintf(value, sizeof value, "%s", e0c6FastMenus() ? "Fast menus" : "Normal");
         break;
       case ROW_BEZEL:
         snprintf(value, sizeof value, "%s", bezelName());
@@ -1004,7 +1031,9 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
     // (a long value, a figure's file name, is cut to the room right of the label: menuLookRow)
     menuLookRow(SETTINGS_ROW_TOP + (i - scrollTop) * rowH, rowH, i == selected, label, value, row == ROW_POWER_OFF && powerOffArmed);
   }
-  // nothing under the rows: a row's name and value say what it is (the owner, 24 November: no describing lines)
+  // nothing under the rows: a row's name and value say what it is (the owner, 24 November: no describing lines); only a warning
+  if (menuNote)
+    menuLookHelp(menuNote, nullptr, true);
   menuLookHints(rowKeyWord(visibleRows[selected]));
 }
 
@@ -1147,6 +1176,12 @@ static bool changeSetting(int row) {
     case ROW_VOLUME:
       audioNextVolume();
       return false;
+    case ROW_LANGUAGE:
+      e0c6SetEnglish(!e0c6English());
+      return true;  // the game behind the sheet shows the other words now
+    case ROW_CPU_SPEED:
+      e0c6SetFastMenus(!e0c6FastMenus());
+      return false;
     case ROW_TOUCH_OFF:
       gameSettings.touchOff = gameSettings.touchOff ? 0 : 1;
       gameSaveSetting("tch", gameSettings.touchOff);
@@ -1205,6 +1240,7 @@ bool menuRunGameList(SwitchRequest *request, bool openedFromSmart, bool openedFr
   listFromPix = openedFromPix && !openedFromSmart;
   const bool picked = runGameList(canvas, request, false);
   listFromSmart = listFromPix = false;
+  menuScreenWake();  // (a game list left without a key: not dark over the game)
   uiCanvasFree(canvas);
   free(panelCache);
   panelCache = nullptr;
@@ -1218,6 +1254,7 @@ bool menuRun(SwitchRequest *request) {
   panelCache = cacheAlloc();
   audioSilence();
   powerOffArmed = false;
+  menuNote = nullptr;
   downloadsAvailable = dlcAvailable();  // before the rows are chosen: the Downloads row needs it
   onSettingsPage = false;
   buildVisibleRows();
@@ -1233,7 +1270,9 @@ bool menuRun(SwitchRequest *request) {
   menuKeysBegin(&keys);  // the opening key may still be held
   powerWakePanel();  // opened over serial while the screen timer had the panel asleep
   drawSettings(canvas, selected, true);
+  displayHideMenuPush(true);  // the sheet appears whole over the game, not wiped down it
   uiPush(canvas, 0, UI_H);
+  displayHideMenuPush(false);
   while (!done) {
     serviceSerial(canvas);
     const uint8_t events = menuKeysPoll(&keys);
@@ -1245,6 +1284,7 @@ bool menuRun(SwitchRequest *request) {
       selected = menuStep(selected, events, visibleCount);
       redraw = true;
       powerOffArmed = false;
+      menuNote = nullptr;
     }
     if (tapped) {
       if (ty >= SETTINGS_ROW_TOP && ty < SETTINGS_ROW_TOP + settingsRowH() * shownRows() && tx >= MENU_BAR_X && tx < MENU_BAR_X + MENU_BAR_W) {
@@ -1256,6 +1296,7 @@ bool menuRun(SwitchRequest *request) {
     }
     if (change) {
       const int row = visibleRows[selected];
+      menuNote = nullptr;
       if (row == ROW_FIGURE) {
         if (runFigureList())
           done = true;  // the game goes on with the figure on the stage
@@ -1294,7 +1335,8 @@ bool menuRun(SwitchRequest *request) {
         menuKeysBegin(&keys);
         redrawAll = true;  // the border preview behind the panel may have changed
       } else if (row == ROW_DOWNLOADS) {
-        dlcMenuRun(canvas);  // backing out returns here
+        if (!dlcMenuRun(canvas))  // backing out returns here
+          menuNote = NO_MEMORY_NOTE;  // (it could not open: until 5 December the key press simply did nothing)
         menuKeysBegin(&keys);
         redrawAll = true;
       } else if (row == ROW_DIRECTION || row == ROW_TOUCH_CAL || row == ROW_TUTORIAL) {
@@ -1349,6 +1391,7 @@ bool menuRun(SwitchRequest *request) {
       !(E->lcd.sleep_out && E->lcd.disp_on)) {
     buttonsInject(KEY_C, SERIAL_KEY_MS);
   }
+  menuScreenWake();  // (closed without a key, over serial: the game is not left dark)
   Serial.println("[settings] menu closed");
   return picked;
 }
@@ -1361,7 +1404,7 @@ static void drawNoGame(uint16_t *canvas, bool cardReadable) {
   drawPanel(canvas, true);
   menuLookTitle("Game selection");
   if (cardReadable)
-    menuLookEmpty("No ROMs found", "on the microSD card.", "Add them with the web app.");
+    menuLookEmpty("No ROMs found", "on the microSD card.", "Add them with the web app", "or Load files via USB.");  // one text on both screens, the tutorial's (the owner, 5 December)
   else
     menuLookEmpty("MicroSD card is required", "Put one in to add your ROMs.");
   uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, "menu", MENU_QUIET);

@@ -70,6 +70,12 @@ static uint8_t keyBits() {
 constexpr int CARD_LIST_ROWS = MENU_LIST_ROWS;  // cards shown at once in the card list
 
 static int brightness = BRIGHTNESS_DEFAULT;
+
+// The menus' screen timer (TamaBoard board_menu.h): dim, then dark, at the chosen brightness.
+void menuScreenApply() {
+  gfx->setBrightness(menuScreenBrightness(brightness * BRIGHTNESS_STEP));
+}
+
 static bool fast = false;  // the game takes 60 steps a second instead of the toy's 34.6
 static bool powerOffArmed = false;  // "Power off" was pressed once: B again does it
 static bool usbArmed = false;  // the same for "Load files via USB": it saves the game and restarts the board
@@ -357,8 +363,8 @@ static void loadingStep(int seen, int found) {
   setBand(loading.shown ? LOADING_BAND_TOP : 0, loading.shown ? LOADING_BAND_BOTTOM : UI_H);  // the title and the line stay
   restorePanel(canvas, "Game selection");
   char text[32];
-  snprintf(text, sizeof text, "%d %s found", found, found == 1 ? "game" : "games");
-  menuLookLoading("Looking for games on the card", seen, loading.expected, ms - loading.startMs, text);
+  snprintf(text, sizeof text, "%d %s found", found, found == 1 ? "ROM" : "ROMs");
+  menuLookLoading("Looking for ROMs", seen, loading.expected, ms - loading.startMs, text);
   if (loading.shown)
     uiPush(canvas, LOADING_BAND_TOP, LOADING_BAND_BOTTOM - LOADING_BAND_TOP);
   else
@@ -583,7 +589,7 @@ static bool runGameList(uint16_t *canvas) {
       startGame(g);  // returns only when its app is missing
       uiSetTarget(canvas);
       drawPanel(canvas, listTitle());
-      drawGameList(canvas, selected, scroll, g.app == BOARD_APP_PIX ? "The Pix app is not on this board." : "The Tamagotchi app is not on this board.");
+      drawGameList(canvas, selected, scroll, g.app == BOARD_APP_PIX ? "The Pix app is not installed." : "The Tamagotchi app is not installed.");
       uiPush(canvas, 0, UI_H);
       delay(NOTE_SHOWN_MS);
       drawGameList(canvas, selected, scroll, nullptr);
@@ -736,5 +742,6 @@ void menuRun() {
   panelCache = nullptr;
   gfx->fillScreen(RGB565_BLACK);
   screenSetMenuOpen(false);
+  menuScreenWake();  // the game comes back at its brightness, whatever the menu's timer did
   Serial.println("[smart] menu closed");
 }

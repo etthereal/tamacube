@@ -4,6 +4,7 @@
 #define cpu_add_bp e0c6_cpu_add_bp
 #define cpu_free_bp e0c6_cpu_free_bp
 #define cpu_set_speed e0c6_cpu_set_speed
+#define cpu_set_osc1_percent e0c6_cpu_set_osc1_percent
 #define cpu_get_state e0c6_cpu_get_state
 #define cpu_get_depth e0c6_cpu_get_depth
 #define cpu_set_input_pin e0c6_cpu_set_input_pin

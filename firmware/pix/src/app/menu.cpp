@@ -92,6 +92,12 @@ static void serviceSerial(const uint16_t *canvas) {
 static bool versionMissing = false;    // "Pix version" was pressed and the other game's file is not on the card
 
 static int brightness = BRIGHTNESS_DEFAULT;
+
+// The menus' screen timer (TamaBoard board_menu.h): dim, then dark, at the chosen brightness.
+void menuScreenApply() {
+  gfx->setBrightness(menuScreenBrightness(brightness * BRIGHTNESS_STEP));
+}
+
 int menuBrightness() {
   return brightness;
 }
@@ -308,8 +314,8 @@ static void loadingStep(int seen, int found) {
   setBand(loading.shown ? LOADING_BAND_TOP : 0, loading.shown ? LOADING_BAND_BOTTOM : UI_H);  // the title and the line stay
   restorePanel(canvas, "Game selection");
   char text[32];
-  snprintf(text, sizeof text, "%d %s found", found, found == 1 ? "game" : "games");
-  menuLookLoading("Looking for games on the card", seen, loading.expected, ms - loading.startMs, text);
+  snprintf(text, sizeof text, "%d %s found", found, found == 1 ? "ROM" : "ROMs");
+  menuLookLoading("Looking for ROMs", seen, loading.expected, ms - loading.startMs, text);
   if (loading.shown)
     uiPush(canvas, LOADING_BAND_TOP, LOADING_BAND_BOTTOM - LOADING_BAND_TOP);
   else
@@ -569,7 +575,7 @@ static bool runGameList(uint16_t *canvas) {
       startGame(g);  // returns only when its app is missing (the other Pix game: saved, chosen, and a restart into this app)
       uiSetTarget(canvas);
       drawPanel(canvas, listTitle());
-      drawGameList(canvas, selected, scroll, g.app == BOARD_APP_SMART ? "The Smart app is not on this board." : "The Tamagotchi app is not on this board.");
+      drawGameList(canvas, selected, scroll, g.app == BOARD_APP_SMART ? "The Smart app is not installed." : "The Tamagotchi app is not installed.");
       uiPush(canvas, 0, UI_H);
       delay(NOTE_SHOWN_MS);
       drawGameList(canvas, selected, scroll, nullptr);
@@ -717,5 +723,6 @@ void menuRun() {
   panelCache = nullptr;
   gfx->fillScreen(RGB565_BLACK);
   screenSetMenuOpen(false);  // the renderer draws the picture and both strips anew
+  menuScreenWake();  // the game comes back at its brightness, whatever the menu's timer did
   Serial.println("[pix] menu closed");
 }

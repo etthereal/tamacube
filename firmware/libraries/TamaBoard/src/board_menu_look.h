@@ -82,6 +82,11 @@ inline void menuLookTitle(const char *title) {
   uiText(UI_FONT_HEAD, MENU_LEFT, MENU_TITLE_Y, text, MENU_TEXT);
 }
 
+// A small faint word at the right end of the title's line: the version number on the Settings page (the owner, 7 December).
+inline void menuLookTitleNote(const char *note) {
+  uiTextRight(UI_FONT_SMALL, MENU_RIGHT, MENU_TITLE_Y, note, MENU_FAINT);
+}
+
 // The selection: a bar in the one colour, or in red when the row asks to be pressed again.
 inline void menuLookBar(int top, int h, bool danger = false, int x = MENU_BAR_X, int w = MENU_BAR_W) {
   uiFillRound(x, top, w, h, MENU_BAR_RADIUS, danger ? MENU_DANGER : MENU_ACCENT, 16);
@@ -145,9 +150,12 @@ inline void menuLookCKey(const char *tap, const char *hold, uint16_t holdColour)
   menuCKeyOnSheet = true;
   const float fill = menuBackHoldFill;
   if (fill <= 0) {
-    if (tap && tap[0])
+    // With no word for a short press the hold's word stands on the first line, level with B's (the owner, 5 December: alone on
+    // the second line it looked dropped, on the tutorial's first page and on the screens with nothing to move through).
+    const bool hasTap = tap && tap[0];
+    if (hasTap)
       uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y, tap, MENU_QUIET);
-    uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y + MENU_KEY_LINE, hold, holdColour);
+    uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, hasTap ? MENU_HINT_Y + MENU_KEY_LINE : MENU_HINT_Y, hold, holdColour);
     return;
   }
   const int x = MENU_KEY_C_X - MENU_HOLD_BOX_W / 2, top = MENU_HOLD_BOX_TOP, w = MENU_HOLD_BOX_W;

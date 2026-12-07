@@ -23,6 +23,8 @@ bool displayAllocFrameCopy();  // the "previous frame" copy in PSRAM (allocated 
 bool panelOn();
 bool displayPictureLit();   // the game's screen is lit and its picture has been painted since it came on
 bool displayPaintHidden();  // the screen is coming on and being painted with the panel's brightness at nothing (display.cpp)
+void displayResumeOutOfSight();  // a menu closed over a classic game or the Tama-Go: the repaint after it is done out of sight
+void displayHideMenuPush(bool hide);  // true before pushing a whole menu screen over the game, false once it is out: no wipe is seen
 
 // Call once per main-loop pass. The Plus Color game lights its screen on its own about once an hour, silently and for a few seconds; a
 // real handheld's owner never sees that in a pocket, and on battery it costs power. So when the game's screen goes on without a key press

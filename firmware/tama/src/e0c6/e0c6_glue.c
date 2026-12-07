@@ -47,6 +47,7 @@ static int h_handler(void) { return 0; }
 
 hal_t *g_hal;
 static void clockSelect(const uint16_t *program);
+static void textSelect(const uint16_t *program);
 static const uint16_t *program_words;  /* the ROM: which game this is (e0c6g_sound_on) */
 static hal_t hal = {h_malloc, h_free, h_halt, h_log_on, h_log, h_sleep, h_timestamp, h_update, h_matrix, h_icon, h_frequency, h_play, h_handler};
 
@@ -66,6 +67,7 @@ void e0c6g_init(const uint16_t *program, E0c6Sound sound) {
 	program_words = program;
 	hw_select_device(program);
 	clockSelect(program);
+	textSelect(program);
 	cpu_init(program, NULL, 1000000);
 	hw_init();
 	cpu_set_speed(0);  // as fast as it is asked: the app paces the ticks against the wall clock
@@ -127,12 +129,63 @@ uint64_t e0c6g_ticks(void) {
 	return ticks_done + (in_run ? (uint32_t)(*cpu_get_state()->tick_counter - run_from) : 0u);
 }
 
+/* Fast menus (e0c6g_set_fast_menus; off: the toy's own speed throughout). The Angel's program runs in passes: read the keys, work, draw, halt until the next timer tick. A pass is about 0.4 s
+ * of its 32768 Hz processor (0.35 to 0.63 s after a key, 1.0 s to open the clock) and ends in two halts some 15 ms apart, so a key is
+ * answered 0.3 to 0.65 s after it goes down. With fast menus a key going down lets the processor run eight times as fast until two
+ * passes have ended (the one the key fell into, and the one after, which answers a key that came too late for the first), then it
+ * is the toy's again. What the program plays through without a halt (the Angel's mini-game: stretches of two and three seconds) must
+ * keep the toy's pace: no burst starts when the program has already worked LONG_WORK without a halt, and a burst that runs into such
+ * a stretch ends there, so at most 0.7 s of one is hurried, once, after a key. BURST_TICKS is a last limit. The price: after a key the
+ * pet's own animation is up to two passes ahead. A program that never halts (the P1 and P2) gets no burst at all.
+ * Work is counted in ticks of the toy's time, eight for one while a burst runs (step counts will not do: the Angel switches to its
+ * 1 MHz clock for moments, thousands of instructions in a few milliseconds).
+ *
+ * It was first a faster processor for the whole game (2 x, 4 x): every pass was shorter, so the pet's animation and the mini-game
+ * ran faster too (the owner on a board, 2 December 2026: "The game is unplayable on the angel at 2x, 4x speed. Is it possible to
+ * make only the menuing faster...?"). 1.5 x throughout was offered beside this for a try and taken out on the owner's word ("its
+ * not needed"). The timers are never touched: the clock keeps the toy's time. Nothing of this is part of a saved game. */
+#define BURST_PERCENT 800u
+#define BURST_TICKS 4915u    /* 150 ms */
+#define PASS_WORK 3277u      /* 100 ms of work without a halt: a pass, not the 14 ms between its two closing halts */
+#define LONG_WORK 22938u     /* 0.7 s of work without a halt: longer than a pass that answers a key (0.63 s at most) */
+static uint8_t fastMenus, burstOn, burstPasses, wasHalted, keysHeld;
+static uint32_t burstStart, workSinceHalt = LONG_WORK, workSeenAt;
+
+static void burst_end(void) {
+	if (burstOn) {
+		burstOn = 0;
+		cpu_set_osc1_percent(100);
+	}
+}
+
+void e0c6g_set_fast_menus(int on) {
+	fastMenus = on != 0;
+	burstOn = 0;
+	cpu_set_osc1_percent(100);
+}
+
 uint32_t e0c6g_run(uint32_t ticks) {
 	state_t *s = cpu_get_state();
 	const uint32_t start = *s->tick_counter;
 	run_from = start;
 	in_run = 1;
 	while ((uint32_t)(*s->tick_counter - start) < ticks) {
+		{
+			const uint32_t now = *s->tick_counter;
+			const uint8_t halted = *s->cpu_halted ? 1 : 0;
+			const uint32_t worked = (uint32_t)(now - workSeenAt) * (burstOn ? BURST_PERCENT / 100u : 1u);
+			workSeenAt = now;
+			if (halted) {
+				if (!wasHalted && burstOn && workSinceHalt >= PASS_WORK && ++burstPasses >= 2)
+					burst_end();
+				workSinceHalt = 0;
+			} else if (workSinceHalt < 0x40000000u) {
+				workSinceHalt += worked;
+			}
+			wasHalted = halted;
+			if (burstOn && ((uint32_t)(now - burstStart) >= BURST_TICKS || workSinceHalt >= LONG_WORK))
+				burst_end();
+		}
 		if (sensor_on && (uint32_t)(*s->tick_counter - sensor_flipped_at) >= sensor_gap) {
 			sensor_flipped_at = *s->tick_counter;
 			sensor_noise = (sensor_noise >> 1) ^ ((0u - (sensor_noise & 1u)) & 0xB400u);  /* a 16-bit shift register: 40 to 71 ticks */
@@ -153,10 +206,83 @@ uint32_t e0c6g_run(uint32_t ticks) {
 }
 
 void e0c6g_key(int key, int down) {
+	const uint8_t bit = (uint8_t)(1u << (key & 3));
+	if (down && !(keysHeld & bit) && fastMenus && (burstOn || workSinceHalt < LONG_WORK)) {
+		burstOn = 1;  /* (a second key inside a burst starts it afresh) */
+		burstPasses = 0;
+		burstStart = *cpu_get_state()->tick_counter;
+		cpu_set_osc1_percent(BURST_PERCENT);
+	}
+	keysHeld = down ? (uint8_t)(keysHeld | bit) : (uint8_t)(keysHeld & ~bit);
 	hw_set_button(key == 0 ? BTN_LEFT : key == 1 ? BTN_MIDDLE : BTN_RIGHT, down ? BTN_STATE_PRESSED : BTN_STATE_RELEASED);
 }
 
-const uint8_t *e0c6g_lcd(void) { return &lcd[0][0]; }
+/* ---- English words in place of the Japanese ------------------------------------------------------------------------------------
+ * The owner, 1 December: the Japanese classic games' few words in English, kept in the firmware (the Umino first, then the Angel,
+ * the Japanese P1, the P2, Genjintchi, the Morino, Mothra and Tamaotch). Its ROM cannot hold them itself: the game draws every
+ * word from one table of 16 letter pictures (page 0x14, picked by a nibble), all 16 are kana, and the English needs 23 of them; the
+ * ROM has 20 unused words. So the picture is changed instead, never the game: wherever a whole Japanese word stands exactly as the game
+ * draws it (e0c6_text.h, cut from its own screens), the English is drawn there, in the English P1's own lettering. The game's memory,
+ * its saves and the ROM file on the card are untouched. */
+#include "e0c6_text.h"
+static const E0c6Word *words;
+static int wordCount, englishOn = 1;
+static uint8_t shown[LCD_HEIGHT][LCD_WIDTH];
+
+static uint32_t programHash(void);
+static void textSelect(const uint16_t *program) {
+	(void)program;
+	words = 0;
+	wordCount = 0;
+	/* By the checksum of the whole program: the Japanese P1 and the English one start alike, and only the Japanese one has words to change */
+	const uint32_t h = programHash();
+	for (int i = 0; i < E0C6_ENGLISH_GAME_COUNT; i++) {
+		if (E0C6_ENGLISH_GAMES[i].hash == h) {
+			words = E0C6_ENGLISH_GAMES[i].words;
+			wordCount = E0C6_ENGLISH_GAMES[i].count;
+		}
+	}
+}
+
+int e0c6g_has_english(void) { return wordCount > 0; }
+void e0c6g_set_english(int on) { englishOn = on != 0; }
+
+const uint8_t *e0c6g_lcd(void) {
+	if (!wordCount || !englishOn) {
+		return &lcd[0][0];
+	}
+	for (int y = 0; y < LCD_HEIGHT; y++) {
+		for (int x = 0; x < LCD_WIDTH; x++) {
+			shown[y][x] = lcd[y][x];
+		}
+	}
+	for (int half = 0; half < 2; half++) {  /* the top 8 rows, then the bottom 8: each word stands in one of them */
+		uint8_t column[LCD_WIDTH];
+		for (int x = 0; x < LCD_WIDTH; x++) {
+			uint8_t v = 0;
+			for (int r = 0; r < 8; r++) {
+				v |= (uint8_t)((lcd[half * 8 + r][x] ? 1 : 0) << r);
+			}
+			column[x] = v;
+		}
+		for (int i = 0; i < wordCount; i++) {
+			const E0c6Word *w = &words[i];
+			int same = w->x + w->n <= LCD_WIDTH;
+			for (int c = 0; same && c < w->n; c++) {
+				same = column[w->x + c] == w->jp[c];
+			}
+			if (!same) {
+				continue;
+			}
+			for (int c = 0; c < w->n; c++) {
+				for (int r = 0; r < 8; r++) {
+					shown[half * 8 + r][w->x + c] = (w->en[c] >> r) & 1;
+				}
+			}
+		}
+	}
+	return &shown[0][0];
+}
 const uint8_t *e0c6g_icons(void) { return icons; }
 int e0c6g_crashed(void) { return crashed; }
 uint32_t e0c6g_crash_pc(void) { return crashPc; }
@@ -174,6 +300,11 @@ int e0c6g_state_load(const uint8_t *in, uint32_t size) {
 	if (cpu_state_load(in, size) != 0) {  // the load pushes the display memory to the LCD again
 		return 0;
 	}
+	burst_end();  /* (a fast-menus burst under way belongs to the game that was running) */
+	keysHeld = 0;
+	wasHalted = 0;
+	workSinceHalt = LONG_WORK;  /* "no halt seen yet": no burst before the program has halted once */
+	workSeenAt = *cpu_get_state()->tick_counter;
 	/* Nothing is held when a game comes back. A save made on the way out through the menu has C down (holding C opens the menu),
 	 * and the app, which starts with no key down, never let it go: the Digital Monster saw every key with C held (20 November). */
 	for (int key = 0; key < 3; key++) {

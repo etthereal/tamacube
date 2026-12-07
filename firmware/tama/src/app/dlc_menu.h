@@ -4,7 +4,7 @@
 #include <Arduino.h>
 
 // Runs the menu until it is closed. `canvas`: a menu canvas to draw in, or NULL to take its own.
-void dlcMenuRun(uint16_t *canvas);
+bool dlcMenuRun(uint16_t *canvas);  // false: no memory to open it
 
 // The folders downloads go in, made on the card where missing (the owner asked for them, 19 November): /dlc, /dlc_idl, /dlc_id and
 // /dlc_4u with a folder for each category of this menu, and /dlc_smart (TamaSma Cards), /figures (Tama-Go) and /pix_camera (Pix).

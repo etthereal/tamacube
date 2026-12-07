@@ -99,6 +99,25 @@ bool cardSaveLoad(const char *romPath, uint32_t size, bool (*accept)(const uint8
   return goodSlot >= 0;
 }
 
+// True when the file at `path` is this save, read back from the card: its header, its length and its checksum.
+static bool slotHolds(const char *path, const CardSaveHeader &h) {
+  File f = SD.open(path, FILE_READ);
+  if (!f)
+    return false;
+  CardSaveHeader stored;
+  bool ok = f.size() == sizeof h + h.length && f.read((uint8_t *)&stored, sizeof stored) == sizeof stored && !memcmp(&stored, &h, sizeof h);
+  uint32_t crc = 0;
+  uint8_t piece[256];
+  for (uint32_t left = h.length; ok && left;) {
+    const size_t n = min<size_t>(left, sizeof piece);
+    ok = f.read(piece, n) == n;
+    crc = esp_rom_crc32_le(crc, piece, n);
+    left -= n;
+  }
+  f.close();
+  return ok && crc == h.crc;
+}
+
 int cardSaveWrite(const char *romPath, const uint8_t *state, uint32_t size) {
   if (strcmp(knownFor, romPath)) {  // not loaded first (not expected): number the save above whatever the slots hold
     uint8_t *scratch = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
@@ -120,7 +139,10 @@ int cardSaveWrite(const char *romPath, const uint8_t *state, uint32_t size) {
     return -1;
   const bool ok = f.write((const uint8_t *)&h, sizeof h) == sizeof h && f.write(state, size) == size;
   f.close();
-  if (!ok)
+  // The file layer says "written" for bytes it only holds in its own buffer, and closing says nothing when they then do not arrive (a
+  // card pulled out, or hung). Counted as the good save, such a slot made the NEXT save overwrite the one that really was good: the
+  // slot counts once the card gives it back whole.
+  if (!ok || !slotHolds(path, h))
     return -1;
   goodSlot = slot;
   nextSeq++;

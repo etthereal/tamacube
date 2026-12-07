@@ -1,4 +1,4 @@
-// Links the board to the in-page partner (partner.js): takes the board to its Link screen with its keys, puts it in USB link mode, and
+// Links the board to the in-page partner (partner.js): waits until the board is on its Link screen, puts it in USB link mode, and
 // passes link records between the board and the partner until stopped.
 import { PollSplitter } from "./poll-split.js";
 import { FrameParser, encodeFrames, RECORD_SIZE } from "./link-frames.js";
@@ -15,14 +15,12 @@ async function screenshot(link) {
     const byte = (await link.readExact(1, 5000))[0];
     header += String.fromCharCode(byte);
     if (byte === 0x23 && /\[lcd\] \d+ \d+#$/.test(header)) break;
-    if (header.length > 2000) throw new Error("The board sent no screenshot.");
+    if (header.length > 2000) throw new Error("The device sent no screenshot.");
   }
   const [, w, h] = header.match(/\[lcd\] (\d+) (\d+)#$/);
   const bytes = await link.readExact(w * h * 2, 8000);
   return { width: +w, height: +h, words: new Uint16Array(bytes.buffer, bytes.byteOffset, w * h) };
 }
-
-const isDark = (shot) => shot.words.every((p) => p === 0);
 
 // A dialog box in the middle of the picture is mostly near-white (the Link menu and the "Waiting..." box).
 function showsBox(shot, fraction = 0.6) {
@@ -36,28 +34,6 @@ function showsBox(shot, fraction = 0.6) {
     }
   }
   return white > total * fraction;
-}
-
-// The Link menu's pointing hand sits at the left of one of its three rows (Tamagotchi Color, Password, Special Link). Returns 0..2, or -1 if it cannot be found.
-const MENU_ROWS = [39, 55, 72];
-function menuRow(shot) {
-  const dark = MENU_ROWS.map((centre) => {
-    let n = 0;
-    for (let y = centre - 7; y <= centre + 7; y++) {
-      for (let x = 4; x < 24; x++) {
-        const p = shot.words[y * shot.width + x];
-        if (((p >> 11) & 31) < 6 && ((p >> 5) & 63) < 16 && (p & 31) < 12) n++;
-      }
-    }
-    return n;
-  });
-  const best = Math.max(...dark);
-  return best < 8 ? -1 : dark.indexOf(best);
-}
-
-async function press(link, key, waitMs) {
-  await link.write(key);
-  await sleep(waitMs);
 }
 
 // The "Waiting..." box: the white dialog with pink hearts (the Linking box has red ones, the Link menu none).
@@ -93,59 +69,23 @@ export async function waitForWaitingScreen(link, { cancelled, timeoutMs, onTick,
   return false;
 }
 
-// Wakes the handheld, opens Link > Tamagotchi Color and leaves it at "Waiting...". Throws when it will not (a sleeping or sick Tamagotchi cannot link).
-export async function boardToWaiting(link, log) {
-  await press(link, "c", 700);                     // C closes any menu that is open
-  if (isDark(await screenshot(link))) {            // its screen is off: the first key wakes it (and may move the menu a step too)
-    await press(link, "a", 1500);
-    await press(link, "c", 700);                   // so close the menu again: the Link icon is then the fifth step
-  }
-  for (let i = 0; i < 5; i++) await press(link, "a", 900);   // the Link icon
-  await press(link, "b", 1500);                    // Link
-  let menu = await screenshot(link);
-  if (!showsBox(menu)) throw new Error("The board's Link menu did not open. Is its Tamagotchi asleep or sick? It must be awake and well.");
-  let row = menuRow(menu);
-  for (let i = 0; i < 3 && row > 0; i++) {         // the menu remembers its last row: move the hand to Tamagotchi Color (never Special Link)
-    await press(link, "a", 700);
-    row = menuRow(menu = await screenshot(link));
-  }
-  if (row > 0) throw new Error("Could not put the board's menu hand on \"Tamagotchi Color\".");
-  await press(link, "b", 2500);                    // Tamagotchi Color: "Waiting..."
-  if (!showsBox(await screenshot(link))) throw new Error("The board did not reach its \"Waiting...\" screen.");
-  log("The board is waiting for a link.");
-}
-
 // How far ahead of the other side each may run and how long link records are held before they are played, per game (the board's GAME_CONFIGS
 // rows, app/game.cpp): iD L's connect handshake is tight, Plus Color's pulse protocol is looser.
 const TOLERANCES = { 0: [25000, 45000], 1: [4000, 8000], 2: [4000, 8000] };
-
-// Presses a key on the board and checks that its screen changed (a key press now and then gets lost); presses again if not. Returns true when it did.
-export async function pressUntilChanged(link, key, attempts = 3) {
-  const before = await screenshot(link);
-  for (let i = 0; i < attempts; i++) {
-    await link.write(key);
-    await sleep(1800);
-    const after = await screenshot(link);
-    let different = 0;
-    for (let k = 0; k < after.words.length; k += 7) if (after.words[k] !== before.words[k]) different++;
-    if (different > 200) return true;   // the box with its text changed, not just a pet moving
-  }
-  return false;
-}
 
 export async function enterBridgeMode(link, game = 0) {
   const [SLACK_US, LEAD_US] = TOLERANCES[game];
   link.discardInput();
   await link.write(`y${SLACK_US} ${LEAD_US}\n`);
   const tolerance = await link.waitForLine(/^\[link\] slack (\d+) us, lead (\d+) us/, 3000);
-  if (!tolerance || Number(tolerance[2]) !== LEAD_US) throw new Error("The board did not accept the link settings. A Plus Color or iD L game must be running on it.");
+  if (!tolerance || Number(tolerance[2]) !== LEAD_US) throw new Error("The device did not accept the link settings. A Plus Color or iD L game must be running on it.");
   for (let attempt = 0; attempt < 2; attempt++) {  // Y toggles between Wi-Fi and USB
     await link.write("Y");
     const mode = await link.waitForLine(/^\[link\] mode (.*)$/, 3000);
-    if (!mode) throw new Error("The board did not answer.");
+    if (!mode) throw new Error("The device did not answer.");
     if (mode[1].startsWith("USB")) return;
   }
-  throw new Error("Could not switch the board to USB link mode.");
+  throw new Error("Could not switch the device to USB link mode.");
 }
 
 export async function leaveBridgeMode(link) {
@@ -153,7 +93,7 @@ export async function leaveBridgeMode(link) {
     await link.write("Y");
     await link.waitForLine(/^\[link\] mode/, 2000);
     await link.write("c");                          // back out of any Link screen that is still up
-  } catch (e) { /* the board is gone */ }
+  } catch (e) { /* the device is gone */ }
 }
 
 // Passes records between the board and the partner until `done` resolves. Returns the counts.
@@ -204,6 +144,6 @@ export async function relay(link, partnerOrPartners, done, onStats, onLog, optio
   for (const partner of partners) partner.onRecords = () => {};
   const failed = partners.find((p) => p.error);
   if (failed) throw failed.error;
-  if (link.closed) throw new Error("The board was unplugged.");
+  if (link.closed) throw new Error("The device was unplugged.");
   return counts;
 }

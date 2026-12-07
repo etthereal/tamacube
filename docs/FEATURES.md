@@ -60,14 +60,20 @@ milliseconds of the other's ("elastic clock"), and the radio is only on from the
 On a board with no stored touch calibration (and no "setup done" flag) the app starts a setup wizard before it loads any ROM
 (`src/app/setup_wizard.cpp`), on the menus' sheet, each step saying it can be changed later in Settings: 1. *Screen direction* — "Is this the
 right way up?"; A or C turns the picture 180 degrees (CO5300 MADCTL 0x60 or 0xA0, stored as NVS `rotflip`; A and C swap places with it),
-B accepts. 2. *Menu colour* — the seven colours of Settings -> Menu colour as swatches; A the next one, B keeps it (NVS `mcol`).
+B accepts. 2. *Menu colour* — the eight colours of Settings -> Menu colour as swatches in two rows of four; A the next one, B keeps it (NVS `mcol`).
 3. *Touch calibration* — four crosses, a least-squares fit stored as `touchaff`, then a "draw to check" screen. Cancelling with C keeps the
 old values; either way the wizard is marked done. Settings has a row for each step (*Screen direction*, *Touch calibration* under it).
 Menus work by touch as well as keys; both apps read the stored direction and calibration.
 
-After the setup comes a six-page tour (`src/app/tutorial.cpp`, once: NVS `tutdone`, so a board updated from before it sees it once too;
-*Settings -> Tutorial* shows it again): the menu (holding C fills the C key for the 1.5 s it takes), the menus' keys, games and DLC on the
-SD card, saving and power. B next, C back, C held skips it.
+After the setup comes a seven-page tour (`src/app/tutorial.cpp`), shown once per `TUTORIAL_VERSION` (`tama.ino`, NVS `tutver`): a board
+updated from a build with an older version sees it once more (version 2, 2 December: every board, as the pages changed). *Settings ->
+Tutorial* shows it again. Pages: welcome, the menu and its keys on one page (A down, B select; holding C fills the C key for the 1.5 s it takes), menu colour (not
+when the setup has just asked), games and DLC on the SD card, *Shake to screenshot* (boards with the motion sensor only), saving and power,
+all set. B next, C back, C held skips it.
+
+The Shake page calibrates the shake screenshot: three hard shakes, a dot filling for each once the board has been held still for 0.35 s after it; the limit becomes 70 % of their middle strength,
+held between 2.0 and 4.5 g, kept in NVS `shakepeak` (tenths of a g). Without it the limit is 2.5 g. Leaving the page before three keeps the
+old limit (`shake.cpp` shakeCalibrate*).
 
 On every list of rows in every app the word over B is "select", whatever the row does. In every menu of every app, holding C for "back" shows "hold: back" in a box on the key hints' own line (level with "down" and "select") that fills from the left over the 1.2 s hold and empties
 slowly after an early let-go; it shows only after C has been down 150 ms, so a tap for "up" never shows it (TamaBoard `board_menu.cpp`

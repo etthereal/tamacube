@@ -23,10 +23,16 @@ uint32_t e0c6g_run(uint32_t ticks);
 uint64_t e0c6g_ticks(void);
 void e0c6g_key(int key, int down);  // 0 left, 1 middle, 2 right
 int e0c6g_min_tap_ms(void);         // how long a quick tap must stay down for this game (80 ms; Tamaotch 180 ms)
+// Fast menus (off by default: the toy's own speed throughout): a key going down is answered sooner by a short burst of a faster
+// processor, while a mini-game or tune the program plays through keeps the toy's pace. The timers always keep the toy's time
+// (e0c6_glue.c).
+void e0c6g_set_fast_menus(int on);
 // The knock sensor behind the screen of the Angel, Morino, Genjintchi, Umino and Tamaotch (the toy's fourth input, K03).
 int e0c6g_has_sensor(void);         // this game has one
 void e0c6g_sensor(int knocking);    // while 1 the sensor chatters as it does when the toy is tapped; 0: at rest
-const uint8_t *e0c6g_lcd(void);     // 16 rows of 32 dots, 1 = dark
+const uint8_t *e0c6g_lcd(void);     // 16 rows of 32 dots, 1 = dark (with the English words in, where e0c6g_has_english)
+int e0c6g_has_english(void);        // this game's Japanese words have English ones (e0c6_text.h: the Umino)
+void e0c6g_set_english(int on);     // 1 (the default): show them; 0: the game's own Japanese
 const uint8_t *e0c6g_icons(void);   // 8 icons, 1 = on
 int e0c6g_icon_set(void);           // whose icons are on the glass: the index into E0C6_ICON_SETS (app/e0c6_icons.h), or -1 for none of them
 int e0c6g_crashed(void);            // an op-code the core does not know stopped it

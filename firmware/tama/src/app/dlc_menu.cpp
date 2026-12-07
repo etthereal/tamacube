@@ -390,8 +390,12 @@ static void usageText(const Category &category, char *out, size_t size) {
     snprintf(out, size, "%d/%d + %d/%d", dlcStoreUsed(category.store), dlcStoreSlots(category.store), dlcStoreUsed(category.secondStore), dlcStoreSlots(category.secondStore));
 }
 
-static void drawItems(uint16_t *canvas, const Category &category, int selected, int scroll, bool installed, const char *note, bool full) {
-  UiDrawScope again([&category, selected, scroll, installed, note, full](uint16_t *c) { drawItems(c, category, selected, scroll, installed, note, full); });
+// `noteFailed`: the note says an install did not work, in the warnings' red (the owner, 5 December: it was white like "Installed").
+static void drawItems(uint16_t *canvas, const Category &category, int selected, int scroll, bool installed, const char *note, bool full,
+                      bool noteFailed = false) {
+  UiDrawScope again([&category, selected, scroll, installed, note, full, noteFailed](uint16_t *c) {
+    drawItems(c, category, selected, scroll, installed, note, full, noteFailed);
+  });
   uiSetTarget(canvas);
   menuDrawPanel(canvas, full);
   menuLookTitle(category.label);
@@ -399,7 +403,7 @@ static void drawItems(uint16_t *canvas, const Category &category, int selected, 
   if (!itemCount && !note) {  // nothing to install: where this type's files go
     char where[NAME_CHARS + 24];
     snprintf(where, sizeof where, "Put them in %s", category.folder);
-    menuLookEmpty("No items on the card", where, "on the microSD card.");
+    menuLookEmpty("No items found", where, "on the microSD card.");
     menuLookHints(nullptr, false);
     return;
   }
@@ -407,12 +411,12 @@ static void drawItems(uint16_t *canvas, const Category &category, int selected, 
   menuLookScrollBar(layout.listTop, layout.rows * layout.rowH, layout.rows, itemCount, scroll);
   for (int r = 0; r < layout.rows && scroll + r < itemCount; r++) {
     const int i = scroll + r;
-    menuLookRow(layout.listTop + r * layout.rowH, layout.rowH, i == selected, itemNames[i], i == selected && installed ? "installed" : "");
+    menuLookRow(layout.listTop + r * layout.rowH, layout.rowH, i == selected, itemNames[i], i == selected && installed ? "Installed" : "");
   }
   char status[64];
   if (note) {  // what installing it came to, or that the card is being read
     menuLookFit(UI_FONT_SMALL, note, MENU_RIGHT - MENU_LEFT, status, sizeof status);
-    uiText(UI_FONT_SMALL, MENU_LEFT, MENU_HELP_Y, status, MENU_TEXT);
+    uiText(UI_FONT_SMALL, MENU_LEFT, MENU_HELP_Y, status, noteFailed ? MENU_DANGER : MENU_TEXT);
   } else {
     usageText(category, status, sizeof status);  // how many of this type are in the game, of how many fit: the count alone
     menuLookHelp(status);
@@ -429,14 +433,14 @@ static void runCategory(uint16_t *canvas, const Category &category) {
   static uint16_t lastCounts[32];  // each category's last count of entries: how far along the bar is
   const int index = (int)(&category - categories);
   const bool remembered = index >= 0 && index < 32;
-  menuLoadingBegin(canvas, category.label, "Looking for items on the card", "item", "items", remembered ? lastCounts[index] : 0, true);
+  menuLoadingBegin(canvas, category.label, "Looking for items", "item", "items", remembered ? lastCounts[index] : 0, true);
   const int seen = scanItems(category.folder);
   menuLoadingEnd();
   if (remembered)
     lastCounts[index] = (uint16_t)seen;
   Serial.printf("[dlc] %s: %d items, listed in %u ms\n", category.label, itemCount, (unsigned)(millis() - t0));
   int selected = 0, scroll = 0;
-  bool installed = false, pictureDue = true, full = false, redraw = true;
+  bool installed = false, pictureDue = true, full = false, redraw = true, noteFailed = false;
   const char *noteText = NULL;
   static char note[48];
   uint32_t movedAt = millis(), noteAt = 0;
@@ -458,7 +462,7 @@ static void runCategory(uint16_t *canvas, const Category &category) {
     }
     if (itemCount && (pressed & MENU_CHOOSE)) {
       const int parts = itemFiles(category, itemNames[selected]);
-      dlcInstallFiles(itemPathList, parts, note, sizeof note);
+      noteFailed = !dlcInstallFiles(itemPathList, parts, note, sizeof note);
       Serial.printf("[dlc] %s: %s\n", itemNames[selected], note);
       installed = dlcFilesInstalled(itemPathList, parts);
       noteText = note;
@@ -478,7 +482,7 @@ static void runCategory(uint16_t *canvas, const Category &category) {
       redraw = true;
     }
     if (redraw) {
-      drawItems(canvas, category, selected, scroll, installed, noteText, full);
+      drawItems(canvas, category, selected, scroll, installed, noteText, full, noteText && noteFailed);
       menuPushPanel(canvas, full);
       full = redraw = false;
     }
@@ -662,7 +666,7 @@ static void drawMain(uint16_t *canvas, int selected, int scroll, bool full) {
   const int rowRemove = categoryCount, mainRows = categoryCount + 1;
   uiSetTarget(canvas);
   menuDrawPanel(canvas, full);
-  menuLookTitle("Downloads");
+  menuLookTitle("DLC");
   menuLookScrollBar(LIST_TOP, LIST_ROWS * ROW_H, LIST_ROWS, mainRows, scroll);
   for (int r = 0; r < LIST_ROWS && scroll + r < mainRows; r++) {
     const int i = scroll + r;
@@ -674,12 +678,13 @@ static void drawMain(uint16_t *canvas, int selected, int scroll, bool full) {
   menuLookHints(MENU_CHOOSE_WORD);
 }
 
-void dlcMenuRun(uint16_t *given) {
+bool dlcMenuRun(uint16_t *given) {
   uint16_t *canvas = given ? given : uiCanvasAlloc();
   const bool ownCache = menuCacheAcquire();
   itemNames = (char (*)[NAME_CHARS])heap_caps_malloc((size_t)MAX_ITEMS * NAME_CHARS, MALLOC_CAP_SPIRAM);
   thumb = (uint16_t *)heap_caps_malloc((size_t)THUMB_MAX_W * THUMB_MAX_H * 2, MALLOC_CAP_SPIRAM);
-  if (!canvas || !itemNames || !thumb) {
+  const bool opened = canvas && itemNames && thumb;
+  if (!opened) {
     Serial.println("[dlc] no memory for the menu");
   } else {
     audioSilence();
@@ -727,6 +732,7 @@ void dlcMenuRun(uint16_t *given) {
   menuCacheRelease(ownCache);
   if (!given)
     uiCanvasFree(canvas);
+  return opened;
 }
 
 // ---- opening by itself -----------------------------------------------------------------------------------------------------------

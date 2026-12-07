@@ -63,6 +63,7 @@ static int loadRom() {
       prefs.putString("sdpath", path);
     }
     gameSelect(path);
+    menuScreenWake();  // the "no game" screen may have gone dark (board_menu.h): the game starts lit
     Serial.printf("[launcher] starting %s\n", path);
     int profile;
     if (romLoad(path, &profile)) {
@@ -97,7 +98,7 @@ static void startEmulator(const DeviceProfile *device) {
   if (game.isMeets) {
     meetsStart();
   } else if (game.isTamago) {
-    tamagoStart();
+    tamagoStart(pressResetAfterSwitch);
   } else if (game.isE0c6) {
     e0c6Start();
   } else if (snapshotLoad()) {
@@ -155,9 +156,13 @@ void setup() {
   touchBegin();
   const bool firstSetup = boardNeedsFirstRunSetup();
   setupWizardRunIfNeeded();  // first boot: screen direction, menu colour, then touch calibration
-  if (!prefs.getBool("tutdone", false)) {  // the short tour, once: after the first setup, and once on a board updated from before it
+  // The short tour, once per TUTORIAL_VERSION: after the first setup, and once more on a board updated from a build with an older one.
+  // 2 (the owner, 2 December): the reworded pages, the Shake page and the eight colours: every board sees it again. ("tutdone" was 1.)
+  constexpr uint8_t TUTORIAL_VERSION = 2;
+  if (prefs.getUChar("tutver", 0) < TUTORIAL_VERSION) {
     tutorialRun(nullptr, !firstSetup);  // its Menu colour page only where the setup has not just asked
-    prefs.putBool("tutdone", true);
+    prefs.putUChar("tutver", TUTORIAL_VERSION);
+    prefs.remove("tutdone");
   }
   // A switch named the game: the loading screen again as soon as the panel is up (the restart blanked it), until the game runs. Once:
   // a later power-on names none.

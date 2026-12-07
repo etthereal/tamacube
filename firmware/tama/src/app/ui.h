@@ -71,3 +71,11 @@ void uiText(UiFontId font, int x, int y, const char *text, uint16_t colour);
 void uiTextCentered(UiFontId font, int centreX, int y, const char *text, uint16_t colour);
 int uiTextWidth(UiFontId font, const char *text);
 void uiTextRight(UiFontId font, int rightX, int y, const char *text, uint16_t colour);
+
+// A notice outside the menus ("Saving...", "Can't save", a game that will not start), in the menus' look (the owner, 5 December: they
+// were in the panel library's own font at places of their own): `title` as a menu's title (red with `danger`), `head` in white under
+// it, up to two grey lines, and B's word over the B key when B does something there. Each is cut to the menus' text width. It takes
+// a canvas for as long as it draws (in strips when memory is short). False: nothing drawn (no memory at all, or the panel's band
+// buffer is not there yet): the caller writes it in plain text.
+bool uiNotice(const char *title, const char *head = nullptr, const char *line1 = nullptr, const char *line2 = nullptr,
+              const char *bWord = nullptr, bool danger = false);

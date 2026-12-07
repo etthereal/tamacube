@@ -1,0 +1,51 @@
+name: Report a problem
+description: Something on your device or in the web app isn't working right.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Please don't attach ROM files.
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where is the problem?
+      options:
+        - In a game
+        - In the device's menus
+        - In the web app
+        - Installing or updating
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Which game?
+      description: For example "Tamagotchi P's" or "On Wonder Garden". Leave empty if it isn't about a game.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: often
+    attributes:
+      label: How often does it happen?
+      options:
+        - Every time
+        - Sometimes
+        - It happened once
+    validations:
+      required: true
+  - type: input
+    id: installed
+    attributes:
+      label: When did you last install or update Tamacube?
+      description: A rough date is enough.
+  - type: textarea
+    id: pictures
+    attributes:
+      label: Pictures or video
+      description: Shake the device twice to save a screenshot to the microSD card, or add a photo or a short video.

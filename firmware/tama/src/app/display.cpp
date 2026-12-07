@@ -153,8 +153,12 @@ bool displayAllocFrameCopy() {
   return prevFrame != nullptr;
 }
 
+// A game that will not start: what is wrong, and the file where there is one. In the menus' look (ui.h); in plain text only when
+// there is no memory for that.
 void displayMessage(const char *line1, const char *line2) {
   boardLoadingForget();
+  if (uiNotice("Can't start the game", line1, line2))
+    return;
   gfx->fillScreen(RGB565_BLACK);
   gfx->setTextColor(0xFFFF);
   gfx->setTextSize(2);
@@ -528,6 +532,32 @@ static void hidePainting(bool hide) {
     return;
   }
   batteryMeterPaint();
+  gfx->setBrightness(displayBrightnessFull());
+  paintHidden = false;
+}
+
+// A menu closing over a classic game or the Tama-Go: the screen is cleared and the shell and the picture painted again, and on the lit
+// panel that was seen being drawn (the user, 3 December, leaving a menu over the Angel). It is painted out of sight as a screen coming
+// on is: the brightness to nothing now, before the clearing, and back once the whole picture is there (renderLcd, comingOn).
+void displayResumeOutOfSight() {
+  if (!(game.isTamago || game.isE0c6) || !panelOn() || webSession)
+    return;
+  monoPaintedDark = true;
+  hidePainting(true);
+}
+
+// A whole screen of the menus pushed over the game: at 8 rows a push it was seen wiping down the lit panel (the user, 3 December: the
+// menu "comes down diagonally from the top"). The brightness goes to nothing for the push and comes back when it is all there. Unlike
+// hidePainting the battery meter is not painted: the menu's sheet covers it.
+void displayHideMenuPush(bool hide) {
+  if (hide == paintHidden)
+    return;
+  if (hide) {
+    paintHidden = true;
+    gfx->setBrightness(0);
+    delay(BRIGHTNESS_TAKES_MS);
+    return;
+  }
   gfx->setBrightness(displayBrightnessFull());
   paintHidden = false;
 }

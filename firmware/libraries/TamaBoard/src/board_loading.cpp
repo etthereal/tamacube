@@ -7,6 +7,10 @@
 #include "board_pins.h"
 
 RTC_NOINIT_ATTR BoardLoadingState boardLoadingState;
+
+__attribute__((weak)) bool boardLoadingDrawWords(const char *) {
+  return false;
+}
 static bool keepPicture = false;
 
 bool boardLoadingSurvivedRestart() {

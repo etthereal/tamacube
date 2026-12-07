@@ -4,6 +4,7 @@
 
 #include "screen.h"
 #include "../ui/ui_fonts.h"
+#include <board_loading.h>
 #include <board_menu_look.h>
 
 constexpr int ROWS_PER_PUSH = 8;  // 480 x 8 pixels fit the display band buffer
@@ -278,4 +279,31 @@ void uiTextCentered(UiFontId id, int centreX, int y, const char *s, uint16_t col
 
 void uiTextRight(UiFontId id, int rightX, int y, const char *s, uint16_t colour) {
   uiText(id, rightX - textWidth(fontOf(id), s), y, s, colour);
+}
+
+// The loading screen's words (TamaBoard's board_loading.h) in the menus' own font, as in the Tamagotchi app: drawn into a band of
+// the panel's width and sent. `target` points where the band's first row would be row BOARD_LOADING_WORDS_TOP of a whole canvas.
+bool boardLoadingDrawWords(const char *text) {
+  constexpr int TOP = BOARD_LOADING_WORDS_TOP, ROWS = BOARD_LOADING_WORDS_H;
+  if (!screenBand())
+    return false;
+  uint16_t *band = (uint16_t *)heap_caps_calloc((size_t)UI_W * ROWS, 2, MALLOC_CAP_SPIRAM);
+  if (!band)
+    return false;
+  uint16_t *const targetBefore = target;
+  const int targetHBefore = targetH;
+  const int clipTopBefore = clipTop, clipBottomBefore = clipBottom;
+  target = band - (ptrdiff_t)TOP * UI_W;
+  targetH = UI_H;
+  uiClipRows(TOP, TOP + ROWS);
+  char cut[48];
+  menuLookFit(UI_FONT_BODY, text, BOARD_LOADING_BAR_W, cut, sizeof cut);
+  uiText(UI_FONT_BODY, BOARD_LOADING_X, BOARD_LOADING_BASELINE, cut, MENU_TEXT);
+  uiPush(target, TOP, ROWS);
+  target = targetBefore;
+  targetH = targetHBefore;
+  clipTop = clipTopBefore;
+  clipBottom = clipBottomBefore;
+  free(band);
+  return true;
 }

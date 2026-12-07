@@ -390,9 +390,14 @@ static bool persistStep(bool background) {
       // (a granule held page by page: its page, or the blank page for one the game has erased)
       const uint8_t *paged = meets_rom_page(core, (uint32_t)offset);
       const uint8_t *data = core->rom[g] ? core->rom[g] + (size_t)page * 4096 : paged ? paged : rom_ff_page;
+      if (!cardReadyForSave())
+        return false;  // the card does not answer (romcard.cpp): the page stays marked, for when it does
       if (!romPageMatches(offset, data)) {
-        romWritePage(offset, data);
+        if (!romWritePage(offset, data))
+          return false;  // it did not arrive: stays marked
         pageSavedMs[index] = ms | 1;
+      } else {
+        cardSaveDone();  // the card holds this page as it is: it counts as a save that arrived (the card mark goes)
       }
       core->rom_dirty[g] &= (uint16_t)~(1u << page);
       return true;
@@ -557,6 +562,10 @@ static void printStats(uint32_t ms) {
   if (keyBuffer.held_back != heldBackSeen)
     Serial.printf(", keys held back %u (late %u)", (unsigned)(keyBuffer.held_back - heldBackSeen), (unsigned)keyBuffer.late);
   heldBackSeen = keyBuffer.held_back;
+  static uint32_t stillSeen = 0;      // presses in a row that did not wait out the toy's drawing time (a still screen: menus, lists)
+  if (keyBuffer.fresh_still != stillSeen)
+    Serial.printf(", quick presses at once %u", (unsigned)(keyBuffer.fresh_still - stillSeen));
+  stillSeen = keyBuffer.fresh_still;
   static uint32_t framesEarlySeen = 0;
   if (keyBuffer.frames_early != framesEarlySeen)
     Serial.printf(", first frames early %u", (unsigned)(keyBuffer.frames_early - framesEarlySeen));

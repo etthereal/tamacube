@@ -1,0 +1,47 @@
+# Publishes the web app (the webapp/ folder) as the repository's GitHub Pages site: https://maragotchi.github.io/tamacube/
+# Needs Settings > Pages > Source set to "GitHub Actions", once.
+name: Web app on GitHub Pages
+
+on:
+  push:
+    # The branch the page follows: the released one.
+    branches: [main]
+    paths:
+      - "webapp/**"
+      - ".github/workflows/pages.yml"
+  # Also by hand: Actions > Web app on GitHub Pages > Run workflow.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a running one is left to finish.
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      # The hosted page installs the firmware published with it (webapp/firmware of this same commit), not a copy read from another
+      # branch: the repository's own config.json points a copy run on a computer at the latest release on GitHub instead.
+      - name: Use the firmware next to the page
+        run: |
+          printf '{\n  "update": { "mode": "bundled" }\n}\n' > webapp/config.json
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+      - name: Upload the web app
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: webapp
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

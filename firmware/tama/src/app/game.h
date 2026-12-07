@@ -57,6 +57,7 @@ struct GameSettings {
 };
 extern GameSettings gameSettings;
 void gameSaveSetting(const char *name, uint8_t value);
+uint8_t gameLoadSetting(const char *name, uint8_t otherwise);  // this game's value, or `otherwise` when it has none yet
 uint8_t gameSavedBacklight();  // "gbl": the game's own backlight level when it last ran (255: none, or not seen yet)
 bool gameBorderShared();                               // Settings > Border for: All games
 void gameSaveBorder(const char *name, uint8_t value);

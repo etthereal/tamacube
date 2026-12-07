@@ -200,6 +200,7 @@ void cpu_add_bp(breakpoint_t **list, u13_t addr);
 void cpu_free_bp(breakpoint_t **list);
 
 void cpu_set_speed(u8_t speed);
+void cpu_set_osc1_percent(u32_t percent);  /* the processor on its slow clock at 100 (the toy's) or 800 per cent; timers unchanged */
 
 state_t * cpu_get_state(void);
 

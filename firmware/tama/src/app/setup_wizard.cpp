@@ -94,15 +94,16 @@ static void chooseDirection(uint16_t *canvas) {
   }
 }
 
-// "Menu colour": Mara's seven colours (board_menu_look.h, the list Settings -> Menu colour steps through) as a row of swatches, the one
-// in use ringed, and a selection bar in it with its name. A: the next colour, B keeps it.
-constexpr int SWATCH_D = 36, SWATCH_STEP = (MENU_RIGHT - MENU_LEFT) / MENU_ACCENT_COUNT, SWATCH_Y = 128, SAMPLE_TOP = 196;
+// "Menu colour": the eight colours (board_menu.h, the list Settings -> Menu colour steps through) as swatches in two rows of four (the
+// owner, 2 December), the one in use ringed, and a selection bar in it with its name. A: the next colour, B keeps it.
+constexpr int SWATCH_D = 36, SWATCH_COLUMNS = 4, SWATCH_STEP = (MENU_RIGHT - MENU_LEFT) / SWATCH_COLUMNS, SWATCH_Y = 116,
+              SWATCH_ROW = 52, SAMPLE_TOP = 232;
 void setupColourDraw() {
   for (int i = 0; i < MENU_ACCENT_COUNT; i++) {
-    const int cx = MENU_LEFT + SWATCH_STEP * i + SWATCH_STEP / 2;
-    uiFillRound(cx - SWATCH_D / 2, SWATCH_Y, SWATCH_D, SWATCH_D, SWATCH_D / 2, MENU_ACCENTS[i].colour);
+    const int cx = MENU_LEFT + SWATCH_STEP * (i % SWATCH_COLUMNS) + SWATCH_STEP / 2, y = SWATCH_Y + SWATCH_ROW * (i / SWATCH_COLUMNS);
+    uiFillRound(cx - SWATCH_D / 2, y, SWATCH_D, SWATCH_D, SWATCH_D / 2, MENU_ACCENTS[i].colour);
     if (i == menuAccentIndex)
-      uiStrokeRound(cx - SWATCH_D / 2 - 5, SWATCH_Y - 5, SWATCH_D + 10, SWATCH_D + 10, SWATCH_D / 2 + 5, 2, MENU_TEXT);
+      uiStrokeRound(cx - SWATCH_D / 2 - 5, y - 5, SWATCH_D + 10, SWATCH_D + 10, SWATCH_D / 2 + 5, 2, MENU_TEXT);
   }
   menuLookRow(SAMPLE_TOP, MENU_LIST_ROW_H, true, menuLookAccentName());
 }
@@ -123,7 +124,7 @@ static void drawColourScreen(uint16_t *canvas) {
   setupColourDraw();
   if (firstRun)
     menuLookHelp("This can be changed later in Settings.");
-  uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "next", MENU_QUIET);
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "change", MENU_QUIET);  // as on the tutorial's colour page
   uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, MENU_CHOOSE_WORD, MENU_QUIET);
   uiPush(canvas, 0, UI_H);
 }
@@ -152,6 +153,66 @@ static void chooseColour(uint16_t *canvas) {
     }
     delay(10);
   }
+}
+
+// "Japanese detected": the first time a Japanese game that has its words in English (e0c6_text.h) starts, the
+// board asks which to show (the owner, 1 December). English is the first row and the one selected. A moves down, C up, B picks.
+static int englishChoice = 0;  // 0 English, 1 Japanese
+static void drawEnglishQuestion(uint16_t *canvas) {
+  UiDrawScope again([](uint16_t *c) { drawEnglishQuestion(c); });
+  uiSetTarget(canvas);
+  if (uiClipBottom() > uiClipTop())  // nothing behind the sheet: black around it
+    memset(canvas + (size_t)uiClipTop() * UI_W, 0, (size_t)(uiClipBottom() - uiClipTop()) * UI_W * 2);
+  menuLookSheet();
+  menuLookTitle("Japanese detected");
+  menuLookEmpty("Patch it to English?", nullptr);
+  constexpr int ROWS_TOP = 232;
+  menuLookRow(ROWS_TOP, MENU_LIST_ROW_H, englishChoice == 0, "English");
+  menuLookRow(ROWS_TOP + MENU_LIST_ROW_H, MENU_LIST_ROW_H, englishChoice == 1, "Japanese");
+  menuLookHelp("This can be changed later in Settings.");
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_A_X, MENU_HINT_Y, "down", MENU_QUIET);
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_B_X, MENU_HINT_Y, MENU_CHOOSE_WORD, MENU_QUIET);
+  uiTextCentered(UI_FONT_SMALL, MENU_KEY_C_X, MENU_HINT_Y, "up", MENU_QUIET);
+  uiPush(canvas, 0, UI_H);
+}
+
+// Left alone for a minute (the board's screen timer) it goes away unanswered, so a board switched to the game in a bag does not keep
+// its screen lit: the game runs in English and asks again on its next start. The same when there is no memory to draw it.
+constexpr uint32_t ENGLISH_QUESTION_MS = 60000;
+EnglishAnswer setupAskEnglish() {
+  uint16_t *canvas = uiCanvasAlloc();
+  if (!canvas) {
+    Serial.println("[setup] Japanese game: no memory for the question, asked next start");
+    return ENGLISH_NOT_ANSWERED;
+  }
+  englishChoice = 0;
+  drawEnglishQuestion(canvas);
+  MenuKeys keys;
+  menuKeysBegin(&keys);
+  uint32_t lastKeyMs = millis();
+  bool answered = false;
+  while (millis() - lastKeyMs < ENGLISH_QUESTION_MS) {
+    menuServiceSerial(canvas);
+    const uint8_t events = menuKeysPoll(&keys);
+    if (events)
+      lastKeyMs = millis();
+    if (events & MENU_CHOOSE) {
+      answered = true;
+      break;
+    }
+    if (events & (MENU_DOWN | MENU_UP)) {
+      englishChoice = 1 - englishChoice;  // two rows: either key goes to the other one
+      drawEnglishQuestion(canvas);
+    }
+    delay(10);
+  }
+  uiCanvasFree(canvas);
+  if (!answered) {
+    Serial.println("[setup] Japanese game: not answered in a minute, English for now, asked next start");
+    return ENGLISH_NOT_ANSWERED;
+  }
+  Serial.printf("[setup] Japanese game: %s\n", englishChoice == 0 ? "English" : "Japanese");
+  return englishChoice == 0 ? ENGLISH_YES : ENGLISH_NO;
 }
 
 void setupDirectionRun(uint16_t *canvas) {
