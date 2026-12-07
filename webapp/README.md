@@ -25,7 +25,7 @@ To try the page without a board: http://127.0.0.1:8210/?fake (a pretend board in
    Settings and saves in the chip are never erased. `smart.bin` is made by `tools/webapp_release.py` from your own Smart build and is never
    committed (it contains code generated from a Smart dump: `.gitignore` keeps it out); without it the page installs the rest.
 2. **Add your games**: every game file on the card (each `.bin` in the top folder, `/roms` and the folders of `/roms`) in family order
-   (Classic, Tama-Go, Friends, Plus Color, iD L, P's, 4U, Meets / On, Smart, Pix), one line each, with Download, Rename (a game's saves
+   (Classic, Tama-Go, Friends, Plus Color, iD L, P's, 4U, Meets / On, Smart, Pix), one line each, with Rename (a game's saves
    move with it) and Delete (its saves and picture go too). A file the board does not know as a game is listed last as "Not recognised".
    The Smart and Pix games are found by the names those apps load (`/smart.bin`, `/pix_party.bin`, `/pix_v3.bin`); they cannot be renamed.
    An uploaded ROM goes to `/roms` and, once the board has said what it is, into its family's folder there (`/roms/iD L`, `/roms/Meets` ...:

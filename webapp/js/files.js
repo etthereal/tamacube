@@ -220,17 +220,6 @@ function megabytes(bytes) {
   return (bytes / 1048576).toFixed(bytes >= 10485760 ? 0 : 1) + " MB";
 }
 
-function saveBlob(name, data) {
-  const url = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
-}
-
 // One job at a time: the board's serial line does one thing at once.
 async function work(startText, job, where = "games") {
   if (locked()) return;
@@ -624,14 +613,6 @@ async function uploadFiles(fileList) {
   });
 }
 
-async function download(path) {
-  await work("Downloading...", async () => {
-    const data = await state.board.download(path, (done, total) => { say(`Downloading ${baseName(path)}: ${Math.round((done / total) * 100)}%`); setProgress(`Downloading ${baseName(path)}`, done / total * 0.95); });
-    saveBlob(baseName(path), data);
-    say(`Downloaded ${baseName(path)}.`);
-  });
-}
-
 // A game: its file and the saves that go with it are renamed together.
 async function renameGame(rom) {
   const ending = romEnding(rom.path);   // ".bin", or a tamaemu save's ".bin.sav": the new name keeps it
@@ -724,11 +705,9 @@ function drawGames(body) {
     size.textContent = megabytes(rom.size);
     const actions = tr.insertCell();
     actions.className = "actions";
-    const get = button("Download", () => download(rom.path), locked());
     const rename = button("Rename", () => renameGame(rom), locked() || playing || !!rom.app);
     const del = button("Delete", () => removeGame(rom), locked() || playing);
-    for (const b of [get, rename, del]) b.setAttribute("aria-label", `${b.textContent} ${name.firstChild.textContent}`);   // read aloud, each says which game it is for
-    actions.append(get, " ");
+    for (const b of [rename, del]) b.setAttribute("aria-label", `${b.textContent} ${name.firstChild.textContent}`);   // read aloud, each says which game it is for
     if (playing) rename.title = del.title = "The device is playing this game";
     else if (rom.app) rename.title = `The ${rom.device === "smart" ? "Smart" : "Pix"} app looks for this exact name`;
     for (const b of [rename, del]) if (b.title) b.setAttribute("aria-description", b.title);
