@@ -82,6 +82,11 @@ inline void menuLookTitle(const char *title) {
   uiText(UI_FONT_HEAD, MENU_LEFT, MENU_TITLE_Y, text, MENU_TEXT);
 }
 
+// A small faint word at the right end of the title's line: the version number on the Settings page (the owner, 7 December).
+inline void menuLookTitleNote(const char *note) {
+  uiTextRight(UI_FONT_SMALL, MENU_RIGHT, MENU_TITLE_Y, note, MENU_FAINT);
+}
+
 // The selection: a bar in the one colour, or in red when the row asks to be pressed again.
 inline void menuLookBar(int top, int h, bool danger = false, int x = MENU_BAR_X, int w = MENU_BAR_W) {
   uiFillRound(x, top, w, h, MENU_BAR_RADIUS, danger ? MENU_DANGER : MENU_ACCENT, 16);

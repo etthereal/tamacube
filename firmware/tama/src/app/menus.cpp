@@ -25,6 +25,7 @@
 #include "lifecycle.h"
 #include "usbdrive.h"
 #include "shake.h"
+#include "version.h"
 #include <board_menu_look.h>
 
 // ---- layout ------------------------------------------------------------------------------------------------------------------
@@ -960,6 +961,8 @@ static void drawSettings(uint16_t *canvas, int selected, bool full) {
   uiSetTarget(canvas);
   drawPanel(canvas, full);
   menuLookTitle(onSettingsPage ? "Settings" : gameTitle());  // the menu is the game's: its name is the title, and is said once
+  if (onSettingsPage)
+    menuLookTitleNote("V" TAMA_EMU32_VERSION);  // version.h: it follows every published build
 
   static const char *const LABELS[ROW_COUNT] = {
       "Game selection", "DLC", "Load figure", "Load files via USB", "Settings", "Power off", "Back",
