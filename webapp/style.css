@@ -68,6 +68,15 @@ h1 {
   line-height: 1.2;
 }
 
+/* the title is the logo */
+h1 img {
+  display: block;
+  width: 20rem;
+  max-width: 100%;
+  height: auto;
+  margin-left: -0.2rem;   /* the picture's own clear edge, so the T lines up with the text below */
+}
+
 h2,
 dialog h3 {
   font-size: var(--head);
@@ -755,6 +764,32 @@ dialog .border-name.on {
 #border-zoom {
   width: 12rem;
   height: 1.5rem;   /* room for a finger; the track itself stays thin */
+}
+
+/* pictures in a row: the device's menus four across (two in a narrow window), photos of the device two across */
+.shots,
+.photos {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 1rem;
+}
+
+.photos {
+  grid-template-columns: 1fr 1fr;
+}
+
+.shots img,
+.photos img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--round);
+}
+
+@media (max-width: 34rem) {
+  .shots {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 
 footer {
