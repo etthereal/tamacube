@@ -5,29 +5,75 @@
 #include <driver/gpio.h>
 #include <soc/gpio_struct.h>
 
+#if defined(TAMA_BOARD_LCD154)
+#include <driver/usb_serial_jtag.h>
+#endif
+
 #include "es8311/es8311.h"
 
 #if defined(TAMA_BOARD_LCD154)
 
-// ---- Waveshare ESP32-S3-Touch-LCD-1.54: power latch, direct GPIO keys, I2C for ES8311/touch/RTC ---------------------
+// ---- Waveshare ESP32-S3-Touch-LCD-1.54: power latch, ADC x3 battery, direct GPIO keys, I2C for ES8311/touch/RTC -----
+namespace {
+uint16_t readBatteryMv() {
+  uint32_t sum = 0;
+  for (int i = 0; i < 8; i++)
+    sum += analogReadMilliVolts(PIN_BATTERY_ADC);
+  return (uint16_t)((sum / 8) * 3);
+}
+
+int pctFromMv(int mv) {
+  static const int T[][2] = {{3300, 0},  {3500, 5},  {3600, 10}, {3700, 25}, {3750, 40},
+                             {3800, 55}, {3900, 70}, {4000, 82}, {4100, 92}, {4180, 100}};
+  if (mv <= T[0][0])
+    return 0;
+  for (unsigned i = 1; i < sizeof(T) / sizeof(T[0]); i++) {
+    if (mv < T[i][0])
+      return T[i - 1][1] + (mv - T[i - 1][0]) * (T[i][1] - T[i - 1][1]) / (T[i][0] - T[i - 1][0]);
+  }
+  return 100;
+}
+
+bool lcd154UsbPower() {
+  return digitalRead(PIN_CHARGE_STAT) == LOW || usb_serial_jtag_is_connected();
+}
+}  // namespace
 
 uint8_t pmuRead(uint8_t reg) {
   if (reg == 0x00) {
-    const bool charging = digitalRead(PIN_CHARGE_STAT) == LOW;
-    return charging ? 0x28 : 0x08;  // bit 3 = battery present, bit 5 = VBUS good
+    const bool present = readBatteryMv() >= 2000;
+    const bool vbus = lcd154UsbPower();
+    return (uint8_t)((present ? 0x08 : 0x00) | (vbus ? 0x20 : 0x00));
   }
+  if (reg == 0x01)
+    return digitalRead(PIN_CHARGE_STAT) == LOW ? 0x20 : 0x00;
   return 0;
 }
 
 void pmuWrite(uint8_t, uint8_t) {}
 
 BatteryStatus pmuReadBattery() {
+  static int lastPct = -1;
+  const uint16_t mv = readBatteryMv();
+  const bool charging = digitalRead(PIN_CHARGE_STAT) == LOW;
+  const bool present = mv >= 2000;
+
   BatteryStatus b;
-  b.present = true;
-  b.charging = digitalRead(PIN_CHARGE_STAT) == LOW;
-  b.vbus = b.charging;
-  b.percent = 100;     // temporal seguro hasta calibrar ADC en Paso 5
-  b.millivolts = 4000;
+  b.present = present;
+  b.charging = charging;
+  b.vbus = charging || usb_serial_jtag_is_connected();
+  b.millivolts = mv;
+  if (!present) {
+    b.percent = -1;
+    lastPct = -1;
+  } else {
+    const int p = pctFromMv(charging ? (int)mv - 120 : (int)mv);
+    if (lastPct < 0 || charging)
+      lastPct = p;
+    else if (p < lastPct)
+      lastPct = (lastPct * 3 + p) / 4;
+    b.percent = (int8_t)constrain(lastPct, 0, 100);
+  }
   return b;
 }
 
@@ -37,6 +83,7 @@ void pmuReadPowerReasons(uint8_t *on, uint8_t *off) {
 }
 
 void pmuSoftOff() {
+  gpio_hold_dis((gpio_num_t)PIN_POWER_LATCH);
   digitalWrite(PIN_POWER_LATCH, LOW);
 }
 
@@ -59,9 +106,11 @@ void boardKeyPinState(int *typeA, int *enableA, int *typeC, int *enableC) {
 }
 
 void boardBegin() {
-  // Primero mantener la alimentación encendida cuando corre con batería
+  // Mantener alimentación activa en batería incluso en light sleep
+  gpio_hold_dis((gpio_num_t)PIN_POWER_LATCH);
   pinMode(PIN_POWER_LATCH, OUTPUT);
   digitalWrite(PIN_POWER_LATCH, HIGH);
+  gpio_hold_en((gpio_num_t)PIN_POWER_LATCH);
 
   boardKeysNoInterrupt();
   Wire.begin(IIC_SDA, IIC_SCL);
@@ -71,6 +120,8 @@ void boardBegin() {
     if (Wire.endTransmission() == 0)
       Serial.printf("[i2c] device at 0x%02x\n", addr);
   }
+  analogReadResolution(12);
+  analogSetPinAttenuation(PIN_BATTERY_ADC, ADC_11db);
   pinMode(PIN_CHARGE_STAT, INPUT_PULLUP);
   pinMode(PIN_BTN_A, INPUT_PULLUP);
   pinMode(PIN_BTN_B, INPUT_PULLUP);
@@ -428,7 +479,7 @@ void writeByte(const char *key, uint8_t value) {
 
 bool boardNeedsFirstRunSetup() {
 #if defined(TAMA_BOARD_DEVKIT) || defined(TAMA_BOARD_LCD154)
-  return false;  // por ahora salta calibración táctil hasta el Paso 5
+  return false;
 #else
   return readByte("setupdone", 0) == 0 && !hasKey("touchaff");
 #endif
