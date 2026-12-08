@@ -37,9 +37,9 @@
 #define SD_CS   14  // D3
 
 // ---- keys (pressed = LOW, internal pull-ups) + battery/power latch -------------------------------------------------
-#define PIN_BTN_A 0   // BOOT
+#define PIN_BTN_A 4   // BOOT
 #define PIN_BTN_B 5   // PWR
-#define PIN_BTN_C 4   // PLUS
+#define PIN_BTN_C 0   // PLUS
 #define PIN_POWER_LATCH 2
 #define PIN_CHARGE_STAT 3
 #define PIN_BATTERY_ADC 1
