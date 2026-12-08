@@ -11,7 +11,7 @@
 #include "tamago.h"
 #include "ui.h"
 
-#ifdef TAMA_BOARD_DEVKIT
+#if defined(TAMA_BOARD_DEVKIT) || defined(TAMA_BOARD_LCD154)
 PanelGfx *gfx = new DevkitPanel();
 #else
 static Arduino_DataBus *bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
@@ -22,7 +22,7 @@ PanelGfx *gfx = new BoardPanel(bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEIGHT, 0, 0, 0
 // still meanwhile (a Tama-Go call's first note held on: COM6, 26 November). The panel needs 5 ms after sleep-out before the next
 // command; the picture is painted with the brightness at nothing (hidePainting) and that alone takes longer than its 120 ms settling.
 void displayPanelWake() {
-#ifdef TAMA_BOARD_DEVKIT
+#if defined(TAMA_BOARD_DEVKIT) || defined(TAMA_BOARD_LCD154)
   gfx->displayOn();
 #else
   bus->sendCommand(CO5300_C_SLPOUT);
@@ -122,7 +122,7 @@ constexpr uint8_t MADCTL_REG = 0x36;
 constexpr uint8_t BOOT_BRIGHTNESS = 160;
 
 void displayApplyRotation() {
-#ifndef TAMA_BOARD_DEVKIT  // the test unit's TFT direction is fixed in DevkitPanel
+#if !defined(TAMA_BOARD_DEVKIT) && !defined(TAMA_BOARD_LCD154)
   bus->writeC8D8(MADCTL_REG, boardMadctl());
 #endif
 }
