@@ -5,7 +5,7 @@
 #include "app.h"
 #include "devkit_panel.h"
 
-#ifdef TAMA_BOARD_DEVKIT
+#if defined(TAMA_BOARD_DEVKIT) || defined(TAMA_BOARD_LCD154)
 typedef DevkitPanel PanelGfx;  // the breadboard test unit's TFT, behind the same calls
 #else
 typedef Arduino_CO5300 PanelGfx;
